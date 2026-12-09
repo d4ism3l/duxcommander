@@ -1,0 +1,355 @@
+//! Listados de directorio servidos por páginas. El listado completo vive en Rust; la interfaz
+//! pide solo las filas visibles y se refiere a las entradas por (id de listado, índice), de modo
+//! que un nombre que no sea UTF-8 válido nunca tiene que viajar de ida y vuelta.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use dux_core::{Entry, EntryKind, SortKey, SortSpec, category_for_ext, sort_entries};
+use dux_core::Category;
+use dux_vfs::{LocalVfs, Vfs, VfsError};
+use serde::{Deserialize, Serialize};
+
+pub const MAX_PAGE: usize = 2000;
+
+pub struct Listing {
+    pub dir: PathBuf,
+    pub entries: Vec<Entry>,
+    /// Presente cuando el listado es una carpeta de dentro de un comprimido.
+    pub archive: Option<ArchiveDir>,
+}
+
+pub struct ArchiveDir {
+    pub file: PathBuf,
+    pub inner: String,
+    pub archive: crate::archive::Shared,
+}
+
+#[derive(Default)]
+pub struct Listings {
+    next: AtomicU64,
+    map: Mutex<HashMap<u64, Arc<Listing>>>,
+}
+
+impl Listings {
+    pub fn insert(&self, listing: Listing) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        self.map.lock().unwrap().insert(id, Arc::new(listing));
+        id
+    }
+
+    pub fn get(&self, id: u64) -> Result<Arc<Listing>, String> {
+        self.map.lock().unwrap().get(&id).cloned().ok_or_else(|| "listing_gone".to_owned())
+    }
+
+    pub fn remove(&self, id: u64) {
+        self.map.lock().unwrap().remove(&id);
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortKeyDto {
+    Name,
+    Ext,
+    Size,
+    Date,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct ListOptions {
+    pub sort: SortKeyDto,
+    pub descending: bool,
+    pub dirs_first: bool,
+    pub show_hidden: bool,
+}
+
+impl ListOptions {
+    fn spec(self) -> SortSpec {
+        let key = match self.sort {
+            SortKeyDto::Name => SortKey::Name,
+            SortKeyDto::Ext => SortKey::Ext,
+            SortKeyDto::Size => SortKey::Size,
+            SortKeyDto::Date => SortKey::Date,
+        };
+        SortSpec { key, descending: self.descending, dirs_first: self.dirs_first }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ListingInfo {
+    pub id: u64,
+    pub path: String,
+    pub parent: Option<String>,
+    pub total: usize,
+    pub dirs: usize,
+    pub files: usize,
+    pub bytes: u64,
+    /// Entradas que siguen marcadas tras releer la carpeta (ver `Carry`).
+    pub selected: Vec<u32>,
+    pub cursor: Option<u32>,
+    pub archive: bool,
+    /// Entradas del comprimido descartadas por peligrosas (rutas que escapan, etc.).
+    pub rejected: u64,
+}
+
+/// Lo que se quiere conservar al releer una carpeta: las entradas marcadas y la del cursor
+/// del listado anterior, que se buscan por nombre en el nuevo.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Carry {
+    pub id: u64,
+    pub selected: Vec<u32>,
+    pub cursor: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EntryDto {
+    pub name: String,
+    pub ext: String,
+    pub kind: &'static str,
+    pub dir: bool,
+    pub hidden: bool,
+    pub readonly: bool,
+    pub size: u64,
+    pub mtime: Option<i64>,
+    pub cat: &'static str,
+}
+
+impl From<&Entry> for EntryDto {
+    fn from(e: &Entry) -> Self {
+        let dir = e.is_dir_like();
+        let cat = if dir { Category::Folder } else { category_for_ext(&e.ext().to_lowercase()) };
+        EntryDto {
+            name: e.stem().to_owned(),
+            ext: e.ext().to_owned(),
+            kind: match e.kind {
+                EntryKind::File => "file",
+                EntryKind::Dir => "dir",
+                EntryKind::Symlink => "symlink",
+                EntryKind::Other => "other",
+            },
+            dir,
+            hidden: e.hidden,
+            readonly: e.readonly,
+            size: e.size,
+            mtime: e.modified_ms,
+            cat: cat.as_str(),
+        }
+    }
+}
+
+pub fn open(listings: &Listings, dir: &Path, opts: ListOptions) -> Result<ListingInfo, VfsError> {
+    let vfs = LocalVfs;
+    let dir = vfs.resolve_dir(dir)?;
+    let entries = vfs.list(&dir)?;
+    Ok(publish(listings, dir, entries, opts, None, 0))
+}
+
+/// Abre una carpeta de dentro de un comprimido como si fuera una carpeta del disco.
+pub fn open_archive(listings: &Listings, archives: &crate::archive::Archives, path: &Path, opts: ListOptions) -> Result<ListingInfo, String> {
+    let (file, inner) = crate::archive::split_virtual(path).ok_or("not_found")?;
+    let shared = archives.open(&file)?;
+    let (entries, rejected) = {
+        let archive = shared.lock().unwrap();
+        (crate::archive::list(&archive, &inner)?, archive.rejected().1)
+    };
+    let virtual_dir = inner.split('/').filter(|c| !c.is_empty()).fold(file.clone(), |p, c| p.join(c));
+    Ok(publish(listings, virtual_dir, entries, opts, Some(ArchiveDir { file, inner, archive: shared }), rejected))
+}
+
+fn publish(listings: &Listings, dir: PathBuf, mut entries: Vec<Entry>, opts: ListOptions, archive: Option<ArchiveDir>, rejected: u64) -> ListingInfo {
+    if !opts.show_hidden {
+        entries.retain(|e| !e.hidden);
+    }
+    sort_entries(&mut entries, opts.spec());
+
+    let dirs = entries.iter().filter(|e| e.is_dir_like()).count();
+    let bytes = entries.iter().map(|e| e.size).sum();
+    let info = ListingInfo {
+        id: 0,
+        path: dir.to_string_lossy().into_owned(),
+        parent: dir.parent().map(|p| p.to_string_lossy().into_owned()),
+        total: entries.len(),
+        dirs,
+        files: entries.len() - dirs,
+        bytes,
+        selected: Vec::new(),
+        cursor: None,
+        archive: archive.is_some(),
+        rejected,
+    };
+    let id = listings.insert(Listing { dir, entries, archive });
+    ListingInfo { id, ..info }
+}
+
+pub fn page(listing: &Listing, offset: usize, limit: usize) -> Vec<EntryDto> {
+    let limit = limit.min(MAX_PAGE);
+    listing.entries.iter().skip(offset).take(limit).map(EntryDto::from).collect()
+}
+
+/// Primera entrada cuyo nombre empieza por `prefix` (sin distinguir mayúsculas), buscando
+/// desde `start` y dando la vuelta.
+pub fn find_prefix(listing: &Listing, prefix: &str, start: usize) -> Option<usize> {
+    let needle = prefix.to_lowercase();
+    let n = listing.entries.len();
+    if n == 0 || needle.is_empty() {
+        return None;
+    }
+    (0..n).map(|i| (start + i) % n).find(|&i| listing.entries[i].display.to_lowercase().starts_with(&needle))
+}
+
+/// Traslada marcas y cursor de un listado a otro de la misma carpeta, por nombre.
+pub fn carry_over(old: &Listing, new: &Listing, carry: &Carry) -> (Vec<u32>, Option<u32>) {
+    let by_name: HashMap<&std::ffi::OsStr, u32> =
+        new.entries.iter().enumerate().map(|(i, e)| (e.name.as_os_str(), i as u32)).collect();
+    let find = |i: u32| old.entries.get(i as usize).and_then(|e| by_name.get(e.name.as_os_str()).copied());
+    let mut selected: Vec<u32> = carry.selected.iter().filter_map(|&i| find(i)).collect();
+    selected.sort_unstable();
+    (selected, carry.cursor.and_then(find))
+}
+
+/// Índices de las entradas cuyo nombre cumple la máscara (`*.txt;*.md`).
+pub fn match_mask(listing: &Listing, mask: &str, include_dirs: bool) -> Result<Vec<u32>, String> {
+    let mask = dux_core::glob::Mask::parse(mask).ok_or("invalid_mask")?;
+    Ok(listing
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| (include_dirs || !e.is_dir_like()) && mask.matches(&e.display))
+        .map(|(i, _)| i as u32)
+        .collect())
+}
+
+pub fn index_of(listing: &Listing, name: &str) -> Option<usize> {
+    listing.entries.iter().position(|e| e.display == name)
+}
+
+pub fn child_path(listing: &Listing, index: usize) -> Result<(PathBuf, bool), String> {
+    let e = listing.entries.get(index).ok_or_else(|| "index_out_of_range".to_owned())?;
+    Ok((listing.dir.join(&e.name), e.is_dir_like()))
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct SelectionSummary {
+    pub bytes: u64,
+    pub files: usize,
+    pub dirs: usize,
+}
+
+pub fn summarize(listing: &Listing, indices: &[u32]) -> SelectionSummary {
+    let mut out = SelectionSummary::default();
+    for e in indices.iter().filter_map(|&i| listing.entries.get(i as usize)) {
+        out.bytes += e.size;
+        if e.is_dir_like() { out.dirs += 1 } else { out.files += 1 }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    const OPTS: ListOptions =
+        ListOptions { sort: SortKeyDto::Name, descending: false, dirs_first: true, show_hidden: false };
+
+    #[test]
+    fn abre_ordena_pagina_y_busca() {
+        let tmp = tempfile::tempdir().unwrap();
+        for n in ["b.txt", "a.txt", ".oculto", "Camino.md"] {
+            fs::write(tmp.path().join(n), b"12345").unwrap();
+        }
+        fs::create_dir(tmp.path().join("zeta")).unwrap();
+
+        let listings = Listings::default();
+        let info = open(&listings, tmp.path(), OPTS).unwrap();
+        assert_eq!((info.total, info.dirs, info.files, info.bytes), (4, 1, 3, 15));
+
+        let l = listings.get(info.id).unwrap();
+        let rows = page(&l, 0, 10);
+        let shown: Vec<_> = rows.iter().map(|r| format!("{}.{}", r.name, r.ext)).collect();
+        assert_eq!(shown, ["zeta.", "a.txt", "b.txt", "Camino.md"]);
+        assert_eq!(rows[0].cat, "folder");
+        assert_eq!(rows[3].cat, "text");
+
+        assert_eq!(page(&l, 2, 1).len(), 1);
+        assert_eq!(find_prefix(&l, "cam", 0), Some(3));
+        assert_eq!(find_prefix(&l, "a", 2), Some(1));
+        assert_eq!(find_prefix(&l, "nada", 0), None);
+        assert_eq!(index_of(&l, "b.txt"), Some(2));
+        assert_eq!(summarize(&l, &[0, 1, 2, 99]), SelectionSummary { bytes: 10, files: 2, dirs: 1 });
+
+        let (p, is_dir) = child_path(&l, 0).unwrap();
+        assert!(is_dir && p.ends_with("zeta"));
+        assert!(child_path(&l, 50).is_err());
+
+        listings.remove(info.id);
+        assert!(listings.get(info.id).is_err());
+    }
+
+    #[test]
+    fn al_releer_se_conservan_marcas_y_cursor_por_nombre_y_la_mascara_marca_ficheros() {
+        let tmp = tempfile::tempdir().unwrap();
+        for n in ["a.txt", "b.txt", "c.md"] {
+            fs::write(tmp.path().join(n), b"").unwrap();
+        }
+        fs::create_dir(tmp.path().join("dir.txt")).unwrap();
+        let listings = Listings::default();
+        let first = open(&listings, tmp.path(), OPTS).unwrap();
+        let old = listings.get(first.id).unwrap();
+        assert_eq!(match_mask(&old, "*.txt", false).unwrap(), vec![1, 2]);
+        assert_eq!(match_mask(&old, "*.txt", true).unwrap(), vec![0, 1, 2]);
+        assert_eq!(match_mask(&old, " ; ", false), Err("invalid_mask".to_owned()));
+
+        fs::remove_file(tmp.path().join("a.txt")).unwrap();
+        fs::write(tmp.path().join("0-nuevo.txt"), b"").unwrap();
+        let second = open(&listings, tmp.path(), OPTS).unwrap();
+        let new = listings.get(second.id).unwrap();
+        let carry = Carry { id: first.id, selected: vec![1, 2, 3], cursor: Some(3) };
+        assert_eq!(carry_over(&old, &new, &carry), (vec![2, 3], Some(3)));
+    }
+
+    #[test]
+    fn los_ocultos_aparecen_solo_si_se_piden() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join(".oculto"), b"").unwrap();
+        let listings = Listings::default();
+        assert_eq!(open(&listings, tmp.path(), OPTS).unwrap().total, 0);
+        let all = ListOptions { show_hidden: true, ..OPTS };
+        assert_eq!(open(&listings, tmp.path(), all).unwrap().total, 1);
+    }
+
+    #[test]
+    fn la_pagina_tiene_un_tope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let listings = Listings::default();
+        let info = open(&listings, tmp.path(), OPTS).unwrap();
+        let l = listings.get(info.id).unwrap();
+        assert!(page(&l, 0, usize::MAX).is_empty());
+    }
+
+    /// Medición de F0: `cargo test -p duxcommander --release -- --ignored --nocapture cien_mil`
+    #[test]
+    #[ignore]
+    fn cien_mil_entradas() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..100_000 {
+            fs::write(tmp.path().join(format!("fichero_{i:06}.txt")), b"").unwrap();
+        }
+        let listings = Listings::default();
+        let t0 = std::time::Instant::now();
+        let info = open(&listings, tmp.path(), OPTS).unwrap();
+        let opened = t0.elapsed();
+        let l = listings.get(info.id).unwrap();
+        let t1 = std::time::Instant::now();
+        let rows = page(&l, 99_800, 200);
+        let paged = t1.elapsed();
+        let t2 = std::time::Instant::now();
+        let found = find_prefix(&l, "fichero_099999", 0);
+        let searched = t2.elapsed();
+        println!("abrir+ordenar 100000: {opened:?}; pagina de 200: {paged:?}; busqueda por prefijo: {searched:?}");
+        assert_eq!((info.total, rows.len(), found), (100_000, 200, Some(99_999)));
+    }
+}

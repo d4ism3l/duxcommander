@@ -1,0 +1,392 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Columns2, Command as CommandIcon, Eye, EyeOff, FolderPlus,
+  Home, Moon, Palette, RefreshCw, Search, Settings as SettingsIcon, SquareTerminal, Sun, type LucideIcon,
+} from "lucide-react";
+
+import { COMMANDS, CONTEXT_MENU, FN_BAR, MENUS, command, keysOf, runCommand } from "../commands";
+import { errorText } from "../errors";
+import { activeTab, goTo, usePanels } from "../store/panels";
+import { isDark, useSettings, useT } from "../store/settings";
+import { toast, useUi } from "../store/ui";
+
+export function MenuBar() {
+  const t = useT();
+  const open = useUi((s) => s.openMenu);
+  const keys = useSettings((s) => s.settings.keys);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) useUi.setState({ openMenu: null });
+    };
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
+  }, [open]);
+
+  return (
+    <nav className="menu-bar" ref={ref} aria-label="Menú principal">
+      {MENUS.map((menu) => (
+        <div key={menu.id} className="menu">
+          <button
+            className="menu-title"
+            aria-haspopup="menu"
+            aria-expanded={open === menu.id}
+            data-on={open === menu.id || undefined}
+            onClick={() => useUi.setState({ openMenu: open === menu.id ? null : menu.id })}
+            onMouseEnter={() => open && open !== menu.id && useUi.setState({ openMenu: menu.id })}
+          >
+            {t(menu.title)}
+          </button>
+          {open === menu.id && (
+            <div className="menu-popup" role="menu">
+              {menu.items.map((id, i) => {
+                if (id == null) return <div key={`sep${i}`} className="menu-sep" role="separator" />;
+                const c = command(id);
+                const pending = !c?.run;
+                return (
+                  <button
+                    key={id}
+                    role="menuitem"
+                    className="menu-item"
+                    data-pending={pending || undefined}
+                    onClick={() => {
+                      useUi.setState({ openMenu: null });
+                      runCommand(id);
+                    }}
+                  >
+                    <span>{t(`cmd.${id}`)}</span>
+                    <span className="menu-key">{pending ? t("phase.pending", { phase: c?.phase ?? "" }) : (keysOf(id, keys)[0] ?? "")}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ))}
+    </nav>
+  );
+}
+
+export function ContextMenu() {
+  const t = useT();
+  const at = useUi((s) => s.contextMenu);
+  const keys = useSettings((s) => s.settings.keys);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!at) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) useUi.setState({ contextMenu: null });
+    };
+    window.addEventListener("mousedown", close, true);
+    window.addEventListener("keydown", close, true);
+    window.addEventListener("blur", close);
+    ref.current?.querySelector<HTMLElement>("button")?.focus();
+    return () => {
+      window.removeEventListener("mousedown", close, true);
+      window.removeEventListener("keydown", close, true);
+      window.removeEventListener("blur", close);
+    };
+  }, [at]);
+
+  if (!at) return null;
+  const left = Math.min(at.x, window.innerWidth - 330);
+  const top = Math.min(at.y, window.innerHeight - 30 * CONTEXT_MENU.length);
+  return (
+    <div
+      ref={ref}
+      className="menu-popup context-menu"
+      role="menu"
+      style={{ left: Math.max(4, left), top: Math.max(4, top) }}
+      onKeyDown={(e) => {
+        if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+        e.preventDefault();
+        e.stopPropagation();
+        const items = [...(ref.current?.querySelectorAll<HTMLElement>("button") ?? [])];
+        const i = items.indexOf(document.activeElement as HTMLElement);
+        items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+      }}
+    >
+      {CONTEXT_MENU.map((id, i) => {
+        if (id == null) return <div key={`sep${i}`} className="menu-sep" role="separator" />;
+        const c = command(id);
+        return (
+          <button
+            key={id}
+            role="menuitem"
+            className="menu-item"
+            data-pending={!c?.run || undefined}
+            onClick={() => {
+              useUi.setState({ contextMenu: null });
+              runCommand(id);
+            }}
+          >
+            <span>{t(`cmd.${id}`)}</span>
+            <span className="menu-key">{c?.run ? (keysOf(id, keys)[0] ?? "") : t("phase.pending", { phase: c?.phase ?? "" })}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ToolButton({ id, icon: Icon, on }: { id: string; icon: LucideIcon; on?: boolean }) {
+  const t = useT();
+  const keys = useSettings((s) => s.settings.keys);
+  const c = command(id);
+  const key = keysOf(id, keys)[0];
+  const title = `${t(`cmd.${id}`)}${key ? ` (${key})` : ""}${c?.run ? "" : ` · ${t("phase.pending", { phase: c?.phase ?? "" })}`}`;
+  return (
+    <button className="tool" title={title} aria-label={title} data-pending={!c?.run || undefined} data-on={on || undefined} onClick={() => runCommand(id)}>
+      <Icon size={17} strokeWidth={1.75} aria-hidden />
+    </button>
+  );
+}
+
+export function Toolbar() {
+  const dark = useSettings(isDark);
+  const hidden = useSettings((s) => s.settings.panels.show_hidden);
+  return (
+    <div className="toolbar" role="toolbar">
+      <ToolButton id="dux.nav.back" icon={ArrowLeft} />
+      <ToolButton id="dux.nav.forward" icon={ArrowRight} />
+      <ToolButton id="dux.nav.parent" icon={ArrowUp} />
+      <ToolButton id="dux.nav.home" icon={Home} />
+      <ToolButton id="dux.view.refresh" icon={RefreshCw} />
+      <span className="tool-sep" />
+      <ToolButton id="dux.ops.mkdir" icon={FolderPlus} />
+      <ToolButton id="dux.view.toggleHidden" icon={hidden ? Eye : EyeOff} on={hidden} />
+      <ToolButton id="dux.view.swapPanels" icon={ArrowLeftRight} />
+      <ToolButton id="dux.view.toggleLayout" icon={Columns2} />
+      <span className="tool-sep" />
+      <ToolButton id="dux.search.files" icon={Search} />
+      <ToolButton id="dux.term.new" icon={SquareTerminal} />
+      <span className="tool-spacer" />
+      <ToolButton id="dux.app.palette" icon={CommandIcon} />
+      <ToolButton id="dux.theme.nextPalette" icon={Palette} />
+      <ToolButton id="dux.theme.toggle" icon={dark ? Sun : Moon} />
+      <ToolButton id="dux.app.settings" icon={SettingsIcon} />
+    </div>
+  );
+}
+
+export function CommandLine() {
+  const t = useT();
+  const side = usePanels((s) => s.activeSide);
+  const path = usePanels((s) => activeTab(side, s).path);
+  const focusTick = useUi((s) => s.cmdlineFocus);
+  const [value, setValue] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (focusTick > 0) input.current?.focus();
+  }, [focusTick]);
+
+  const submit = async () => {
+    const text = value.trim();
+    if (!text) return;
+    const target = text.startsWith("cd ") ? text.slice(3).trim() : text;
+    const sep = path.includes("\\") ? "\\" : "/";
+    const absolute = /^([A-Za-z]:[\\/]|[\\/]|~)/.test(target);
+    const home = usePanels.getState().roots?.home ?? "";
+    const full = target.startsWith("~") ? home + target.slice(1) : absolute ? target : `${path.replace(/[\\/]+$/, "")}${sep}${target}`;
+    const ok = await goTo(side, full);
+    if (ok) {
+      setValue("");
+      input.current?.blur();
+    } else {
+      toast(errorText(t, activeTab(side).error ?? "not_found"), "error");
+    }
+  };
+
+  return (
+    <div className="command-line">
+      <label htmlFor="dux-cmdline" className="cmd-path" title={path}>{path}&gt;</label>
+      <input
+        id="dux-cmdline"
+        ref={input}
+        value={value}
+        placeholder={t("cmdline.hint")}
+        spellCheck={false}
+        autoComplete="off"
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void submit();
+          if (e.key === "Escape") {
+            setValue("");
+            e.currentTarget.blur();
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+export function FnBar() {
+  const t = useT();
+  return (
+    <div className="fn-bar">
+      {FN_BAR.map(({ key, id }) => {
+        const c = command(id);
+        return (
+          <button key={id} className="fn" data-pending={!c?.run || undefined} onClick={() => runCommand(id)} title={c?.run ? undefined : t("phase.pending", { phase: c?.phase ?? "" })}>
+            <kbd>{key}</kbd>
+            {t(`cmd.${id}`)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function Toasts() {
+  const toasts = useUi((s) => s.toasts);
+  return (
+    <div className="toasts" aria-live="polite">
+      {toasts.map((x) => (
+        <div key={x.id} className="toast" data-kind={x.kind} role={x.kind === "error" ? "alert" : "status"}>
+          {x.text}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function useDialog(open: boolean, onClose: () => void) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const d = ref.current;
+    if (!d) return;
+    if (open && !d.open) d.showModal();
+    if (!open && d.open) d.close();
+  }, [open]);
+  return {
+    ref,
+    onClose,
+    onCancel: (e: React.SyntheticEvent) => {
+      e.preventDefault();
+      onClose();
+    },
+    onMouseDown: (e: React.MouseEvent<HTMLDialogElement>) => {
+      if (e.target === ref.current) onClose();
+    },
+  };
+}
+
+export { useDialog };
+
+export function PromptDialog() {
+  const t = useT();
+  const request = useUi((s) => s.prompt);
+  const [value, setValue] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const dialog = useDialog(request != null, () => useUi.setState({ prompt: null }));
+
+  useEffect(() => {
+    setValue(request?.initial ?? "");
+    setError(null);
+    setBusy(false);
+  }, [request]);
+
+  if (!request) return <dialog {...dialog} className="dialog" />;
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    const code = await request.submit(value);
+    setBusy(false);
+    if (code) setError(errorText(t, code));
+    else useUi.setState({ prompt: null });
+  };
+  return (
+    <dialog {...dialog} className="dialog prompt" aria-labelledby="prompt-title">
+      <form onSubmit={submit}>
+        <h2 id="prompt-title">{request.translate ? t(request.title) : request.title}</h2>
+        <label className="field">
+          <span>{request.translate ? t(request.label) : request.label}</span>
+          <input autoFocus type={request.secret ? "password" : "text"} value={value} spellCheck={false} autoComplete="off" onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.currentTarget.select()} aria-invalid={error != null} />
+        </label>
+        {error && <p className="field-error" role="alert">{error}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="btn" onClick={() => useUi.setState({ prompt: null })}>{t("common.cancel")}</button>
+          <button type="submit" className="btn primary" disabled={busy}>{t("common.ok")}</button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+export function CommandPalette() {
+  const t = useT();
+  const open = useUi((s) => s.paletteOpen);
+  const keys = useSettings((s) => s.settings.keys);
+  const [query, setQuery] = useState("");
+  const [index, setIndex] = useState(0);
+  const close = () => useUi.setState({ paletteOpen: false });
+  const dialog = useDialog(open, close);
+
+  useEffect(() => {
+    if (open) {
+      setQuery("");
+      setIndex(0);
+    }
+  }, [open]);
+
+  const q = query.trim().toLowerCase();
+  const list = COMMANDS.filter((c) => !c.internal && c.id !== "dux.app.palette")
+    .map((c) => ({ c, title: t(`cmd.${c.id}`) }))
+    .filter(({ c, title }) => !q || title.toLowerCase().includes(q) || c.id.includes(q));
+  const current = Math.min(index, Math.max(0, list.length - 1));
+
+  const run = (id: string) => {
+    close();
+    runCommand(id);
+  };
+
+  return (
+    <dialog {...dialog} className="dialog palette" aria-label={t("cmd.dux.app.palette")}>
+      {open && (
+        <>
+          <input
+            autoFocus
+            className="palette-input"
+            placeholder={t("palette.placeholder")}
+            value={query}
+            spellCheck={false}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setIndex(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") { e.preventDefault(); setIndex(Math.min(current + 1, list.length - 1)); }
+              if (e.key === "ArrowUp") { e.preventDefault(); setIndex(Math.max(current - 1, 0)); }
+              if (e.key === "Enter" && list[current]) run(list[current].c.id);
+            }}
+          />
+          <div className="palette-list" role="listbox">
+            {list.map(({ c, title }, i) => (
+              <button
+                key={c.id}
+                role="option"
+                aria-selected={i === current}
+                className="palette-item"
+                data-on={i === current || undefined}
+                data-pending={!c.run || undefined}
+                ref={(el) => { if (i === current) el?.scrollIntoView({ block: "nearest" }); }}
+                onMouseEnter={() => setIndex(i)}
+                onClick={() => run(c.id)}
+              >
+                <span>{title}</span>
+                <span className="palette-id">{c.id}</span>
+                <span className="menu-key">{c.run ? (keysOf(c.id, keys)[0] ?? "") : t("phase.pending", { phase: c.phase ?? "" })}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </dialog>
+  );
+}

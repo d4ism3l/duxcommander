@@ -1,0 +1,495 @@
+import { create } from "zustand";
+
+import { api, type EntryDto, type ListOptions, type ListingInfo, type OpenTarget, type Roots, type SelectionSummary, type SortKey } from "../ipc";
+import { baseName } from "../format";
+import { updateSettings, useSettings } from "./settings";
+
+export type Side = "left" | "right";
+export const PAGE_SIZE = 200;
+
+export interface Tab {
+  key: number;
+  path: string;
+  listing: ListingInfo | null;
+  loading: boolean;
+  error: string | null;
+  /** Fila con el cursor, contando la fila «..» si se muestra. */
+  cursor: number;
+  /** Índices de entrada marcados (sin contar «..»). */
+  selected: ReadonlySet<number>;
+  summary: SelectionSummary;
+  sort: SortKey;
+  descending: boolean;
+  history: string[];
+  historyPos: number;
+  pagesVersion: number;
+  quick: string;
+}
+
+interface PanelState {
+  tabs: Tab[];
+  active: number;
+  visibleRows: number;
+}
+
+interface PanelsState {
+  panels: Record<Side, PanelState>;
+  activeSide: Side;
+  roots: Roots | null;
+}
+
+const EMPTY_SUMMARY: SelectionSummary = { bytes: 0, files: 0, dirs: 0 };
+let nextTabKey = 1;
+const seq = new Map<number, number>();
+const pages = new Map<number, Map<number, EntryDto[]>>();
+const pending = new Set<string>();
+
+function newTab(path: string): Tab {
+  const p = useSettings.getState().settings.panels;
+  return {
+    key: nextTabKey++, path, listing: null, loading: false, error: null, cursor: 0,
+    selected: new Set(), summary: EMPTY_SUMMARY, sort: p.sort, descending: p.descending,
+    history: [], historyPos: -1, pagesVersion: 0, quick: "",
+  };
+}
+
+export const usePanels = create<PanelsState>(() => ({
+  panels: {
+    left: { tabs: [newTab("")], active: 0, visibleRows: 20 },
+    right: { tabs: [newTab("")], active: 0, visibleRows: 20 },
+  },
+  activeSide: "left",
+  roots: null,
+}));
+
+export const other = (side: Side): Side => (side === "left" ? "right" : "left");
+
+export function activeTab(side: Side, state: PanelsState = usePanels.getState()): Tab {
+  const p = state.panels[side];
+  return p.tabs[p.active];
+}
+
+function patchTab(side: Side, key: number, patch: Partial<Tab> | ((t: Tab) => Partial<Tab>)): void {
+  usePanels.setState((s) => {
+    const panel = s.panels[side];
+    const tabs = panel.tabs.map((t) => (t.key === key ? { ...t, ...(typeof patch === "function" ? patch(t) : patch) } : t));
+    return { panels: { ...s.panels, [side]: { ...panel, tabs } } };
+  });
+}
+
+export function hasParentRow(tab: Tab): boolean {
+  return useSettings.getState().settings.panels.show_parent_row && tab.listing?.parent != null;
+}
+
+export function rowCount(tab: Tab): number {
+  return (tab.listing?.total ?? 0) + (hasParentRow(tab) ? 1 : 0);
+}
+
+/** Índice de entrada de una fila, o -1 si la fila es «..». */
+export function entryIndexOfRow(tab: Tab, row: number): number {
+  return hasParentRow(tab) ? row - 1 : row;
+}
+
+export function getEntry(listingId: number, index: number): EntryDto | undefined {
+  return pages.get(listingId)?.get(Math.floor(index / PAGE_SIZE))?.[index % PAGE_SIZE];
+}
+
+export function ensurePages(side: Side, tab: Tab, first: number, last: number): void {
+  const listing = tab.listing;
+  if (!listing || listing.total === 0) return;
+  const from = Math.max(0, Math.floor(first / PAGE_SIZE));
+  const to = Math.min(Math.floor((listing.total - 1) / PAGE_SIZE), Math.floor(Math.max(last, 0) / PAGE_SIZE));
+  for (let page = from; page <= to; page++) {
+    const cache = pages.get(listing.id) ?? new Map<number, EntryDto[]>();
+    pages.set(listing.id, cache);
+    const tag = `${listing.id}:${page}`;
+    if (cache.has(page) || pending.has(tag)) continue;
+    pending.add(tag);
+    api
+      .listPage(listing.id, page * PAGE_SIZE, PAGE_SIZE)
+      .then((rows) => {
+        if (!pages.has(listing.id)) return;
+        cache.set(page, rows);
+        patchTab(side, tab.key, (t) => ({ pagesVersion: t.pagesVersion + 1 }));
+      })
+      .catch(() => undefined)
+      .finally(() => pending.delete(tag));
+  }
+}
+
+function listOptions(tab: Tab): ListOptions {
+  const p = useSettings.getState().settings.panels;
+  return { sort: tab.sort, descending: tab.descending, dirs_first: p.dirs_first, show_hidden: p.show_hidden };
+}
+
+function saveSession(): void {
+  const { panels } = usePanels.getState();
+  const paths = (side: Side) => panels[side].tabs.map((t) => t.path).filter(Boolean);
+  updateSettings((d) => {
+    d.session = { left: paths("left"), right: paths("right"), left_active: panels.left.active, right_active: panels.right.active };
+  });
+}
+
+interface NavOptions {
+  focusName?: string;
+  /** Releer la misma carpeta conservando marcas y cursor. */
+  keepCursor?: boolean;
+  history?: "push" | "keep";
+  /** No mostrar el error en el panel: lanzarlo para que lo trate quien llama. */
+  quiet?: boolean;
+}
+
+export async function navigate(side: Side, tabKey: number, target: OpenTarget, opts: NavOptions = {}): Promise<boolean> {
+  const tab = usePanels.getState().panels[side].tabs.find((t) => t.key === tabKey);
+  if (!tab) return false;
+  const token = (seq.get(tabKey) ?? 0) + 1;
+  seq.set(tabKey, token);
+  patchTab(side, tabKey, { loading: true, error: null, quick: "" });
+  try {
+    const old = tab.listing?.id;
+    const offsetBefore = hasParentRow(tab) ? 1 : 0;
+    const carry =
+      opts.keepCursor && old != null
+        ? { id: old, selected: [...tab.selected], cursor: tab.cursor - offsetBefore >= 0 ? tab.cursor - offsetBefore : null }
+        : undefined;
+    const listing = await api.listOpen({ ...target, replace: undefined, carry }, listOptions(tab));
+    if (seq.get(tabKey) !== token) {
+      api.listClose(listing.id).catch(() => undefined);
+      return false;
+    }
+    if (old != null) {
+      pages.delete(old);
+      api.listClose(old).catch(() => undefined);
+    }
+    pages.set(listing.id, new Map());
+
+    let cursor = 0;
+    const withParent = useSettings.getState().settings.panels.show_parent_row && listing.parent != null;
+    if (opts.focusName) {
+      const idx = await api.listIndexOf(listing.id, opts.focusName).catch(() => null);
+      if (idx != null) cursor = idx + (withParent ? 1 : 0);
+    } else if (opts.keepCursor) {
+      cursor = listing.cursor != null
+        ? listing.cursor + (withParent ? 1 : 0)
+        : Math.min(tab.cursor, Math.max(0, listing.total + (withParent ? 1 : 0) - 1));
+    }
+    const kept = new Set(opts.keepCursor ? listing.selected : []);
+
+    let { history, historyPos } = tab;
+    if ((opts.history ?? "push") === "push" && history[historyPos] !== listing.path) {
+      history = [...history.slice(0, historyPos + 1), listing.path].slice(-100);
+      historyPos = history.length - 1;
+    }
+    patchTab(side, tabKey, {
+      path: listing.path, listing, loading: false, error: null, cursor,
+      selected: kept, summary: kept.size ? tab.summary : EMPTY_SUMMARY, history, historyPos,
+    });
+    if (kept.size) {
+      api.listSum(listing.id, [...kept]).then((summary) => patchTab(side, tabKey, { summary })).catch(() => undefined);
+    }
+    saveSession();
+    syncWatch();
+    return true;
+  } catch (e) {
+    if (seq.get(tabKey) !== token) return false;
+    const code = String(e);
+    if ((code === "need_password" || code === "bad_password") && passwordPrompt) {
+      patchTab(side, tabKey, { loading: false });
+      const password = await passwordPrompt(code === "bad_password");
+      if (password) return navigate(side, tabKey, { ...target, password }, opts);
+      return false;
+    }
+    if (opts.quiet) {
+      patchTab(side, tabKey, { loading: false });
+      throw e;
+    }
+    patchTab(side, tabKey, { loading: false, error: code });
+    return false;
+  }
+}
+
+let passwordPrompt: ((retry: boolean) => Promise<string | null>) | null = null;
+
+/** La interfaz registra aquí cómo pedir la contraseña de un comprimido. */
+export function setPasswordPrompt(ask: (retry: boolean) => Promise<string | null>): void {
+  passwordPrompt = ask;
+}
+
+function syncWatch(): void {
+  const { panels } = usePanels.getState();
+  const paths = new Set<string>();
+  for (const side of ["left", "right"] as Side[]) {
+    const tab = panels[side].tabs[panels[side].active];
+    if (tab?.listing) paths.add(tab.listing.path);
+  }
+  api.watchSet([...paths]).catch(() => undefined);
+}
+
+const lastAuto: Record<Side, number> = { left: 0, right: 0 };
+const autoTimer: Partial<Record<Side, ReturnType<typeof setTimeout>>> = {};
+
+/** Relee los paneles que muestran una carpeta cambiada, como mucho una vez por segundo y lado. */
+export function onFoldersChanged(paths: string[]): void {
+  const changed = new Set(paths);
+  for (const side of ["left", "right"] as Side[]) {
+    const tab = activeTab(side);
+    if (!tab.listing || !changed.has(tab.listing.path) || autoTimer[side]) continue;
+    const wait = Math.max(0, 1000 - (Date.now() - lastAuto[side]));
+    autoTimer[side] = setTimeout(() => {
+      autoTimer[side] = undefined;
+      lastAuto[side] = Date.now();
+      if (!activeTab(side).loading) void refresh(side);
+    }, wait);
+  }
+}
+
+export async function selectByMask(side: Side, mask: string, add: boolean): Promise<void> {
+  const tab = activeTab(side);
+  if (!tab.listing) return;
+  const matched = await api.listMatch(tab.listing.id, mask, false);
+  const selected = new Set(tab.selected);
+  for (const i of matched) {
+    if (add) selected.add(i);
+    else selected.delete(i);
+  }
+  setSelection(side, tab, selected);
+}
+
+export function goTo(side: Side, path: string): Promise<boolean> {
+  return navigate(side, activeTab(side).key, { path });
+}
+
+export function refresh(side: Side): Promise<boolean> {
+  const tab = activeTab(side);
+  return navigate(side, tab.key, { path: tab.path }, { keepCursor: true, history: "keep" });
+}
+
+export function refreshAll(): void {
+  for (const side of ["left", "right"] as Side[]) {
+    const { tabs, active } = usePanels.getState().panels[side];
+    tabs.forEach((t, i) => {
+      if (i === active) void navigate(side, t.key, { path: t.path }, { keepCursor: true, history: "keep" });
+    });
+  }
+}
+
+export function goParent(side: Side): void {
+  const tab = activeTab(side);
+  const parent = tab.listing?.parent;
+  if (parent == null) return;
+  void navigate(side, tab.key, { path: parent }, { focusName: baseName(tab.path) });
+}
+
+export function goHistory(side: Side, delta: number): void {
+  const tab = activeTab(side);
+  const pos = tab.historyPos + delta;
+  if (pos < 0 || pos >= tab.history.length) return;
+  patchTab(side, tab.key, { historyPos: pos });
+  void navigate(side, tab.key, { path: tab.history[pos] }, { history: "keep" });
+}
+
+export type OpenResult = "navigated" | "opened" | "view" | "none";
+
+export async function openRow(side: Side, row: number): Promise<OpenResult> {
+  const tab = activeTab(side);
+  if (!tab.listing) return "none";
+  const index = entryIndexOfRow(tab, row);
+  if (index < 0) {
+    goParent(side);
+    return "navigated";
+  }
+  const entry = getEntry(tab.listing.id, index);
+  if (!entry) return "none";
+  if (entry.dir) {
+    await navigate(side, tab.key, { fromId: tab.listing.id, fromIndex: index });
+    return "navigated";
+  }
+  if (tab.listing.archive) return "view";
+  if (entry.cat === "archive") {
+    try {
+      if (await navigate(side, tab.key, { fromId: tab.listing.id, fromIndex: index }, { quiet: true })) return "navigated";
+      return "none";
+    } catch {
+      /* No es un comprimido que sepamos abrir: se entrega al sistema. */
+    }
+  }
+  await api.entryOpen(tab.listing.id, index);
+  return "opened";
+}
+
+export function setCursor(side: Side, row: number): void {
+  const tab = activeTab(side);
+  const max = rowCount(tab) - 1;
+  const cursor = Math.max(0, Math.min(row, max));
+  if (cursor !== tab.cursor || tab.quick) patchTab(side, tab.key, { cursor, quick: "" });
+}
+
+export function moveCursor(side: Side, delta: number): void {
+  setCursor(side, activeTab(side).cursor + delta);
+}
+
+let summaryTimer: ReturnType<typeof setTimeout> | undefined;
+
+function setSelection(side: Side, tab: Tab, selected: Set<number>): void {
+  patchTab(side, tab.key, { selected });
+  clearTimeout(summaryTimer);
+  const listing = tab.listing;
+  if (!listing) return;
+  if (selected.size === 0) {
+    patchTab(side, tab.key, { summary: EMPTY_SUMMARY });
+    return;
+  }
+  summaryTimer = setTimeout(() => {
+    api
+      .listSum(listing.id, [...selected])
+      .then((summary) => {
+        if (activeTab(side).listing?.id === listing.id) patchTab(side, tab.key, { summary });
+      })
+      .catch(() => undefined);
+  }, 60);
+}
+
+export function toggleSelectRow(side: Side, row: number): void {
+  const tab = activeTab(side);
+  const index = entryIndexOfRow(tab, row);
+  if (index < 0 || !tab.listing || index >= tab.listing.total) return;
+  const selected = new Set(tab.selected);
+  if (!selected.delete(index)) selected.add(index);
+  setSelection(side, tab, selected);
+}
+
+export function selectAll(side: Side, mode: "all" | "none" | "invert"): void {
+  const tab = activeTab(side);
+  const total = tab.listing?.total ?? 0;
+  const selected = new Set<number>();
+  if (mode !== "none") for (let i = 0; i < total; i++) if (mode === "all" || !tab.selected.has(i)) selected.add(i);
+  setSelection(side, tab, selected);
+}
+
+export function selectRange(side: Side, fromRow: number, toRow: number): void {
+  const tab = activeTab(side);
+  const selected = new Set(tab.selected);
+  const [a, b] = fromRow <= toRow ? [fromRow, toRow] : [toRow, fromRow];
+  for (let row = a; row <= b; row++) {
+    const index = entryIndexOfRow(tab, row);
+    if (index >= 0) selected.add(index);
+  }
+  setSelection(side, tab, selected);
+}
+
+export function setSort(side: Side, sort: SortKey): void {
+  const tab = activeTab(side);
+  const descending = tab.sort === sort ? !tab.descending : false;
+  patchTab(side, tab.key, { sort, descending });
+  void navigate(side, tab.key, { path: tab.path }, { history: "keep" });
+}
+
+export function setActiveSide(side: Side): void {
+  if (usePanels.getState().activeSide !== side) usePanels.setState({ activeSide: side });
+}
+
+export function setVisibleRows(side: Side, rows: number): void {
+  usePanels.setState((s) =>
+    s.panels[side].visibleRows === rows ? s : { panels: { ...s.panels, [side]: { ...s.panels[side], visibleRows: rows } } },
+  );
+}
+
+export function addTab(side: Side, path?: string): void {
+  const current = activeTab(side);
+  const tab = newTab(path ?? current.path);
+  usePanels.setState((s) => {
+    const panel = s.panels[side];
+    const tabs = [...panel.tabs.slice(0, panel.active + 1), tab, ...panel.tabs.slice(panel.active + 1)];
+    return { panels: { ...s.panels, [side]: { ...panel, tabs, active: panel.active + 1 } } };
+  });
+  void navigate(side, tab.key, { path: tab.path });
+}
+
+export function closeTab(side: Side, index?: number): void {
+  const panel = usePanels.getState().panels[side];
+  const i = index ?? panel.active;
+  if (panel.tabs.length <= 1) return;
+  const closing = panel.tabs[i];
+  if (closing.listing) {
+    pages.delete(closing.listing.id);
+    api.listClose(closing.listing.id).catch(() => undefined);
+  }
+  seq.delete(closing.key);
+  const tabs = panel.tabs.filter((_, j) => j !== i);
+  const active = Math.min(i < panel.active ? panel.active - 1 : panel.active, tabs.length - 1);
+  usePanels.setState((s) => ({ panels: { ...s.panels, [side]: { ...panel, tabs, active } } }));
+  activateTab(side, active);
+}
+
+export function activateTab(side: Side, index: number): void {
+  const panel = usePanels.getState().panels[side];
+  const n = panel.tabs.length;
+  const active = ((index % n) + n) % n;
+  usePanels.setState((s) => ({ panels: { ...s.panels, [side]: { ...s.panels[side], active } } }));
+  const tab = panel.tabs[active];
+  if (!tab.listing && !tab.loading) void navigate(side, tab.key, { path: tab.path }, { history: "push" });
+  saveSession();
+  syncWatch();
+}
+
+export function swapPanels(): void {
+  usePanels.setState((s) => ({ panels: { left: s.panels.right, right: s.panels.left }, activeSide: other(s.activeSide) }));
+  saveSession();
+  syncWatch();
+}
+
+export function targetEqualsSource(): void {
+  const side = usePanels.getState().activeSide;
+  void goTo(other(side), activeTab(side).path);
+}
+
+let quickTimer: ReturnType<typeof setTimeout> | undefined;
+
+export async function quickSearch(side: Side, char: string): Promise<void> {
+  const tab = activeTab(side);
+  if (!tab.listing) return;
+  const quick = tab.quick + char;
+  patchTab(side, tab.key, { quick });
+  clearTimeout(quickTimer);
+  quickTimer = setTimeout(() => patchTab(side, tab.key, { quick: "" }), 1500);
+  const offset = hasParentRow(tab) ? 1 : 0;
+  const start = Math.max(0, tab.cursor - offset);
+  const found = await api.listFind(tab.listing.id, quick, start).catch(() => null);
+  if (found != null && activeTab(side).key === tab.key) patchTab(side, tab.key, { cursor: found + offset });
+}
+
+export function clearQuick(side: Side): boolean {
+  const tab = activeTab(side);
+  if (!tab.quick) return false;
+  patchTab(side, tab.key, { quick: "" });
+  return true;
+}
+
+export async function makeDir(side: Side, name: string): Promise<void> {
+  const tab = activeTab(side);
+  if (!tab.listing) throw "listing_gone";
+  const created = await api.makeDir(tab.listing.id, name);
+  await navigate(side, tab.key, { path: tab.path }, { focusName: created, history: "keep" });
+  const o = other(side);
+  if (activeTab(o).path === tab.path) void refresh(o);
+}
+
+export async function initPanels(): Promise<void> {
+  const roots = await api.roots().catch(() => ({ home: "", roots: [] }));
+  const { session } = useSettings.getState().settings;
+  const restore = useSettings.getState().settings.behavior.restore_tabs;
+  const build = (paths: string[], active: number): PanelState => {
+    const list = restore && paths.length ? paths : [roots.home];
+    return { tabs: list.map(newTab), active: Math.min(active, list.length - 1), visibleRows: 20 };
+  };
+  usePanels.setState({
+    roots,
+    panels: { left: build(session.left, session.left_active), right: build(session.right, session.right_active) },
+  });
+  api.onChanged(onFoldersChanged);
+  for (const side of ["left", "right"] as Side[]) {
+    const tab = activeTab(side);
+    const ok = await navigate(side, tab.key, { path: tab.path });
+    if (!ok && tab.path !== roots.home) await navigate(side, tab.key, { path: roots.home });
+  }
+}

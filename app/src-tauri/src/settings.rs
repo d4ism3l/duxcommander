@@ -1,0 +1,337 @@
+//! Ajustes del usuario en `settings.toml`. Todo valor leído del disco se normaliza: lo que no
+//! es válido vuelve a su valor por defecto, así un fichero editado a mano nunca rompe el arranque.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+pub const PALETTES: &[&str] =
+    &["dux", "nord", "catppuccin", "tokyo", "gruvbox", "rosepine", "solarized", "oled"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub appearance: Appearance,
+    pub panels: Panels,
+    pub interface: Interface,
+    pub behavior: Behavior,
+    pub keys: BTreeMap<String, String>,
+    pub favorites: Vec<Favorite>,
+    pub session: Session,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Favorite {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Appearance {
+    pub mode: String,
+    pub palette: String,
+    pub accent: String,
+    pub font_family: String,
+    pub font_size: u8,
+    pub icon_size: u8,
+    pub row_height: u8,
+    pub radius: u8,
+    pub colored_icons: bool,
+    pub show_icons: bool,
+    pub striped_rows: bool,
+    pub grid_lines: bool,
+    pub bold_dirs: bool,
+    pub animations: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Panels {
+    pub layout: String,
+    pub show_hidden: bool,
+    pub dirs_first: bool,
+    pub sort: String,
+    pub descending: bool,
+    pub show_ext: bool,
+    pub show_size: bool,
+    pub show_date: bool,
+    pub show_attr: bool,
+    pub size_format: String,
+    pub date_format: String,
+    pub show_parent_row: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Interface {
+    pub language: String,
+    pub menu_bar: bool,
+    pub toolbar: bool,
+    pub drive_bar: bool,
+    pub tab_bar: bool,
+    pub status_line: bool,
+    pub command_line: bool,
+    pub fn_bar: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Behavior {
+    pub confirm_delete: bool,
+    pub confirm_overwrite: bool,
+    pub restore_tabs: bool,
+    pub quick_search: String,
+    pub enter_opens_with_system: bool,
+    pub space_moves_down: bool,
+    pub delete_to_trash: bool,
+    pub default_conflict: String,
+    pub right_click: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Session {
+    pub left: Vec<String>,
+    pub right: Vec<String>,
+    pub left_active: usize,
+    pub right_active: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::default(),
+            panels: Panels::default(),
+            interface: Interface::default(),
+            behavior: Behavior::default(),
+            keys: BTreeMap::new(),
+            favorites: Vec::new(),
+            session: Session::default(),
+        }
+    }
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            mode: "system".into(),
+            palette: "dux".into(),
+            accent: String::new(),
+            font_family: String::new(),
+            font_size: 13,
+            icon_size: 32,
+            row_height: 24,
+            radius: 6,
+            colored_icons: true,
+            show_icons: true,
+            striped_rows: false,
+            grid_lines: false,
+            bold_dirs: false,
+            animations: true,
+        }
+    }
+}
+
+impl Default for Panels {
+    fn default() -> Self {
+        Self {
+            layout: "horizontal".into(),
+            show_hidden: false,
+            dirs_first: true,
+            sort: "name".into(),
+            descending: false,
+            show_ext: true,
+            show_size: true,
+            show_date: true,
+            show_attr: false,
+            size_format: "short".into(),
+            date_format: "iso".into(),
+            show_parent_row: true,
+        }
+    }
+}
+
+impl Default for Interface {
+    fn default() -> Self {
+        Self {
+            language: "es".into(),
+            menu_bar: true,
+            toolbar: true,
+            drive_bar: true,
+            tab_bar: true,
+            status_line: true,
+            command_line: true,
+            fn_bar: true,
+        }
+    }
+}
+
+impl Default for Behavior {
+    fn default() -> Self {
+        Self {
+            confirm_delete: true,
+            confirm_overwrite: true,
+            restore_tabs: true,
+            quick_search: "typing".into(),
+            enter_opens_with_system: true,
+            space_moves_down: false,
+            delete_to_trash: true,
+            default_conflict: "skip".into(),
+            right_click: "menu".into(),
+        }
+    }
+}
+
+fn one_of(value: &mut String, allowed: &[&str], fallback: &str) {
+    if !allowed.contains(&value.as_str()) {
+        *value = fallback.to_owned();
+    }
+}
+
+fn is_hex_color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+impl Settings {
+    pub fn normalized(mut self) -> Self {
+        let d = Settings::default();
+        let a = &mut self.appearance;
+        one_of(&mut a.mode, &["system", "light", "dark"], &d.appearance.mode);
+        one_of(&mut a.palette, PALETTES, &d.appearance.palette);
+        if !a.accent.is_empty() && !is_hex_color(&a.accent) {
+            a.accent.clear();
+        }
+        if a.font_family.len() > 120 || a.font_family.chars().any(|c| matches!(c, ';' | '{' | '}' | '<' | '>')) {
+            a.font_family.clear();
+        }
+        a.font_size = a.font_size.clamp(10, 22);
+        a.icon_size = a.icon_size.clamp(12, 32);
+        a.row_height = a.row_height.clamp(18, 44);
+        a.radius = a.radius.min(14);
+
+        let p = &mut self.panels;
+        one_of(&mut p.layout, &["horizontal", "vertical"], &d.panels.layout);
+        one_of(&mut p.sort, &["name", "ext", "size", "date"], &d.panels.sort);
+        one_of(&mut p.size_format, &["short", "bytes"], &d.panels.size_format);
+        one_of(&mut p.date_format, &["iso", "locale", "relative"], &d.panels.date_format);
+
+        one_of(&mut self.interface.language, &["es", "en"], &d.interface.language);
+        one_of(&mut self.behavior.quick_search, &["typing", "ctrl_alt", "off"], &d.behavior.quick_search);
+        one_of(&mut self.behavior.right_click, &["menu", "select"], &d.behavior.right_click);
+        one_of(&mut self.behavior.default_conflict, &["skip", "overwrite", "overwrite_older", "keep_both"], &d.behavior.default_conflict);
+
+        self.keys.retain(|id, combo| {
+            id.len() <= 64
+                && combo.len() <= 40
+                && id.starts_with("dux.")
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+        });
+        self.favorites.truncate(200);
+        self.favorites.retain(|f| !f.path.is_empty() && f.path.len() <= 4096 && f.name.len() <= 200);
+        for f in &mut self.favorites {
+            if f.name.trim().is_empty() {
+                f.name = f.path.clone();
+            }
+        }
+        for tabs in [&mut self.session.left, &mut self.session.right] {
+            tabs.truncate(32);
+            tabs.retain(|t| !t.is_empty() && t.len() <= 4096);
+        }
+        self
+    }
+}
+
+pub fn load(path: &Path) -> Settings {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str::<Settings>(&text).ok())
+        .unwrap_or_default()
+        .normalized()
+}
+
+/// Escribe en un fichero temporal y lo renombra, para no dejar nunca un `settings.toml` a medias.
+pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
+    let text = toml::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.kind().to_string())?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    let mut file = fs::File::create(&tmp).map_err(|e| e.kind().to_string())?;
+    file.write_all(text.as_bytes()).map_err(|e| e.kind().to_string())?;
+    file.sync_all().map_err(|e| e.kind().to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.kind().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guardar_y_cargar_conserva_los_ajustes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cfg").join("settings.toml");
+        let mut s = Settings::default();
+        s.appearance.palette = "nord".into();
+        s.appearance.accent = "#88C0D0".into();
+        s.keys.insert("dux.view.refresh".into(), "F5".into());
+        s.session.left = vec!["/tmp".into()];
+
+        save(&path, &s).unwrap();
+        assert_eq!(load(&path), s);
+        assert!(!path.with_extension("toml.tmp").exists());
+    }
+
+    #[test]
+    fn un_fichero_ausente_o_roto_da_los_valores_por_defecto() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(load(&tmp.path().join("no-existe.toml")), Settings::default());
+        let broken = tmp.path().join("roto.toml");
+        fs::write(&broken, "esto no es = = toml [").unwrap();
+        assert_eq!(load(&broken), Settings::default());
+    }
+
+    #[test]
+    fn los_valores_invalidos_vuelven_a_su_defecto_y_los_validos_se_respetan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.toml");
+        fs::write(
+            &path,
+            r##"
+[appearance]
+mode = "morado"
+palette = "tokyo"
+accent = "rojo; }"
+font_family = "Arial; } body { display:none"
+font_size = 200
+icon_size = 99
+row_height = 2
+
+[panels]
+sort = "color"
+show_hidden = true
+
+[keys]
+"dux.tab.new" = "Ctrl+T"
+"otra.cosa" = "X"
+"##,
+        )
+        .unwrap();
+
+        let s = load(&path);
+        assert_eq!(s.appearance.mode, "system");
+        assert_eq!(s.appearance.palette, "tokyo");
+        assert_eq!(s.appearance.accent, "");
+        assert_eq!(s.appearance.font_family, "");
+        assert_eq!((s.appearance.font_size, s.appearance.row_height, s.appearance.icon_size), (22, 18, 32));
+        assert_eq!(s.panels.sort, "name");
+        assert!(s.panels.show_hidden);
+        assert_eq!(s.keys.len(), 1);
+        assert!(s.keys.contains_key("dux.tab.new"));
+        assert!(s.interface.menu_bar);
+    }
+}

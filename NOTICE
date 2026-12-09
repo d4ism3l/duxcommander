@@ -1,0 +1,22 @@
+DuxCommander
+============
+
+Este proyecto incluye o adapta material de terceros:
+
+rustyfiles 1.1.2 — MIT — Copyright (c) 2026 Özer Güzel (gelenmedya)
+  Origen: rustyfiles-main.zip (el zip no trae .git; commit de origen pendiente de anotar).
+  Adaptado, no copiado literalmente:
+  - Valores de la paleta Fluent clara y oscura y nombres de las claves de tema
+    (crates/rf-app/src/theme.rs, docs/themes.md) -> app/src/palettes.ts, app/src/styles.css
+  - Colores por categoría de fichero (theme.rs, kind_color) -> app/src/palettes.ts
+  - Categorías de fichero por extensión (crates/rf-app/src/icons.rs) -> crates/dux-core/src/category.rs
+  - Paleta Solarized de ejemplo (docs/themes/Solarized/theme.toml) -> app/src/palettes.ts
+
+Lucide (lucide-react) — ISC — iconos de la interfaz.
+
+Paletas de color de terceros (Nord, Catppuccin, Tokyo Night, Gruvbox, Rosé Pine, Solarized):
+solo se usan sus valores de color. Sus licencias deben comprobarse y listarse aquí antes de
+la primera distribución (plan, F11).
+
+Total Commander es una marca de Ghisler Software GmbH. DuxCommander no incluye código,
+iconos, textos ni ficheros de Total Commander.

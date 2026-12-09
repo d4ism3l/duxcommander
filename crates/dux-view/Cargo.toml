@@ -1,0 +1,16 @@
+[package]
+name = "dux-view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+memchr = "2"
+regex = "1"
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

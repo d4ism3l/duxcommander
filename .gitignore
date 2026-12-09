@@ -1,0 +1,9 @@
+target/
+node_modules/
+dist/
+app/src-tauri/gen/
+*.exe
+*.html.bak
+.remember/
+104254-F2-revision-pruebas.html
+.playwright-mcp/

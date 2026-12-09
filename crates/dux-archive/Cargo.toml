@@ -1,0 +1,21 @@
+[package]
+name = "dux-archive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bzip2 = "0.6"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder", "optimization"] }
+rarchive = "=0.1.1"
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "aes256"] }
+tar = { version = "0.4", default-features = false }
+thiserror.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "aes-crypto"] }
+zstd = "0.14"
+
+[dev-dependencies]
+crc32fast = "1"
+tempfile = "3"

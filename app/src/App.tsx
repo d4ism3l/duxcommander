@@ -1,0 +1,87 @@
+import { useEffect, useMemo } from "react";
+
+import { buildKeymap, runCommand } from "./commands";
+import { CommandLine, CommandPalette, ContextMenu, FnBar, MenuBar, PromptDialog, Toasts, Toolbar } from "./components/Chrome";
+import { FavoritesDialog } from "./components/Favorites";
+import { JobsPanel, OpDialog } from "./components/Ops";
+import { PackDialog } from "./components/Pack";
+import { Panel } from "./components/Panel";
+import { SearchDialog } from "./components/Search";
+import { SettingsDialog } from "./components/SettingsDialog";
+import { ViewerDialog } from "./components/Viewer";
+import { comboFromEvent } from "./format";
+import { clearQuick, quickSearch, refreshAll, usePanels } from "./store/panels";
+import { useSettings } from "./store/settings";
+import { modalOpen, useUi } from "./store/ui";
+
+function isEditable(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+}
+
+export function App() {
+  const settings = useSettings((s) => s.settings);
+  const keymap = useMemo(() => buildKeymap(settings.keys), [settings.keys]);
+  const { show_hidden, dirs_first, show_parent_row } = settings.panels;
+  const quickMode = settings.behavior.quick_search;
+
+  useEffect(() => {
+    if (usePanels.getState().roots) refreshAll();
+  }, [show_hidden, dirs_first, show_parent_row]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || modalOpen() || useUi.getState().contextMenu) return;
+      if (e.key === "Escape") {
+        if (useUi.getState().openMenu) useUi.setState({ openMenu: null });
+        else clearQuick(usePanels.getState().activeSide);
+        return;
+      }
+      const editable = isEditable(e.target);
+      const combo = comboFromEvent(e);
+      if (!combo) return;
+      const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
+      if (editable && (plain || combo === "Ctrl+A")) return;
+
+      const side = usePanels.getState().activeSide;
+      const printable = e.key.length === 1 && e.key !== " " && !combo.startsWith("Num");
+      if (printable && ((quickMode === "typing" && plain) || (quickMode === "ctrl_alt" && e.ctrlKey && e.altKey))) {
+        e.preventDefault();
+        void quickSearch(side, e.key);
+        return;
+      }
+      const id = keymap.get(combo);
+      if (id) {
+        e.preventDefault();
+        runCommand(id, combo);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [keymap, quickMode]);
+
+  const ui = settings.interface;
+  return (
+    <div className="app" data-layout={settings.panels.layout}>
+      {ui.menu_bar && <MenuBar />}
+      {ui.toolbar && <Toolbar />}
+      <main className="panels">
+        <Panel side="left" />
+        <Panel side="right" />
+      </main>
+      <JobsPanel />
+      {ui.command_line && <CommandLine />}
+      {ui.fn_bar && <FnBar />}
+      <SettingsDialog />
+      <CommandPalette />
+      <PromptDialog />
+      <OpDialog />
+      <FavoritesDialog />
+      <SearchDialog />
+      <ViewerDialog />
+      <PackDialog />
+      <ContextMenu />
+      <Toasts />
+    </div>
+  );
+}

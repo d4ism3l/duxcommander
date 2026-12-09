@@ -1,0 +1,338 @@
+import { useEffect, useState } from "react";
+import { Info, Keyboard, LayoutPanelLeft, MousePointerClick, Paintbrush, PanelsTopLeft, Search, X, type LucideIcon } from "lucide-react";
+
+import { COMMANDS, buildKeymap, keysOf } from "../commands";
+import { DEFAULT_SETTINGS } from "../defaults";
+import { comboFromEvent } from "../format";
+import type { Settings } from "../ipc";
+import { ACCENTS, PALETTES, contrast, resolveTokens } from "../palettes";
+import { isDark, resetSection, setSetting, updateSettings, useSettings, useT } from "../store/settings";
+import { useUi } from "../store/ui";
+import { useDialog } from "./Chrome";
+
+type Section = "appearance" | "panels" | "interface" | "behavior";
+
+type Item =
+  | { kind: "bool"; key: string }
+  | { kind: "select"; key: string; options: string[] }
+  | { kind: "range"; key: string; min: number; max: number; unit: string }
+  | { kind: "text"; key: string }
+  | { kind: "palette"; key: string }
+  | { kind: "accent"; key: string };
+
+interface Page {
+  id: Section;
+  icon: LucideIcon;
+  items: Item[];
+}
+
+/** Esquema de los ajustes: cada fase añade aquí sus entradas y el diálogo las pinta solo. */
+const PAGES: Page[] = [
+  {
+    id: "appearance", icon: Paintbrush,
+    items: [
+      { kind: "select", key: "mode", options: ["system", "light", "dark"] },
+      { kind: "palette", key: "palette" },
+      { kind: "accent", key: "accent" },
+      { kind: "text", key: "font_family" },
+      { kind: "range", key: "font_size", min: 10, max: 22, unit: "px" },
+      { kind: "range", key: "icon_size", min: 12, max: 32, unit: "px" },
+      { kind: "range", key: "row_height", min: 18, max: 44, unit: "px" },
+      { kind: "range", key: "radius", min: 0, max: 14, unit: "px" },
+      { kind: "bool", key: "show_icons" },
+      { kind: "bool", key: "colored_icons" },
+      { kind: "bool", key: "bold_dirs" },
+      { kind: "bool", key: "striped_rows" },
+      { kind: "bool", key: "grid_lines" },
+      { kind: "bool", key: "animations" },
+    ],
+  },
+  {
+    id: "panels", icon: PanelsTopLeft,
+    items: [
+      { kind: "select", key: "layout", options: ["horizontal", "vertical"] },
+      { kind: "bool", key: "show_hidden" },
+      { kind: "bool", key: "dirs_first" },
+      { kind: "select", key: "sort", options: ["name", "ext", "size", "date"] },
+      { kind: "bool", key: "descending" },
+      { kind: "bool", key: "show_parent_row" },
+      { kind: "bool", key: "show_ext" },
+      { kind: "bool", key: "show_size" },
+      { kind: "bool", key: "show_date" },
+      { kind: "bool", key: "show_attr" },
+      { kind: "select", key: "size_format", options: ["short", "bytes"] },
+      { kind: "select", key: "date_format", options: ["iso", "locale", "relative"] },
+    ],
+  },
+  {
+    id: "interface", icon: LayoutPanelLeft,
+    items: [
+      { kind: "select", key: "language", options: ["es", "en"] },
+      { kind: "bool", key: "menu_bar" },
+      { kind: "bool", key: "toolbar" },
+      { kind: "bool", key: "drive_bar" },
+      { kind: "bool", key: "tab_bar" },
+      { kind: "bool", key: "status_line" },
+      { kind: "bool", key: "command_line" },
+      { kind: "bool", key: "fn_bar" },
+    ],
+  },
+  {
+    id: "behavior", icon: MousePointerClick,
+    items: [
+      { kind: "select", key: "quick_search", options: ["typing", "ctrl_alt", "off"] },
+      { kind: "bool", key: "enter_opens_with_system" },
+      { kind: "bool", key: "space_moves_down" },
+      { kind: "select", key: "right_click", options: ["menu", "select"] },
+      { kind: "bool", key: "restore_tabs" },
+      { kind: "bool", key: "delete_to_trash" },
+      { kind: "select", key: "default_conflict", options: ["skip", "overwrite", "overwrite_older", "keep_both"] },
+      { kind: "bool", key: "confirm_delete" },
+      { kind: "bool", key: "confirm_overwrite" },
+    ],
+  },
+];
+
+const FONT_SUGGESTIONS = [
+  "Inter", "Segoe UI", "Ubuntu", "Noto Sans", "Cantarell", "Roboto", "DejaVu Sans", "Liberation Sans", "Open Sans",
+  "JetBrains Mono", "Cascadia Mono", "Fira Code", "DejaVu Sans Mono", "Ubuntu Mono", "Consolas",
+];
+
+const LANGUAGE_NAMES: Record<string, string> = { es: "Español", en: "English" };
+
+function PalettePicker({ value, onPick }: { value: string; onPick: (id: string) => void }) {
+  const dark = useSettings(isDark);
+  return (
+    <div className="palette-grid" role="radiogroup">
+      {PALETTES.map((p) => {
+        const k = p[dark ? "dark" : "light"];
+        return (
+          <button key={p.id} type="button" role="radio" aria-checked={value === p.id} className="palette-card" data-on={value === p.id || undefined} onClick={() => onPick(p.id)}>
+            <span className="swatch" style={{ background: k.bg, borderColor: k.border }}>
+              <span className="swatch-bar" style={{ background: k.bar }} />
+              <span className="swatch-panel" style={{ background: k.panel }}>
+                <span className="swatch-line" style={{ background: k.text }} />
+                <span className="swatch-line short" style={{ background: k.text2 }} />
+                <span className="swatch-line sel" style={{ background: k.accent }} />
+              </span>
+            </span>
+            <span className="palette-name">{p.name}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function AccentPicker({ value, onPick }: { value: string; onPick: (hex: string) => void }) {
+  const t = useT();
+  const state = useSettings();
+  const tokens = resolveTokens(state.settings.appearance.palette, isDark(state), value);
+  const panelHex = /^#[0-9a-f]{6}$/i.test(tokens.panel) ? tokens.panel : null;
+  const ratio = value && panelHex ? contrast(value, panelHex) : null;
+  return (
+    <div className="accent-row">
+      <button type="button" className="chip" data-on={!value || undefined} onClick={() => onPick("")}>{t("common.default")}</button>
+      {ACCENTS.map((hex) => (
+        <button key={hex} type="button" className="accent-dot" aria-label={hex} title={hex} data-on={value.toLowerCase() === hex.toLowerCase() || undefined} style={{ background: hex }} onClick={() => onPick(hex)} />
+      ))}
+      <input type="color" aria-label={t("set.appearance.accent")} value={value || tokens.accent.slice(0, 7)} onChange={(e) => onPick(e.target.value)} />
+      {ratio != null && <span className="muted" title="WCAG">{ratio.toFixed(1)}:1</span>}
+    </div>
+  );
+}
+
+function ItemRow({ page, item }: { page: Section; item: Item }) {
+  const t = useT();
+  const section = useSettings((s) => s.settings[page]) as unknown as Record<string, string | number | boolean>;
+  const value = section[item.key];
+  const label = t(`set.${page}.${item.key}`);
+  const hintKey = `set.${page}.${item.key}.hint`;
+  const hint = t(hintKey);
+  const id = `set-${page}-${item.key}`;
+  const set = (v: string | number | boolean) =>
+    setSetting(page, item.key as keyof Settings[Section], v as never);
+  const stacked = item.kind === "palette" || item.kind === "accent";
+
+  return (
+    <div className="setting" data-stacked={stacked || undefined}>
+      <div className="setting-text">
+        <label htmlFor={id}>{label}</label>
+        {hint !== hintKey && <p className="muted">{hint}</p>}
+      </div>
+      <div className="setting-control">
+        {item.kind === "bool" && (
+          <input id={id} type="checkbox" role="switch" className="switch" checked={Boolean(value)} onChange={(e) => set(e.target.checked)} />
+        )}
+        {item.kind === "select" && (
+          <select id={id} value={String(value)} onChange={(e) => set(e.target.value)}>
+            {item.options.map((o) => (
+              <option key={o} value={o}>{item.key === "language" ? LANGUAGE_NAMES[o] : t(`opt.${o}`)}</option>
+            ))}
+          </select>
+        )}
+        {item.kind === "range" && (
+          <>
+            <input id={id} type="range" min={item.min} max={item.max} value={Number(value)} onChange={(e) => set(Number(e.target.value))} />
+            <output htmlFor={id}>{String(value)} {item.unit}</output>
+          </>
+        )}
+        {item.kind === "text" && (
+          <>
+            <input id={id} type="text" list={`${id}-list`} value={String(value)} maxLength={120} spellCheck={false} placeholder="system-ui" onChange={(e) => set(e.target.value.replace(/[;{}<>]/g, ""))} />
+            <datalist id={`${id}-list`}>
+              {FONT_SUGGESTIONS.map((f) => <option key={f} value={f} />)}
+            </datalist>
+          </>
+        )}
+        {item.kind === "palette" && <PalettePicker value={String(value)} onPick={set} />}
+        {item.kind === "accent" && <AccentPicker value={String(value)} onPick={set} />}
+      </div>
+    </div>
+  );
+}
+
+function KeysPage({ query }: { query: string }) {
+  const t = useT();
+  const keys = useSettings((s) => s.settings.keys);
+  const [capturing, setCapturing] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!capturing) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setCapturing(null);
+        return;
+      }
+      const combo = comboFromEvent(e);
+      if (!combo) return;
+      const owner = buildKeymap(keys).get(combo);
+      if (owner && owner !== capturing) {
+        setConflict(t("keys.conflict", { title: t(`cmd.${owner}`) }));
+        return;
+      }
+      updateSettings((d) => {
+        d.keys[capturing] = combo;
+      });
+      setCapturing(null);
+      setConflict(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [capturing, keys, t]);
+
+  const list = COMMANDS.filter((c) => !c.internal && c.run).filter((c) => !query || t(`cmd.${c.id}`).toLowerCase().includes(query) || c.id.includes(query));
+  return (
+    <>
+      <p className="muted">{t("keys.hint")}</p>
+      {conflict && <p className="field-error" role="alert">{conflict}</p>}
+      <div className="keys-list">
+        {list.map((c) => {
+          const current = keysOf(c.id, keys);
+          const changed = c.id in keys;
+          return (
+            <div key={c.id} className="key-row">
+              <span className="key-title">{t(`cmd.${c.id}`)}<span className="palette-id">{c.id}</span></span>
+              <button type="button" className="key-combo" data-on={capturing === c.id || undefined} onClick={() => { setConflict(null); setCapturing(c.id); }}>
+                {capturing === c.id ? t("keys.press") : current.join("  ·  ") || t("keys.none")}
+              </button>
+              <button
+                type="button"
+                className="btn ghost"
+                disabled={!changed}
+                aria-label={t("common.default")}
+                title={t("common.default")}
+                onClick={() => updateSettings((d) => { delete d.keys[c.id]; })}
+              >
+                <X size={13} aria-hidden />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      <button type="button" className="btn" onClick={() => updateSettings((d) => { d.keys = {}; })}>{t("keys.resetAll")}</button>
+    </>
+  );
+}
+
+export function SettingsDialog() {
+  const t = useT();
+  const open = useUi((s) => s.settingsOpen);
+  const pageId = useUi((s) => s.settingsPage);
+  const settings = useSettings((s) => s.settings);
+  const [query, setQuery] = useState("");
+  const close = () => useUi.setState({ settingsOpen: false });
+  const dialog = useDialog(open, close);
+  const q = query.trim().toLowerCase();
+
+  const matches = (page: Page) => page.items.filter((i) => t(`set.${page.id}.${i.key}`).toLowerCase().includes(q));
+  const searchResults = q ? PAGES.map((p) => ({ page: p, items: matches(p) })).filter((r) => r.items.length) : [];
+  const page = PAGES.find((p) => p.id === pageId);
+  const nav: { id: string; icon: LucideIcon }[] = [...PAGES, { id: "keys", icon: Keyboard }, { id: "about", icon: Info }];
+
+  return (
+    <dialog {...dialog} className="dialog settings" aria-labelledby="settings-title">
+      {open && (
+        <div className="settings-layout">
+          <aside className="settings-nav">
+            <h2 id="settings-title">{t("settings.title")}</h2>
+            <label className="settings-search">
+              <Search size={14} aria-hidden />
+              <input type="search" placeholder={t("settings.search")} aria-label={t("settings.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
+            </label>
+            {nav.map(({ id, icon: Icon }) => (
+              <button key={id} type="button" className="nav-item" data-on={(!q && pageId === id) || undefined} onClick={() => { setQuery(""); useUi.setState({ settingsPage: id }); }}>
+                <Icon size={16} aria-hidden />
+                {t(`settings.page.${id}`)}
+              </button>
+            ))}
+          </aside>
+          <div className="settings-body">
+            <header className="settings-head">
+              <h3>{q ? t("common.search") : t(`settings.page.${pageId}`)}</h3>
+              <button type="button" className="btn ghost" aria-label={t("common.close")} onClick={close}><X size={16} aria-hidden /></button>
+            </header>
+            <div className="settings-scroll">
+              {q && pageId !== "keys" ? (
+                searchResults.length ? (
+                  searchResults.map(({ page: p, items }) => (
+                    <section key={p.id}>
+                      <h4>{t(`settings.page.${p.id}`)}</h4>
+                      {items.map((i) => <ItemRow key={i.key} page={p.id} item={i} />)}
+                    </section>
+                  ))
+                ) : (
+                  <p className="muted">{t("settings.noResults")}</p>
+                )
+              ) : page ? (
+                <>
+                  {page.items.map((i) => <ItemRow key={i.key} page={page.id} item={i} />)}
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={JSON.stringify(settings[page.id]) === JSON.stringify(DEFAULT_SETTINGS[page.id])}
+                    onClick={() => resetSection(page.id)}
+                  >
+                    {t("common.reset")}
+                  </button>
+                </>
+              ) : pageId === "keys" ? (
+                <KeysPage query={q} />
+              ) : (
+                <div className="about">
+                  <h4>DuxCommander</h4>
+                  <p>{t("about.text")}</p>
+                  <p className="muted">{t("about.version", { version: "0.1.0" })}</p>
+                  <p className="muted">{t("about.credits")}</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </dialog>
+  );
+}
