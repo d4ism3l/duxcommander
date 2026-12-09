@@ -78,6 +78,10 @@ export function PackDialog() {
       setError("read_only_archive");
       return;
     }
+    if (source.listing?.remote || dest.listing?.remote) {
+      setError("remote_unsupported");
+      return;
+    }
     if (mode === "pack") {
       const file = `${name.trim()}.${format}`;
       if (!name.trim()) return;

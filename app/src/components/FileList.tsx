@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp } from "lucide-react";
 
-import { formatDate, formatSize } from "../format";
+import { formatDate, formatSize, safeName } from "../format";
 import { runCommand } from "../commands";
 import type { SortKey } from "../ipc";
 import {
@@ -12,6 +12,7 @@ import {
 import { effectiveRowHeight, localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
 import { FileIcon, ParentIcon } from "./FileIcon";
+import { Marks } from "./Marks";
 
 const HEADER_H = 24;
 
@@ -92,7 +93,7 @@ export function FileList({ side, tab, active }: Props) {
       className="file-list"
       role="listbox"
       aria-multiselectable
-      aria-label={tab.path}
+      aria-label={safeName(tab.path)}
       onMouseDown={() => setActiveSide(side)}
       onContextMenu={(e) => e.preventDefault()}
     >
@@ -146,9 +147,10 @@ export function FileList({ side, tab, active }: Props) {
                 </>
               ) : entry ? (
                 <>
-                  <span className="cell name" title={entry.ext ? `${entry.name}.${entry.ext}` : entry.name}>
+                  <span className="cell name" title={safeName(entry.ext ? `${entry.name}.${entry.ext}` : entry.name)}>
                     {appearance.show_icons && <FileIcon entry={entry} size={appearance.icon_size} />}
-                    <span className="label">{panels.show_ext || !entry.ext ? entry.name : `${entry.name}.${entry.ext}`}</span>
+                    <span className="label">{safeName(panels.show_ext || !entry.ext ? entry.name : `${entry.name}.${entry.ext}`)}</span>
+                    {listingId != null && <Marks listingId={listingId} name={entry.ext ? `${entry.name}.${entry.ext}` : entry.name} />}
                   </span>
                   {panels.show_ext && <span className="cell ext">{entry.ext}</span>}
                   {panels.show_size && (

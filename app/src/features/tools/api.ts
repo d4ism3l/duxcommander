@@ -1,0 +1,389 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+
+import { isTauri, type OpProgress } from "../../ipc";
+import { getEntry } from "../../store/panels";
+
+export type CaseMode = "unchanged" | "lower" | "upper" | "first_of_each_word" | "first_letter";
+
+export interface RenameRules {
+  name_template: string;
+  ext_template: string;
+  search: string;
+  replace: string;
+  regex: boolean;
+  case_sensitive: boolean;
+  counter_start: number;
+  counter_step: number;
+  counter_digits: number;
+  case: CaseMode;
+  /** `new Date().getTimezoneOffset()`: lo usa Rust para los marcadores de fecha. */
+  tz_offset_min: number;
+}
+
+export type RenameStatus = "ok" | "unchanged" | "invalid" | "collision";
+
+export interface RenameRow {
+  from: string;
+  to: string;
+  status: RenameStatus;
+  reason: string | null;
+}
+
+export interface RenamePreview {
+  rows: RenameRow[];
+  ok: number;
+  blocked: number;
+}
+
+export interface ItemError {
+  path: string;
+  code: string;
+}
+
+export interface RenameApplied {
+  renamed: number;
+  skipped: number;
+  error: ItemError | null;
+  can_undo: boolean;
+}
+
+export interface RenameUndone {
+  undone: number;
+  error: ItemError | null;
+  can_undo: boolean;
+}
+
+export interface Marks {
+  left: number[];
+  right: number[];
+  equal: number;
+  errors: number;
+}
+
+export type SyncMode = "left_to_right" | "right_to_left" | "both" | "mirror_to_right" | "mirror_to_left";
+export type SyncAction = "copy_to_right" | "copy_to_left" | "delete_left" | "delete_right" | "skip" | "conflict";
+export type SyncClass = "left_only" | "right_only" | "equal" | "left_newer" | "right_newer" | "different" | "type_mismatch";
+
+export interface SyncOptions {
+  recursive: boolean;
+  by_content: boolean;
+  ignore_hidden: boolean;
+  mask: string;
+  mode: SyncMode;
+}
+
+export interface SyncSide {
+  kind: "file" | "dir" | "symlink" | "other";
+  size: number;
+  mtime: number | null;
+}
+
+export interface SyncItem {
+  rel: string;
+  class: SyncClass;
+  action: SyncAction;
+  left: SyncSide | null;
+  right: SyncSide | null;
+  content_skipped: boolean;
+}
+
+export interface Tally {
+  files: number;
+  dirs: number;
+  bytes: number;
+}
+
+export type SyncTotals = Record<SyncAction, Tally>;
+
+export interface SyncPlan {
+  id: number;
+  left_root: string;
+  right_root: string;
+  mode: SyncMode;
+  items: SyncItem[];
+  errors: ItemError[];
+  totals: SyncTotals;
+}
+
+export type VerifyStatus = "ok" | "mismatch" | "missing" | "invalid_line" | "unsafe_path" | "unreadable";
+
+export interface VerifyRow {
+  line: number;
+  name: string;
+  status: VerifyStatus;
+  code: string | null;
+}
+
+export type ToolResult =
+  | ({ kind: "plan" } & SyncPlan)
+  | { kind: "sums"; path: string; count: number }
+  | { kind: "verify"; items: VerifyRow[]; ok: number; failed: number }
+  | { kind: "split"; parts: number; crc_file: string; size: number; crc32: string }
+  | { kind: "join"; path: string; size: number; crc32: string; parts: number; verified: boolean };
+
+export interface ToolMsg {
+  phase: "running" | "done" | "cancelled" | "error";
+  files_done: number;
+  files_total: number;
+  bytes_done: number;
+  bytes_total: number;
+  error: string | null;
+  result: ToolResult | null;
+}
+
+export interface AlgorithmInfo {
+  id: string;
+  name: string;
+  extension: string;
+  weak: boolean;
+}
+
+export interface ToolsBackend {
+  renamePreview(id: number, indices: number[], rules: RenameRules): Promise<RenamePreview>;
+  renameApply(id: number, indices: number[], rules: RenameRules): Promise<RenameApplied>;
+  renameUndo(): Promise<RenameUndone>;
+  renameCanUndo(): Promise<boolean>;
+  comparePanels(leftId: number, rightId: number): Promise<Marks>;
+  syncCompare(leftId: number, rightId: number, options: SyncOptions, on: (m: ToolMsg) => void): Promise<number>;
+  syncSetAction(plan: number, index: number, action: SyncAction): Promise<SyncTotals>;
+  syncSetMode(plan: number, mode: SyncMode): Promise<SyncPlan>;
+  syncDiscard(plan: number): Promise<void>;
+  syncRun(plan: number, confirmDelete: boolean, on: (p: OpProgress) => void): Promise<number>;
+  cancel(id: number): Promise<void>;
+  algorithms(): Promise<AlgorithmInfo[]>;
+  checksumCreate(id: number, indices: number[], algorithm: string, name: string, overwrite: boolean, on: (m: ToolMsg) => void): Promise<number>;
+  checksumVerify(id: number, index: number, on: (m: ToolMsg) => void): Promise<number>;
+  split(id: number, index: number, destId: number, partSize: number, overwrite: boolean, on: (m: ToolMsg) => void): Promise<number>;
+  join(id: number, index: number, destId: number, overwrite: boolean, on: (m: ToolMsg) => void): Promise<number>;
+}
+
+function channel<T>(handler: (message: T) => void): Channel<T> {
+  const c = new Channel<T>();
+  c.onmessage = handler;
+  return c;
+}
+
+const tauriBackend: ToolsBackend = {
+  renamePreview: (id, indices, rules) => invoke("dux_tools_rename_preview", { id, indices, rules }),
+  renameApply: (id, indices, rules) => invoke("dux_tools_rename_apply", { id, indices, rules }),
+  renameUndo: () => invoke("dux_tools_rename_undo"),
+  renameCanUndo: () => invoke("dux_tools_rename_can_undo"),
+  comparePanels: (leftId, rightId) => invoke("dux_tools_compare_panels", { leftId, rightId }),
+  syncCompare: (leftId, rightId, options, on) => invoke("dux_tools_sync_compare", { leftId, rightId, options, onProgress: channel(on) }),
+  syncSetAction: (plan, index, action) => invoke("dux_tools_sync_set_action", { plan, index, action }),
+  syncSetMode: (plan, mode) => invoke("dux_tools_sync_set_mode", { plan, mode }),
+  syncDiscard: (plan) => invoke("dux_tools_sync_discard", { plan }),
+  syncRun: (plan, confirmDelete, on) => invoke("dux_tools_sync_run", { plan, confirmDelete, onProgress: channel(on) }),
+  cancel: (id) => invoke("dux_tools_cancel", { id }),
+  algorithms: () => invoke("dux_tools_algorithms"),
+  checksumCreate: (id, indices, algorithm, name, overwrite, on) =>
+    invoke("dux_tools_checksum_create", { id, indices, algorithm, name, overwrite, onProgress: channel(on) }),
+  checksumVerify: (id, index, on) => invoke("dux_tools_checksum_verify", { id, index, onProgress: channel(on) }),
+  split: (id, index, destId, partSize, overwrite, on) =>
+    invoke("dux_tools_split", { id, index, destId, partSize, overwrite, onProgress: channel(on) }),
+  join: (id, index, destId, overwrite, on) => invoke("dux_tools_join", { id, index, destId, overwrite, onProgress: channel(on) }),
+};
+
+// ---------------------------------------------------------------- rama simulada (sin Tauri)
+
+const nameOf = (id: number, index: number): string => {
+  const e = getEntry(id, index);
+  return e ? (e.ext ? `${e.name}.${e.ext}` : e.name) : `fichero-${index}.txt`;
+};
+
+function mockPreview(id: number, indices: number[], rules: RenameRules): RenamePreview {
+  let pattern: RegExp | null = null;
+  if (rules.search && rules.regex) {
+    try {
+      pattern = new RegExp(rules.search, rules.case_sensitive ? "g" : "gi");
+    } catch {
+      throw "invalid_regex";
+    }
+  }
+  if (/\[[^\]]*$/.test(rules.name_template)) throw "invalid_template";
+  const rows: RenameRow[] = indices.map((index, i) => {
+    const from = nameOf(id, index);
+    const dot = from.lastIndexOf(".");
+    const [n, e] = dot > 0 ? [from.slice(0, dot), from.slice(dot + 1)] : [from, ""];
+    const counter = String(rules.counter_start + i * rules.counter_step).padStart(rules.counter_digits, "0");
+    const fill = (t: string) => t.replaceAll("[N]", n).replaceAll("[E]", e).replaceAll("[C]", counter).replaceAll("[Y]", "2026");
+    const ext = fill(rules.ext_template);
+    let to = fill(rules.name_template) + (ext ? `.${ext}` : "");
+    if (pattern) to = to.replace(pattern, rules.replace);
+    else if (rules.search) to = to.split(rules.search).join(rules.replace);
+    if (rules.case === "lower") to = to.toLowerCase();
+    if (rules.case === "upper") to = to.toUpperCase();
+    const invalid = !to || /[/\\]/.test(to);
+    return { from, to, status: invalid ? "invalid" : to === from ? "unchanged" : "ok", reason: invalid ? (to ? "separator" : "empty") : null };
+  });
+  const seen = new Map<string, number>();
+  for (const r of rows) seen.set(r.to, (seen.get(r.to) ?? 0) + 1);
+  for (const r of rows) if (r.status !== "invalid" && (seen.get(r.to) ?? 0) > 1) Object.assign(r, { status: "collision", reason: "batch" });
+  return { rows, ok: rows.filter((r) => r.status === "ok").length, blocked: rows.filter((r) => r.status === "invalid" || r.status === "collision").length };
+}
+
+const ZERO: Tally = { files: 0, dirs: 0, bytes: 0 };
+
+function totalsOf(items: SyncItem[]): SyncTotals {
+  const totals: SyncTotals = {
+    copy_to_right: { ...ZERO }, copy_to_left: { ...ZERO }, delete_left: { ...ZERO }, delete_right: { ...ZERO }, skip: { ...ZERO }, conflict: { ...ZERO },
+  };
+  for (const item of items) {
+    const fromLeft = item.action === "copy_to_right" || item.action === "delete_left";
+    const side = (fromLeft ? item.left : item.right) ?? item.left ?? item.right;
+    const tally = totals[item.action];
+    if (side?.kind === "dir") tally.dirs++;
+    else tally.files++;
+    if (item.action !== "skip" && item.action !== "conflict") tally.bytes += side?.size ?? 0;
+  }
+  return totals;
+}
+
+function defaultAction(c: SyncClass, mode: SyncMode): SyncAction {
+  const toRight = mode === "left_to_right" || mode === "mirror_to_right" || mode === "both";
+  const toLeft = mode === "right_to_left" || mode === "mirror_to_left" || mode === "both";
+  if (c === "equal") return "skip";
+  if (c === "type_mismatch") return "conflict";
+  if (mode === "mirror_to_right") return c === "right_only" ? "delete_right" : "copy_to_right";
+  if (mode === "mirror_to_left") return c === "left_only" ? "delete_left" : "copy_to_left";
+  if (c === "different") return "conflict";
+  if ((c === "left_only" || c === "left_newer") && toRight) return "copy_to_right";
+  if ((c === "right_only" || c === "right_newer") && toLeft) return "copy_to_left";
+  return "skip";
+}
+
+const mockPlans = new Map<number, SyncPlan>();
+let mockId = 1;
+const mockTimers = new Map<number, ReturnType<typeof setInterval>>();
+
+function mockPlan(options: SyncOptions): SyncPlan {
+  const classes: SyncClass[] = ["left_only", "right_only", "equal", "left_newer", "right_newer", "different", "equal", "type_mismatch"];
+  const now = Date.now();
+  const items: SyncItem[] = Array.from({ length: 400 }, (_, i) => {
+    const c = classes[i % classes.length];
+    const side = (delta: number): SyncSide => ({ kind: "file", size: 1024 * (1 + ((i * 37) % 900)), mtime: now - (i + delta) * 3_600_000 });
+    const rel = `${options.recursive ? `carpeta-${String(Math.floor(i / 25)).padStart(2, "0")}/` : ""}documento-${String(i).padStart(3, "0")}.txt`;
+    return {
+      rel, class: c, action: defaultAction(c, options.mode), content_skipped: options.by_content && i % 90 === 2,
+      left: c === "right_only" ? null : side(c === "left_newer" ? 0 : 5),
+      right: c === "left_only" ? null : c === "type_mismatch" ? { kind: "dir", size: 0, mtime: null } : side(c === "right_newer" ? 0 : 5),
+    };
+  });
+  const id = mockId++;
+  const plan: SyncPlan = { id, left_root: "/home/demo/izquierda", right_root: "/home/demo/derecha", mode: options.mode, items, errors: [], totals: totalsOf(items) };
+  mockPlans.set(id, plan);
+  return plan;
+}
+
+/** Simula un trabajo con progreso: diez pasos y un mensaje final con `result`. */
+function mockJob(on: (m: ToolMsg) => void, result: () => ToolResult, bytes = 50_000_000): number {
+  const id = mockId++;
+  let step = 0;
+  const msg = (phase: ToolMsg["phase"]): ToolMsg => ({ phase, files_done: step, files_total: 10, bytes_done: (bytes / 10) * step, bytes_total: bytes, error: null, result: null });
+  const timer = setInterval(() => {
+    step++;
+    if (step < 10) return on(msg("running"));
+    clearInterval(timer);
+    mockTimers.delete(id);
+    on({ ...msg("done"), result: result() });
+  }, 120);
+  mockTimers.set(id, timer);
+  mockCancel.set(id, () => on(msg("cancelled")));
+  return id;
+}
+
+const mockCancel = new Map<number, () => void>();
+let mockUndo = false;
+
+const mockBackend: ToolsBackend = {
+  renamePreview: async (id, indices, rules) => mockPreview(id, indices, rules),
+  renameApply: async (id, indices, rules) => {
+    const preview = mockPreview(id, indices, rules);
+    if (preview.blocked) throw "rename_blocked";
+    mockUndo = preview.ok > 0;
+    return { renamed: preview.ok, skipped: preview.rows.length - preview.ok, error: null, can_undo: mockUndo };
+  },
+  renameUndo: async () => {
+    if (!mockUndo) throw "nothing_to_undo";
+    mockUndo = false;
+    return { undone: 1, error: null, can_undo: false };
+  },
+  renameCanUndo: async () => mockUndo,
+  comparePanels: async () => ({ left: [1, 2, 4], right: [0, 3], equal: 5, errors: 0 }),
+  syncCompare: async (_l, _r, options, on) => mockJob(on, () => ({ kind: "plan", ...mockPlan(options) }), 0),
+  syncSetAction: async (plan, index, action) => {
+    const p = mockPlans.get(plan);
+    if (!p) throw "plan_gone";
+    p.items[index] = { ...p.items[index], action };
+    p.totals = totalsOf(p.items);
+    return p.totals;
+  },
+  syncSetMode: async (plan, mode) => {
+    const p = mockPlans.get(plan);
+    if (!p) throw "plan_gone";
+    p.mode = mode;
+    p.items = p.items.map((i) => ({ ...i, action: defaultAction(i.class, mode) }));
+    p.totals = totalsOf(p.items);
+    return { ...p };
+  },
+  syncDiscard: async (plan) => void mockPlans.delete(plan),
+  syncRun: async (plan, confirmDelete, on) => {
+    const p = mockPlans.get(plan);
+    if (!p) throw "plan_gone";
+    const t = p.totals;
+    if (!confirmDelete && t.delete_left.files + t.delete_right.files + t.delete_left.dirs + t.delete_right.dirs > 0) throw "delete_not_confirmed";
+    mockPlans.delete(plan);
+    const bytes = t.copy_to_left.bytes + t.copy_to_right.bytes;
+    const files = p.items.filter((i) => i.action !== "skip" && i.action !== "conflict").length;
+    const id = mockId++;
+    let step = 0;
+    const msg = (phase: OpProgress["phase"]): OpProgress => ({
+      phase, files_total: files, files_done: Math.round((files * step) / 12), bytes_total: bytes, bytes_done: Math.round((bytes * step) / 12),
+      current: p.items[Math.min(p.items.length - 1, step * 20)].rel, skipped: p.items.length - files, errors: [], errors_total: 0,
+    });
+    const timer = setInterval(() => {
+      step++;
+      if (step < 12) return on(msg("running"));
+      clearInterval(timer);
+      mockTimers.delete(id);
+      on(msg("done"));
+    }, 150);
+    mockTimers.set(id, timer);
+    mockCancel.set(id, () => on(msg("cancelled")));
+    return id;
+  },
+  cancel: async (id) => {
+    const timer = mockTimers.get(id);
+    if (timer == null) return;
+    clearInterval(timer);
+    mockTimers.delete(id);
+    mockCancel.get(id)?.();
+    mockCancel.delete(id);
+  },
+  algorithms: async () => [
+    { id: "crc32", name: "CRC32", extension: "sfv", weak: true },
+    { id: "md5", name: "MD5", extension: "md5", weak: true },
+    { id: "sha1", name: "SHA-1", extension: "sha1", weak: true },
+    { id: "sha256", name: "SHA-256", extension: "sha256", weak: false },
+    { id: "sha512", name: "SHA-512", extension: "sha512", weak: false },
+    { id: "sha3_256", name: "SHA3-256", extension: "sha3", weak: false },
+    { id: "blake3", name: "BLAKE3", extension: "b3", weak: false },
+  ],
+  checksumCreate: async (_id, indices, _algorithm, name, _overwrite, on) => mockJob(on, () => ({ kind: "sums", path: `/home/demo/${name}`, count: indices.length })),
+  checksumVerify: async (_id, _index, on) =>
+    mockJob(on, () => {
+      const statuses: VerifyStatus[] = ["ok", "ok", "ok", "mismatch", "ok", "missing", "ok", "invalid_line", "unsafe_path", "unreadable"];
+      const items: VerifyRow[] = Array.from({ length: 120 }, (_, i) => {
+        const status = i < 110 ? "ok" : statuses[i - 110];
+        return { line: i + 1, name: status === "unsafe_path" ? "../../etc/passwd" : `carpeta/fichero-${i}.bin`, status, code: status === "unreadable" ? "permission_denied" : null };
+      });
+      const ok = items.filter((i) => i.status === "ok").length;
+      return { kind: "verify", items, ok, failed: items.length - ok };
+    }),
+  split: async (_id, _index, _dest, partSize, _overwrite, on) =>
+    mockJob(on, () => ({ kind: "split", parts: Math.max(1, Math.ceil(50_000_000 / partSize)), crc_file: "/home/demo/derecha/datos.crc", size: 50_000_000, crc32: "1A2B3C4D" })),
+  join: async (_id, _index, _dest, _overwrite, on) =>
+    mockJob(on, () => ({ kind: "join", path: "/home/demo/derecha/datos.bin", size: 50_000_000, crc32: "1A2B3C4D", parts: 5, verified: true })),
+};
+
+export const toolsApi: ToolsBackend = isTauri ? tauriBackend : mockBackend;

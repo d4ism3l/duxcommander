@@ -59,6 +59,17 @@ export function baseName(path: string): string {
 
 /** Trozos de una ruta para las migas: cada uno con su etiqueta y la ruta acumulada. */
 export function pathCrumbs(path: string): { label: string; path: string }[] {
+  const remote = /^((?:sftp|ftps?):\/\/[^/]+)(\/.*)?$/.exec(path);
+  if (remote) {
+    const base = remote[1];
+    const crumbs = [{ label: base.replace(/^[a-z]+:\/\//, ""), path: `${base}/` }];
+    let acc = base;
+    for (const part of (remote[2] ?? "").split("/").filter(Boolean)) {
+      acc = `${acc}/${part}`;
+      crumbs.push({ label: part, path: acc });
+    }
+    return crumbs;
+  }
   const win = /^[A-Za-z]:[\\/]/.test(path);
   const sep = win ? "\\" : "/";
   const parts = path.split(/[\\/]+/).filter(Boolean);
@@ -89,4 +100,22 @@ export function comboFromEvent(e: { key: string; code?: string; ctrlKey: boolean
   const withShift = e.shiftKey && (key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey);
   const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", withShift && "Shift", e.metaKey && "Meta"].filter(Boolean);
   return [...mods, name].join("+");
+}
+
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
+/**
+ * Nombre apto para mostrar (SEC-14): los caracteres de control, invisibles y de dirección bidi se
+ * sustituyen por su código visible (`⟨U+202E⟩`), para que un nombre no pueda disfrazar su
+ * extensión ni romper la fila. Solo afecta a lo que se ve; las operaciones usan el nombre real.
+ */
+export function safeName(name: string): string {
+  return name.replace(UNSAFE_CHARS, (c) => `⟨U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩`);
+}
+
+export function isSuspiciousName(name: string): boolean {
+  UNSAFE_CHARS.lastIndex = 0;
+  const found = UNSAFE_CHARS.test(name);
+  UNSAFE_CHARS.lastIndex = 0;
+  return found;
 }

@@ -32,6 +32,9 @@ export interface ListingInfo {
   /** El listado es una carpeta de dentro de un comprimido (solo lectura). */
   archive: boolean;
   rejected: number;
+  branch: boolean;
+  /** Carpeta de un servidor conectado (`sftp://…`). */
+  remote: boolean;
 }
 
 export interface Favorite {
@@ -50,12 +53,158 @@ export interface ListOptions {
   descending: boolean;
   dirs_first: boolean;
   show_hidden: boolean;
+  branch?: boolean;
 }
 
 export interface Root {
   path: string;
   label: string;
   kind: "drive" | "removable";
+}
+
+export interface TreeNode {
+  name: string;
+  path: string;
+  has_children: boolean;
+  hidden: boolean;
+  link: boolean;
+}
+
+export interface TagDef {
+  id: number;
+  name: string;
+  color: string;
+}
+
+export interface GitInfo {
+  branch: string | null;
+  detached: boolean;
+  dir_state: string;
+  entries: Record<string, string>;
+}
+
+export interface Decor {
+  tags: Record<string, number[]>;
+  git: GitInfo | null;
+}
+
+export type UsageMsg =
+  | { kind: "progress"; files: number; dirs: number; bytes: number; errors: number }
+  | { kind: "done"; files: number; dirs: number; bytes: number; errors: number }
+  | { kind: "cancelled" }
+  | { kind: "failed"; code: string };
+
+export interface UsageCell {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  depth: number;
+  path: string[];
+  size: number;
+  kind: "dir" | "file" | "other";
+  count: number;
+  leaf: boolean;
+}
+
+export interface UsageMap {
+  path: string;
+  size: number;
+  files: number;
+  dirs: number;
+  errors: number;
+  cells: UsageCell[];
+  volume_total: number | null;
+  volume_available: number | null;
+}
+
+export type OrgCondition =
+  | { type: "name_mask"; mask: string }
+  | { type: "name_contains"; text: string }
+  | { type: "extension"; list: string[] }
+  | { type: "category"; categories: string[] }
+  | { type: "size"; cmp: "greater" | "less"; bytes: number }
+  | { type: "age"; cmp: "greater" | "less"; days: number };
+
+export type OrgAction = { type: "move_to"; template: string } | { type: "tag"; tag: number };
+
+export interface OrgRule {
+  id: number;
+  name: string;
+  enabled: boolean;
+  join: "all" | "any";
+  conditions: OrgCondition[];
+  action: OrgAction;
+  problem?: string | null;
+}
+
+export interface OrgArgs {
+  path: string;
+  utc_offset_secs: number;
+  labels: Record<string, string>;
+  no_ext_label: string;
+}
+
+export interface OrgPlan {
+  id: number;
+  root: string;
+  steps: { name: string; dest: string | null; tag: number | null; conflict: string | null; rule_id: number; size: number }[];
+  skipped: { name: string; reason: string }[];
+  invalid_rules: [number, string][];
+  truncated: boolean;
+}
+
+export interface OrgResult {
+  moved: number;
+  tagged: number;
+  left: number;
+  errors: { name: string; reason: string }[];
+}
+
+export interface SshConn {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  auth: "agent" | "key_file" | "password" | "keyboard_interactive";
+  key_path: string;
+  initial_dir: string;
+  group: string;
+}
+
+export interface RemoteInfo {
+  authority: string;
+  label: string;
+  home: string;
+  closed: boolean;
+}
+
+export interface PromptRequest {
+  id: number;
+  kind: "host_key" | "password" | "passphrase" | "interactive";
+  host: string;
+  port: number;
+  user: string;
+  key_type: string;
+  fingerprint: string;
+  key_path: string;
+  name: string;
+  instructions: string;
+  prompts: { text: string; echo: boolean }[];
+  attempt: number;
+}
+
+export interface PromptAnswer {
+  cancel?: boolean;
+  decision?: "save" | "once" | "reject";
+  secrets?: string[];
+}
+
+export interface RecentDir {
+  path: string;
+  visits: number;
+  last: number;
 }
 
 export interface Roots {
@@ -93,6 +242,7 @@ export interface Settings {
     size_format: "short" | "bytes";
     date_format: "iso" | "locale" | "relative";
     show_parent_row: boolean;
+    show_git: boolean;
   };
   interface: {
     language: "es" | "en";
@@ -114,6 +264,11 @@ export interface Settings {
     delete_to_trash: boolean;
     default_conflict: ConflictPolicy;
     right_click: "menu" | "select";
+    verify_copy: boolean;
+    durable_copy: boolean;
+    speed_limit_kb: number;
+    editor: string;
+    max_jobs: number;
   };
   keys: Record<string, string>;
   favorites: Favorite[];
@@ -125,8 +280,19 @@ export interface Settings {
   };
 }
 
-export type OpKind = "copy" | "move" | "delete" | "pack" | "unpack";
+export type OpKind = "copy" | "move" | "delete" | "pack" | "unpack" | "undo" | "redo" | "resume";
 export type PackFormat = "zip" | "7z" | "tar.gz" | "tar.xz" | "tar.zst" | "tar.bz2" | "tar";
+
+export interface AttrChange {
+  readonly: boolean | null;
+  executable: boolean | null;
+  modified_ms: number | null;
+}
+
+export interface AttrError {
+  path: string;
+  code: string;
+}
 
 export interface PackRequest {
   id: number;
@@ -146,8 +312,29 @@ export interface UnpackRequest {
   conflict: ConflictPolicy;
   password?: string;
 }
-export type ConflictPolicy = "skip" | "overwrite" | "overwrite_older" | "keep_both";
-export type OpPhase = "scanning" | "running" | "done" | "cancelled";
+export type ConflictPolicy = "ask" | "skip" | "overwrite" | "overwrite_older" | "keep_both";
+export type ConflictDecision = "skip" | "overwrite" | "keep_both" | "cancel";
+
+export interface ConflictAsk {
+  src: string;
+  dst: string;
+  src_size: number;
+  dst_size: number;
+  src_mtime: number | null;
+  dst_mtime: number | null;
+}
+
+export interface PendingJob {
+  journal: string;
+  kind: "copy" | "move" | "delete";
+  sources: number;
+  first: string;
+  dest: string;
+  items_done: number;
+  bytes_done: number;
+  damaged: boolean;
+}
+export type OpPhase = "scanning" | "running" | "done" | "cancelled" | "queued";
 
 export interface OpProgress {
   phase: OpPhase;
@@ -159,6 +346,7 @@ export interface OpProgress {
   skipped: number;
   errors: { path: string; code: string }[];
   errors_total: number;
+  ask?: ConflictAsk | null;
 }
 
 export interface OpRequest {
@@ -277,13 +465,50 @@ export interface Backend {
   viewClose(id: number): Promise<void>;
   onChanged(handler: (paths: string[]) => void): void;
   entryOpen(id: number, index: number): Promise<void>;
+  entryEdit(id: number, index: number): Promise<void>;
+  attrsSet(id: number, indices: number[], change: AttrChange): Promise<AttrError[]>;
+  linkCreate(id: number, index: number, destId: number, name: string, symbolic: boolean): Promise<string>;
   makeDir(id: number, name: string): Promise<string>;
   rename(id: number, index: number, name: string): Promise<string>;
   opsStart(request: OpRequest, onProgress: (p: OpProgress) => void): Promise<number>;
-  opsControl(id: number, action: "pause" | "resume" | "cancel"): Promise<void>;
+  opsControl(id: number, action: "pause" | "resume" | "cancel" | "start_now"): Promise<void>;
+  opsAnswer(id: number, decision: ConflictDecision, applyToAll: boolean): Promise<void>;
+  opsUndo(redo: boolean, onProgress: (p: OpProgress) => void): Promise<number>;
+  opsPending(): Promise<PendingJob[]>;
+  opsResume(journal: string, onProgress: (p: OpProgress) => void): Promise<number>;
+  opsDiscard(journal: string): Promise<number>;
   archiveCreate(request: PackRequest, onProgress: (p: OpProgress) => void): Promise<number>;
   archiveExtractAll(request: UnpackRequest, onProgress: (p: OpProgress) => void): Promise<number>;
   roots(): Promise<Roots>;
+  treeChildren(path: string, showHidden: boolean): Promise<TreeNode[]>;
+  decor(path: string, git: boolean): Promise<Decor>;
+  sshCatalog(): Promise<SshConn[]>;
+  sshSave(conn: SshConn): Promise<SshConn[]>;
+  sshDelete(id: string): Promise<SshConn[]>;
+  sshImport(): Promise<number>;
+  sshConnect(id: string): Promise<RemoteInfo>;
+  sshCancel(id: string): Promise<void>;
+  promptAnswer(id: number, answer: PromptAnswer): Promise<void>;
+  onPrompt(handler: (p: PromptRequest) => void): Promise<() => void>;
+  remoteList(): Promise<RemoteInfo[]>;
+  remoteDisconnect(authority: string): Promise<boolean>;
+  organizeRules(): Promise<OrgRule[]>;
+  organizeSetRules(rules: OrgRule[]): Promise<OrgRule[]>;
+  organizeReset(): Promise<OrgRule[]>;
+  organizePreview(args: OrgArgs): Promise<OrgPlan>;
+  organizeApply(id: number, args: OrgArgs): Promise<OrgResult>;
+  organizeUndo(): Promise<OrgResult>;
+  organizeCanUndo(): Promise<boolean>;
+  usageScan(path: string, onEvent: (m: UsageMsg) => void): Promise<number>;
+  usageMap(id: number, sub: string[], width: number, height: number, depth: number): Promise<UsageMap>;
+  usageCancel(id: number, discard: boolean): Promise<void>;
+  recentRecord(path: string): Promise<void>;
+  recentDirs(limit: number): Promise<RecentDir[]>;
+  shelfList(): Promise<string[]>;
+  shelfAdd(id: number, indices: number[]): Promise<number>;
+  shelfRemove(paths: string[]): Promise<number>;
+  tagsDefs(): Promise<TagDef[]>;
+  tagsSet(id: number, indices: number[], tag: number, on: boolean): Promise<number>;
   settingsLoad(): Promise<Settings>;
   settingsSave(settings: Settings): Promise<Settings>;
 }
@@ -325,6 +550,9 @@ const tauriBackend: Backend = {
     void listen<string[]>("dux://changed", (e) => handler(e.payload));
   },
   entryOpen: (id, index) => invoke("dux_entry_open", { id, index }),
+  entryEdit: (id, index) => invoke("dux_entry_edit", { id, index }),
+  attrsSet: (id, indices, change) => invoke("dux_attrs_set", { id, indices, change }),
+  linkCreate: (id, index, destId, name, symbolic) => invoke("dux_link_create", { id, index, destId, name, symbolic }),
   makeDir: (id, name) => invoke("dux_make_dir", { id, name }),
   rename: (id, index, name) => invoke("dux_rename", { id, index, name }),
   opsStart: (r, onProgress) => {
@@ -336,6 +564,19 @@ const tauriBackend: Backend = {
     });
   },
   opsControl: (id, action) => invoke("dux_ops_control", { id, action }),
+  opsAnswer: (id, decision, applyToAll) => invoke("dux_ops_answer", { id, decision, applyToAll, newName: null }),
+  opsUndo: (redo, onProgress) => {
+    const channel = new Channel<OpProgress>();
+    channel.onmessage = onProgress;
+    return invoke("dux_ops_undo", { redo, onProgress: channel });
+  },
+  opsPending: () => invoke("dux_ops_pending"),
+  opsResume: (journal, onProgress) => {
+    const channel = new Channel<OpProgress>();
+    channel.onmessage = onProgress;
+    return invoke("dux_ops_resume", { journal, onProgress: channel });
+  },
+  opsDiscard: (journal) => invoke("dux_ops_discard", { journal }),
   archiveCreate: (r, onProgress) => {
     const channel = new Channel<OpProgress>();
     channel.onmessage = onProgress;
@@ -353,6 +594,39 @@ const tauriBackend: Backend = {
     });
   },
   roots: () => invoke("dux_roots"),
+  treeChildren: (path, showHidden) => invoke("dux_tree_children", { path, showHidden }),
+  decor: (path, git) => invoke("dux_decor", { path, git }),
+  sshCatalog: () => invoke("dux_ssh_catalog"),
+  sshSave: (conn) => invoke("dux_ssh_save", { conn }),
+  sshDelete: (id) => invoke("dux_ssh_delete", { id }),
+  sshImport: () => invoke("dux_ssh_import"),
+  sshConnect: (id) => invoke("dux_ssh_connect", { id }),
+  sshCancel: (id) => invoke("dux_ssh_cancel", { id }),
+  promptAnswer: (id, answer) => invoke("dux_prompt_answer", { id, answer }),
+  onPrompt: async (handler) => (await import("@tauri-apps/api/event")).listen<PromptRequest>("dux://prompt", (e) => handler(e.payload)),
+  remoteList: () => invoke("dux_remote_list"),
+  remoteDisconnect: (authority) => invoke("dux_remote_disconnect", { authority }),
+  organizeRules: () => invoke("dux_organize_rules"),
+  organizeSetRules: (rules) => invoke("dux_organize_set_rules", { rules: rules.map(({ problem: _p, ...r }) => r) }),
+  organizeReset: () => invoke("dux_organize_reset"),
+  organizePreview: (args) => invoke("dux_organize_preview", { args }),
+  organizeApply: (id, args) => invoke("dux_organize_apply", { id, args }),
+  organizeUndo: () => invoke("dux_organize_undo"),
+  organizeCanUndo: () => invoke("dux_organize_can_undo"),
+  usageScan: (path, onEvent) => {
+    const channel = new Channel<UsageMsg>();
+    channel.onmessage = onEvent;
+    return invoke("dux_usage_scan", { path, onEvent: channel });
+  },
+  usageMap: (id, sub, width, height, depth) => invoke("dux_usage_map", { id, sub, width, height, depth }),
+  usageCancel: (id, discard) => invoke("dux_usage_cancel", { id, discard }),
+  recentRecord: (path) => invoke("dux_recent_record", { path }),
+  recentDirs: (limit) => invoke("dux_recent_dirs", { limit }),
+  shelfList: () => invoke("dux_shelf_list"),
+  shelfAdd: (id, indices) => invoke("dux_shelf_add", { id, indices }),
+  shelfRemove: (paths) => invoke("dux_shelf_remove", { paths }),
+  tagsDefs: () => invoke("dux_tags_defs"),
+  tagsSet: (id, indices, tag, on) => invoke("dux_tags_set", { id, indices, tag, on }),
   settingsLoad: () => invoke("dux_settings_load"),
   settingsSave: (settings) => invoke("dux_settings_save", { settings }),
 };
@@ -387,13 +661,50 @@ export const api: Backend = {
   viewClose: (...a) => backend.viewClose(...a),
   onChanged: (...a) => backend.onChanged(...a),
   entryOpen: (...a) => backend.entryOpen(...a),
+  entryEdit: (...a) => backend.entryEdit(...a),
+  attrsSet: (...a) => backend.attrsSet(...a),
+  linkCreate: (...a) => backend.linkCreate(...a),
   makeDir: (...a) => backend.makeDir(...a),
   rename: (...a) => backend.rename(...a),
   opsStart: (...a) => backend.opsStart(...a),
   opsControl: (...a) => backend.opsControl(...a),
+  opsAnswer: (...a) => backend.opsAnswer(...a),
+  opsUndo: (...a) => backend.opsUndo(...a),
+  opsPending: () => backend.opsPending(),
+  opsResume: (...a) => backend.opsResume(...a),
+  opsDiscard: (...a) => backend.opsDiscard(...a),
   archiveCreate: (...a) => backend.archiveCreate(...a),
   archiveExtractAll: (...a) => backend.archiveExtractAll(...a),
   roots: () => backend.roots(),
+  treeChildren: (...a) => backend.treeChildren(...a),
+  decor: (...a) => backend.decor(...a),
+  sshCatalog: () => backend.sshCatalog(),
+  sshSave: (...a) => backend.sshSave(...a),
+  sshDelete: (...a) => backend.sshDelete(...a),
+  sshImport: () => backend.sshImport(),
+  sshConnect: (...a) => backend.sshConnect(...a),
+  sshCancel: (...a) => backend.sshCancel(...a),
+  promptAnswer: (...a) => backend.promptAnswer(...a),
+  onPrompt: (...a) => backend.onPrompt(...a),
+  remoteList: () => backend.remoteList(),
+  remoteDisconnect: (...a) => backend.remoteDisconnect(...a),
+  organizeRules: () => backend.organizeRules(),
+  organizeSetRules: (...a) => backend.organizeSetRules(...a),
+  organizeReset: () => backend.organizeReset(),
+  organizePreview: (...a) => backend.organizePreview(...a),
+  organizeApply: (...a) => backend.organizeApply(...a),
+  organizeUndo: () => backend.organizeUndo(),
+  organizeCanUndo: () => backend.organizeCanUndo(),
+  usageScan: (...a) => backend.usageScan(...a),
+  usageMap: (...a) => backend.usageMap(...a),
+  usageCancel: (...a) => backend.usageCancel(...a),
+  recentRecord: (...a) => backend.recentRecord(...a),
+  recentDirs: (...a) => backend.recentDirs(...a),
+  shelfList: () => backend.shelfList(),
+  shelfAdd: (...a) => backend.shelfAdd(...a),
+  shelfRemove: (...a) => backend.shelfRemove(...a),
+  tagsDefs: () => backend.tagsDefs(),
+  tagsSet: (...a) => backend.tagsSet(...a),
   settingsLoad: () => backend.settingsLoad(),
   settingsSave: (...a) => backend.settingsSave(...a),
 };

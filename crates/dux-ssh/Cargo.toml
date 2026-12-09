@@ -1,0 +1,27 @@
+[package]
+name = "dux-ssh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dux-core = { workspace = true }
+dux-vfs = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+russh-sftp = { version = "4", features = ["raw-string"] }
+russh-config = "0.65"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
+zeroize = "1"
+
+sha1 = "0.11"
+hmac = "0.13"
+base64 = "0.22"
+getrandom = "0.4"
+keyring = "4"
+
+[dev-dependencies]
+tempfile = "3"

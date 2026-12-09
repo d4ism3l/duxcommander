@@ -5,10 +5,17 @@ import { CommandLine, CommandPalette, ContextMenu, FnBar, MenuBar, PromptDialog,
 import { FavoritesDialog } from "./components/Favorites";
 import { JobsPanel, OpDialog } from "./components/Ops";
 import { PackDialog } from "./components/Pack";
+import { AttrsDialog } from "./components/Attrs";
+import { PlacesDialog } from "./components/Places";
+import { DiskUsageDialog } from "./components/DiskUsage";
+import { OrganizeDialog } from "./components/Organize";
+import { ConnPromptDialog } from "./components/Prompt";
+import { RemoteDialog } from "./components/Remote";
 import { Panel } from "./components/Panel";
 import { SearchDialog } from "./components/Search";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ViewerDialog } from "./components/Viewer";
+import { FeatureRoots } from "./features";
 import { comboFromEvent } from "./format";
 import { clearQuick, quickSearch, refreshAll, usePanels } from "./store/panels";
 import { useSettings } from "./store/settings";
@@ -80,6 +87,13 @@ export function App() {
       <SearchDialog />
       <ViewerDialog />
       <PackDialog />
+      <AttrsDialog />
+      <PlacesDialog />
+      <DiskUsageDialog />
+      <OrganizeDialog />
+      <RemoteDialog />
+      <ConnPromptDialog />
+      <FeatureRoots />
       <ContextMenu />
       <Toasts />
     </div>

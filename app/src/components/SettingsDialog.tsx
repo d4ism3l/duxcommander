@@ -17,6 +17,7 @@ type Item =
   | { kind: "select"; key: string; options: string[] }
   | { kind: "range"; key: string; min: number; max: number; unit: string }
   | { kind: "text"; key: string }
+  | { kind: "program"; key: string }
   | { kind: "palette"; key: string }
   | { kind: "accent"; key: string };
 
@@ -56,6 +57,7 @@ const PAGES: Page[] = [
       { kind: "select", key: "sort", options: ["name", "ext", "size", "date"] },
       { kind: "bool", key: "descending" },
       { kind: "bool", key: "show_parent_row" },
+      { kind: "bool", key: "show_git" },
       { kind: "bool", key: "show_ext" },
       { kind: "bool", key: "show_size" },
       { kind: "bool", key: "show_date" },
@@ -86,7 +88,12 @@ const PAGES: Page[] = [
       { kind: "select", key: "right_click", options: ["menu", "select"] },
       { kind: "bool", key: "restore_tabs" },
       { kind: "bool", key: "delete_to_trash" },
-      { kind: "select", key: "default_conflict", options: ["skip", "overwrite", "overwrite_older", "keep_both"] },
+      { kind: "select", key: "default_conflict", options: ["ask", "skip", "overwrite", "overwrite_older", "keep_both"] },
+      { kind: "bool", key: "verify_copy" },
+      { kind: "bool", key: "durable_copy" },
+      { kind: "range", key: "speed_limit_kb", min: 0, max: 102400, unit: "kB/s" },
+      { kind: "range", key: "max_jobs", min: 0, max: 16, unit: "" },
+      { kind: "program", key: "editor" },
       { kind: "bool", key: "confirm_delete" },
       { kind: "bool", key: "confirm_overwrite" },
     ],
@@ -184,6 +191,9 @@ function ItemRow({ page, item }: { page: Section; item: Item }) {
               {FONT_SUGGESTIONS.map((f) => <option key={f} value={f} />)}
             </datalist>
           </>
+        )}
+        {item.kind === "program" && (
+          <input id={id} type="text" value={String(value)} maxLength={4096} spellCheck={false} placeholder={t("set.program.system")} onChange={(e) => set(e.target.value.replace(/[\u0000-\u001f]/g, ""))} />
         )}
         {item.kind === "palette" && <PalettePicker value={String(value)} onPick={set} />}
         {item.kind === "accent" && <AccentPicker value={String(value)} onPick={set} />}

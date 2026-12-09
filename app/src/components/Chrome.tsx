@@ -3,6 +3,7 @@ import {
   ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Columns2, Command as CommandIcon, Eye, EyeOff, FolderPlus,
   Home, Moon, Palette, RefreshCw, Search, Settings as SettingsIcon, SquareTerminal, Sun, type LucideIcon,
 } from "lucide-react";
+import { safeName } from "../format";
 
 import { COMMANDS, CONTEXT_MENU, FN_BAR, MENUS, command, keysOf, runCommand } from "../commands";
 import { errorText } from "../errors";
@@ -203,7 +204,7 @@ export function CommandLine() {
 
   return (
     <div className="command-line">
-      <label htmlFor="dux-cmdline" className="cmd-path" title={path}>{path}&gt;</label>
+      <label htmlFor="dux-cmdline" className="cmd-path" title={safeName(path)}>{safeName(path)}&gt;</label>
       <input
         id="dux-cmdline"
         ref={input}

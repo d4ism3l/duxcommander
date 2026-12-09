@@ -46,10 +46,12 @@ impl Entry {
     }
 }
 
-/// Divide `nombre.ext` en (`nombre`, `ext`). Un punto inicial no cuenta como separador.
+/// Divide `nombre.ext` en (`nombre`, `ext`). Un punto inicial no cuenta como separador. Si el
+/// nombre es una ruta relativa (vista de rama), solo cuenta el último componente.
 pub fn split_ext(name: &str) -> (&str, &str) {
-    match name.rfind('.') {
-        Some(i) if i > 0 && i + 1 < name.len() => (&name[..i], &name[i + 1..]),
+    let start = name.rfind(std::path::is_separator).map_or(0, |i| i + 1);
+    match name[start..].rfind('.') {
+        Some(i) if i > 0 && start + i + 1 < name.len() => (&name[..start + i], &name[start + i + 1..]),
         _ => (name, ""),
     }
 }
@@ -64,5 +66,8 @@ mod tests {
         assert_eq!(split_ext("a.tar.gz"), ("a.tar", "gz"));
         assert_eq!(split_ext("sin_ext"), ("sin_ext", ""));
         assert_eq!(split_ext("fin."), ("fin.", ""));
+        assert_eq!(split_ext("src/main.rs"), ("src/main", "rs"));
+        assert_eq!(split_ext("v1.2/LEEME"), ("v1.2/LEEME", ""));
+        assert_eq!(split_ext("conf/.env"), ("conf/.env", ""));
     }
 }

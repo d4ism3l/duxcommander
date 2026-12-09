@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
-import { Copy, FolderInput, Package, PackageOpen, Pause, Play, Trash2, X } from "lucide-react";
+import { Copy, FolderInput, Package, PackageOpen, Pause, Play, Redo2, Trash2, Undo2, X, FastForward } from "lucide-react";
 
 import { errorText } from "../errors";
-import { formatDuration, formatSize } from "../format";
+import { formatDate, formatDuration, formatSize, safeName } from "../format";
 import type { ConflictPolicy } from "../ipc";
-import { closeOpDialog, controlJob, dismissJob, startJob, useOps, type JobView } from "../store/ops";
+import { answerConflict, closeOpDialog, controlJob, discardPending, dismissJob, resumePending, startJob, useOps, type JobView } from "../store/ops";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useDialog } from "./Chrome";
 
-const POLICIES: ConflictPolicy[] = ["skip", "overwrite", "overwrite_older", "keep_both"];
-const ICONS = { copy: Copy, move: FolderInput, delete: Trash2, pack: Package, unpack: PackageOpen };
+const POLICIES: ConflictPolicy[] = ["ask", "skip", "overwrite", "overwrite_older", "keep_both"];
+const ICONS = { copy: Copy, move: FolderInput, delete: Trash2, pack: Package, unpack: PackageOpen, undo: Undo2, redo: Redo2, resume: Play };
 
 export function OpDialog() {
   const t = useT();
@@ -85,7 +85,7 @@ function JobRow({ job }: { job: JobView }) {
   }, [finished]);
 
   const Icon = ICONS[job.kind];
-  const what = job.single ? `«${job.single}»` : t("ops.items", { count: job.count });
+  const what = job.kind === "undo" || job.kind === "redo" ? "" : job.single ? `«${job.single}»` : t("ops.items", { count: job.count });
   const byBytes = p.bytes_total > 0;
   const ratio = byBytes ? p.bytes_done / p.bytes_total : p.files_total > 0 ? p.files_done / p.files_total : 0;
   const percent = finished && p.phase === "done" ? 100 : Math.min(100, Math.floor(ratio * 100));
@@ -97,8 +97,10 @@ function JobRow({ job }: { job: JobView }) {
   if (job.startError) state = errorText(t, job.startError);
   else if (p.phase === "cancelled") state = t("ops.cancelled", { what });
   else if (p.phase === "done") state = t(p.errors_total ? "ops.doneWithErrors" : "ops.done", { what, errors: p.errors_total });
+  else if (p.ask) state = t("ops.waiting", { what });
   else if (job.paused) state = t("ops.paused", { what });
   else if (p.phase === "scanning") state = t("ops.scanning", { what });
+  else if (p.phase === "queued") state = t("ops.queued", { what });
 
   return (
     <div className="job" data-state={job.startError || p.errors_total ? "error" : p.phase}>
@@ -106,14 +108,14 @@ function JobRow({ job }: { job: JobView }) {
       <div className="job-main">
         <div className="job-line">
           <span className="job-title">{state}</span>
-          {job.dest && <span className="muted job-dest">→ {job.dest}</span>}
+          {job.dest && <span className="muted job-dest">→ {safeName(job.dest)}</span>}
           <span className="job-percent">{percent} %</span>
         </div>
         <div className="bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-label={state}>
           <span className="bar-fill" style={{ width: `${percent}%` }} />
         </div>
         <div className="job-line muted job-stats">
-          <span className="job-current" title={p.current}>{finished ? "" : p.current}</span>
+          <span className="job-current" title={safeName(p.current)}>{finished ? "" : safeName(p.current)}</span>
           <span>{t("ops.files", { done: p.files_done, total: p.files_total })}</span>
           {byBytes && <span>{size(p.bytes_done)} / {size(p.bytes_total)}</span>}
           {!finished && job.speed > 0 && <span>{size(job.speed)}/s</span>}
@@ -121,17 +123,25 @@ function JobRow({ job }: { job: JobView }) {
           {!finished && Number.isFinite(remaining) && <span>{t("ops.remaining", { time: formatDuration(remaining) })}</span>}
           {p.skipped > 0 && <span>{t("ops.skipped", { count: p.skipped })}</span>}
         </div>
+        {!finished && p.ask && (
+          <ConflictQuestion jobKey={job.key} ask={p.ask} locale={locale} />
+        )}
         {finished && p.errors.length > 0 && (
           <ul className="job-errors">
             {p.errors.slice(0, 50).map((e, i) => (
-              <li key={i}><span className="job-error-path">{e.path}</span> — {errorText(t, e.code)}</li>
+              <li key={i}><span className="job-error-path">{safeName(e.path)}</span> — {errorText(t, e.code)}</li>
             ))}
             {p.errors_total > 50 && <li className="muted">{t("ops.moreErrors", { count: p.errors_total - 50 })}</li>}
           </ul>
         )}
       </div>
       <div className="job-actions">
-        {!finished && job.backendId != null && job.kind !== "pack" && job.kind !== "unpack" && (
+        {!finished && job.backendId != null && p.phase === "queued" && (
+          <button className="btn ghost" aria-label={t("ops.startNow")} title={t("ops.startNow")} onClick={() => controlJob(job.key, "start_now")}>
+            <FastForward size={15} aria-hidden />
+          </button>
+        )}
+        {!finished && job.backendId != null && job.kind !== "pack" && job.kind !== "unpack" && !p.ask && p.phase !== "queued" && (
           <button className="btn ghost" aria-label={t(job.paused ? "ops.resume" : "ops.pause")} title={t(job.paused ? "ops.resume" : "ops.pause")} onClick={() => controlJob(job.key, job.paused ? "resume" : "pause")}>
             {job.paused ? <Play size={15} aria-hidden /> : <Pause size={15} aria-hidden />}
           </button>
@@ -149,11 +159,62 @@ function JobRow({ job }: { job: JobView }) {
   );
 }
 
+function ConflictQuestion({ jobKey, ask, locale }: { jobKey: number; ask: NonNullable<JobView["progress"]["ask"]>; locale: string }) {
+  const t = useT();
+  const [all, setAll] = useState(false);
+  const side = (path: string, size: number, mtime: number | null) => (
+    <span className="conflict-side">
+      <span className="job-error-path">{safeName(path)}</span>
+      <span className="muted">{formatSize(size, "short", locale)} · {formatDate(mtime, "iso", locale)}</span>
+    </span>
+  );
+  return (
+    <div className="conflict" role="alertdialog" aria-label={t("ops.conflict.title")}>
+      <strong>{t("ops.conflict.title")}</strong>
+      <div className="conflict-sides">
+        <span className="muted">{t("ops.conflict.new")}</span>{side(ask.src, ask.src_size, ask.src_mtime)}
+        <span className="muted">{t("ops.conflict.existing")}</span>{side(ask.dst, ask.dst_size, ask.dst_mtime)}
+      </div>
+      <div className="conflict-actions">
+        <button className="btn" autoFocus onClick={() => answerConflict(jobKey, "skip", all)}>{t("opt.skip")}</button>
+        <button className="btn" onClick={() => answerConflict(jobKey, "overwrite", all)}>{t("opt.overwrite")}</button>
+        <button className="btn" onClick={() => answerConflict(jobKey, "keep_both", all)}>{t("ops.conflict.keepBoth")}</button>
+        <label><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> {t("ops.conflict.all")}</label>
+        <span className="tool-spacer" />
+        <button className="btn" onClick={() => answerConflict(jobKey, "cancel", false)}>{t("common.cancel")}</button>
+      </div>
+    </div>
+  );
+}
+
+function PendingRow({ job }: { job: import("../ipc").PendingJob }) {
+  const t = useT();
+  const settings = useSettings((s) => s.settings);
+  return (
+    <div className="job" data-state="cancelled">
+      <Play size={16} aria-hidden className="job-icon" />
+      <div className="job-main">
+        <span className="job-title">{t(`ops.pending.${job.kind}`, { count: job.sources })}</span>
+        <span className="muted job-stats">
+          {safeName(job.first)}{job.dest ? ` → ${safeName(job.dest)}` : ""} · {t("ops.pending.done", { items: job.items_done, bytes: formatSize(job.bytes_done, "short", localeOf(settings)) })}
+          {job.damaged ? ` · ${t("ops.pending.damaged")}` : ""}
+        </span>
+      </div>
+      <div className="job-actions">
+        <button className="btn" onClick={() => resumePending(job)}>{t("ops.resume")}</button>
+        <button className="btn" onClick={() => discardPending(job)}>{t("ops.pending.discard")}</button>
+      </div>
+    </div>
+  );
+}
+
 export function JobsPanel() {
   const jobs = useOps((s) => s.jobs);
-  if (!jobs.length) return null;
+  const pending = useOps((s) => s.pending);
+  if (!jobs.length && !pending.length) return null;
   return (
     <section className="jobs" aria-live="polite">
+      {pending.map((p) => <PendingRow key={p.journal} job={p} />)}
       {jobs.map((j) => <JobRow key={j.key} job={j} />)}
     </section>
   );

@@ -15,7 +15,11 @@ dux-ops = { path = "crates/dux-ops" }
 dux-archive = { path = "crates/dux-archive" }
 dux-search = { path = "crates/dux-search" }
 dux-tools = { path = "crates/dux-tools" }
+dux-extras = { path = "crates/dux-extras" }
 dux-view = { path = "crates/dux-view" }
+dux-ssh = { path = "crates/dux-ssh" }
+dux-ftp = { path = "crates/dux-ftp" }
+dux-link = { path = "crates/dux-link" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

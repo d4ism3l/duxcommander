@@ -2,9 +2,11 @@ import { create } from "zustand";
 
 import { api, type EntryDto, type ListOptions, type ListingInfo, type OpenTarget, type Roots, type SelectionSummary, type SortKey } from "../ipc";
 import { baseName } from "../format";
+import { dropDecor, loadDecor } from "./decor";
 import { updateSettings, useSettings } from "./settings";
 
 export type Side = "left" | "right";
+export type ViewMode = "full" | "brief";
 export const PAGE_SIZE = 200;
 
 export interface Tab {
@@ -24,6 +26,11 @@ export interface Tab {
   historyPos: number;
   pagesVersion: number;
   quick: string;
+  view: ViewMode;
+  /** Pestaña bloqueada: las carpetas nuevas se abren en otra pestaña. */
+  locked: boolean;
+  /** Vista de rama: ficheros de todas las subcarpetas. Se apaga al cambiar de carpeta. */
+  branch: boolean;
 }
 
 interface PanelState {
@@ -49,7 +56,7 @@ function newTab(path: string): Tab {
   return {
     key: nextTabKey++, path, listing: null, loading: false, error: null, cursor: 0,
     selected: new Set(), summary: EMPTY_SUMMARY, sort: p.sort, descending: p.descending,
-    history: [], historyPos: -1, pagesVersion: 0, quick: "",
+    history: [], historyPos: -1, pagesVersion: 0, quick: "", view: "full", locked: false, branch: false,
   };
 }
 
@@ -117,9 +124,9 @@ export function ensurePages(side: Side, tab: Tab, first: number, last: number): 
   }
 }
 
-function listOptions(tab: Tab): ListOptions {
+function listOptions(tab: Tab, branch = tab.branch): ListOptions {
   const p = useSettings.getState().settings.panels;
-  return { sort: tab.sort, descending: tab.descending, dirs_first: p.dirs_first, show_hidden: p.show_hidden };
+  return { sort: tab.sort, descending: tab.descending, dirs_first: p.dirs_first, show_hidden: p.show_hidden, branch };
 }
 
 function saveSession(): void {
@@ -142,6 +149,17 @@ interface NavOptions {
 export async function navigate(side: Side, tabKey: number, target: OpenTarget, opts: NavOptions = {}): Promise<boolean> {
   const tab = usePanels.getState().panels[side].tabs.find((t) => t.key === tabKey);
   if (!tab) return false;
+  const leaving = target.fromId != null || (target.path != null && target.path !== tab.path);
+  if (tab.locked && tab.listing && leaving) {
+    const fresh = newTab("");
+    usePanels.setState((s) => {
+      const panel = s.panels[side];
+      const at = panel.tabs.findIndex((t) => t.key === tabKey) + 1;
+      const tabs = [...panel.tabs.slice(0, at), fresh, ...panel.tabs.slice(at)];
+      return { panels: { ...s.panels, [side]: { ...panel, tabs, active: at } } };
+    });
+    return navigate(side, fresh.key, target, { ...opts, history: "push" });
+  }
   const token = (seq.get(tabKey) ?? 0) + 1;
   seq.set(tabKey, token);
   patchTab(side, tabKey, { loading: true, error: null, quick: "" });
@@ -152,14 +170,20 @@ export async function navigate(side: Side, tabKey: number, target: OpenTarget, o
       opts.keepCursor && old != null
         ? { id: old, selected: [...tab.selected], cursor: tab.cursor - offsetBefore >= 0 ? tab.cursor - offsetBefore : null }
         : undefined;
-    const listing = await api.listOpen({ ...target, replace: undefined, carry }, listOptions(tab));
+    const branch = tab.branch && !leaving;
+    const listing = await api.listOpen({ ...target, replace: undefined, carry }, listOptions(tab, branch));
     if (seq.get(tabKey) !== token) {
       api.listClose(listing.id).catch(() => undefined);
       return false;
     }
     if (old != null) {
       pages.delete(old);
+      dropDecor(old);
       api.listClose(old).catch(() => undefined);
+    }
+    if (!listing.archive && !listing.branch && !listing.remote) {
+      loadDecor(listing.id, listing.path, useSettings.getState().settings.panels.show_git);
+      if (leaving || old == null) api.recentRecord(listing.path).catch(() => undefined);
     }
     pages.set(listing.id, new Map());
 
@@ -181,7 +205,7 @@ export async function navigate(side: Side, tabKey: number, target: OpenTarget, o
       historyPos = history.length - 1;
     }
     patchTab(side, tabKey, {
-      path: listing.path, listing, loading: false, error: null, cursor,
+      path: listing.path, listing, loading: false, error: null, cursor, branch: listing.branch,
       selected: kept, summary: kept.size ? tab.summary : EMPTY_SUMMARY, history, historyPos,
     });
     if (kept.size) {
@@ -220,7 +244,7 @@ function syncWatch(): void {
   const paths = new Set<string>();
   for (const side of ["left", "right"] as Side[]) {
     const tab = panels[side].tabs[panels[side].active];
-    if (tab?.listing) paths.add(tab.listing.path);
+    if (tab?.listing && !tab.listing.archive && !tab.listing.remote) paths.add(tab.listing.path);
   }
   api.watchSet([...paths]).catch(() => undefined);
 }
@@ -253,6 +277,40 @@ export async function selectByMask(side: Side, mask: string, add: boolean): Prom
     else selected.delete(i);
   }
   setSelection(side, tab, selected);
+}
+
+/** Marca o desmarca los ficheros con la misma extensión que el de debajo del cursor. */
+export async function selectSameExt(side: Side, add: boolean): Promise<boolean> {
+  const tab = activeTab(side);
+  const index = entryIndexOfRow(tab, tab.cursor);
+  const entry = index >= 0 && tab.listing ? getEntry(tab.listing.id, index) : undefined;
+  if (!entry || entry.dir || !entry.ext || /[*?[\]]/.test(entry.ext)) return false;
+  await selectByMask(side, `*.${entry.ext}`, add);
+  return true;
+}
+
+let savedSelection: string[] = [];
+
+export function saveSelection(side: Side): number {
+  const tab = activeTab(side);
+  if (!tab.listing) return 0;
+  const id = tab.listing.id;
+  savedSelection = [...tab.selected]
+    .map((i) => getEntry(id, i))
+    .filter((e): e is EntryDto => e != null)
+    .map((e) => (e.ext ? `${e.name}.${e.ext}` : e.name));
+  return savedSelection.length;
+}
+
+export async function restoreSelection(side: Side): Promise<number> {
+  const tab = activeTab(side);
+  if (!tab.listing || savedSelection.length === 0) return 0;
+  const id = tab.listing.id;
+  const found = await Promise.all(savedSelection.map((name) => api.listIndexOf(id, name).catch(() => null)));
+  const selected = new Set(tab.selected);
+  for (const i of found) if (i != null) selected.add(i);
+  setSelection(side, activeTab(side), selected);
+  return found.filter((i) => i != null).length;
 }
 
 export function goTo(side: Side, path: string): Promise<boolean> {
@@ -304,7 +362,7 @@ export async function openRow(side: Side, row: number): Promise<OpenResult> {
     await navigate(side, tab.key, { fromId: tab.listing.id, fromIndex: index });
     return "navigated";
   }
-  if (tab.listing.archive) return "view";
+  if (tab.listing.archive || tab.listing.remote) return "view";
   if (entry.cat === "archive") {
     try {
       if (await navigate(side, tab.key, { fromId: tab.listing.id, fromIndex: index }, { quiet: true })) return "navigated";
@@ -328,6 +386,19 @@ export function moveCursor(side: Side, delta: number): void {
   setCursor(side, activeTab(side).cursor + delta);
 }
 
+/** En vista breve las flechas laterales saltan una columna entera. */
+export function moveCursorColumn(side: Side, delta: number): void {
+  const tab = activeTab(side);
+  if (tab.view !== "brief") return;
+  const rows = usePanels.getState().panels[side].visibleRows;
+  setCursor(side, tab.cursor + delta * rows);
+}
+
+export function setView(side: Side, view: ViewMode): void {
+  const tab = activeTab(side);
+  if (tab.view !== view) patchTab(side, tab.key, { view });
+}
+
 let summaryTimer: ReturnType<typeof setTimeout> | undefined;
 
 function setSelection(side: Side, tab: Tab, selected: Set<number>): void {
@@ -347,6 +418,13 @@ function setSelection(side: Side, tab: Tab, selected: Set<number>): void {
       })
       .catch(() => undefined);
   }, 60);
+}
+
+/** Fija las entradas marcadas de la pestaña activa de un panel a un conjunto de índices. */
+export function setSelected(side: Side, indices: Iterable<number>): void {
+  const tab = activeTab(side);
+  const total = tab.listing?.total ?? 0;
+  setSelection(side, tab, new Set([...indices].filter((i) => i >= 0 && i < total)));
 }
 
 export function toggleSelectRow(side: Side, row: number): void {
@@ -403,6 +481,29 @@ export function addTab(side: Side, path?: string): void {
     return { panels: { ...s.panels, [side]: { ...panel, tabs, active: panel.active + 1 } } };
   });
   void navigate(side, tab.key, { path: tab.path });
+}
+
+export function toggleBranch(side: Side): void {
+  const tab = activeTab(side);
+  patchTab(side, tab.key, { branch: !tab.branch });
+  void navigate(side, tab.key, { path: tab.path }, { history: "keep" });
+}
+
+export function toggleTabLock(side: Side): void {
+  const tab = activeTab(side);
+  patchTab(side, tab.key, { locked: !tab.locked });
+}
+
+export function moveTab(side: Side, delta: number): void {
+  usePanels.setState((s) => {
+    const panel = s.panels[side];
+    const to = panel.active + delta;
+    if (to < 0 || to >= panel.tabs.length) return s;
+    const tabs = [...panel.tabs];
+    const [moved] = tabs.splice(panel.active, 1);
+    tabs.splice(to, 0, moved);
+    return { panels: { ...s.panels, [side]: { ...panel, tabs, active: to } } };
+  });
 }
 
 export function closeTab(side: Side, index?: number): void {

@@ -3,7 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Search as SearchIcon, Square } from "lucide-react";
 
 import { errorText } from "../errors";
-import { baseName, formatDate, formatSize } from "../format";
+import { baseName, formatDate, formatSize, safeName } from "../format";
 import { api, type SearchBatch, type SearchMatch, type SearchQuery } from "../ipc";
 import { activeTab, navigate, usePanels } from "../store/panels";
 import { localeOf, useSettings, useT } from "../store/settings";
@@ -62,6 +62,10 @@ export function SearchDialog() {
     setResults([]);
     setStats(null);
     setError(null);
+    if (/^(sftp|ftps?):\/\//.test(root.trim())) {
+      setError("remote_unsupported");
+      return;
+    }
     setBusy(false);
   }, [open]);
 
@@ -200,9 +204,9 @@ export function SearchDialog() {
                     style={{ height: ROW_H, transform: `translateY(${item.start}px)` }}
                     onMouseDown={() => setCursor(item.index)}
                     onDoubleClick={() => goTo(m)}
-                    title={m.path}
+                    title={safeName(m.path)}
                   >
-                    <span className="search-path">{m.path}</span>
+                    <span className="search-path">{safeName(m.path)}</span>
                     {m.line && <span className="search-line muted">{m.line[0]}: {m.line[1]}</span>}
                     <span className="muted search-size">{m.dir ? t("size.dir") : formatSize(m.size, "short", locale)}</span>
                     <span className="muted search-date">{formatDate(m.mtime, "iso", locale)}</span>

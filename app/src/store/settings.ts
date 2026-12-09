@@ -51,6 +51,12 @@ function scheduleSave(): void {
   }, 400);
 }
 
+/** Guarda ya, sin esperar al temporizador: para cuando el backend va a leer el fichero enseguida. */
+export async function flushSettings(): Promise<void> {
+  clearTimeout(saveTimer);
+  await api.settingsSave(useSettings.getState().settings).catch(() => undefined);
+}
+
 export function updateSettings(mutate: (draft: Settings) => void): void {
   const draft = structuredClone(useSettings.getState().settings);
   mutate(draft);

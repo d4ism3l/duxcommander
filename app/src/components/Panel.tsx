@@ -1,11 +1,16 @@
-import { ChevronRight, HardDrive, Home, Plus, Usb, X } from "lucide-react";
+import { ChevronRight, GitBranch, HardDrive, Home, Lock, Plus, Usb, X } from "lucide-react";
 
 import { errorText } from "../errors";
-import { formatSize, baseName, pathCrumbs } from "../format";
+import { formatSize, baseName, pathCrumbs, safeName } from "../format";
 import {
   activateTab, addTab, closeTab, goTo, refresh, setActiveSide, usePanels, type Side,
 } from "../store/panels";
 import { localeOf, useSettings, useT } from "../store/settings";
+import { useUi } from "../store/ui";
+import { useDecor } from "../store/decor";
+import { BriefList } from "./BriefList";
+import { TreeView } from "./TreeView";
+import { QuickView } from "./QuickView";
 import { FileList } from "./FileList";
 
 export function Panel({ side }: { side: Side }) {
@@ -19,6 +24,9 @@ export function Panel({ side }: { side: Side }) {
   const ui = settings.interface;
   const listing = tab.listing;
   const crumbs = pathCrumbs(tab.path);
+  const showTree = useUi((s) => s.tree[side]);
+  const quick = useUi((s) => s.quickView === side);
+  const gitBranch = useDecor((s) => (listing ? s.byListing[listing.id]?.git?.branch ?? null : null));
 
   return (
     <section className="panel" data-active={active || undefined} data-side={side} onMouseDown={() => setActiveSide(side)}>
@@ -54,13 +62,14 @@ export function Panel({ side }: { side: Side }) {
               aria-selected={i === panel.active}
               className="tab"
               data-on={i === panel.active || undefined}
-              title={tb.path}
+              title={safeName(tb.path)}
               onMouseDown={(e) => {
                 if (e.button === 1) closeTab(side, i);
                 else activateTab(side, i);
               }}
             >
-              <span className="tab-label">{baseName(tb.path) || tb.path || "…"}</span>
+              {tb.locked && <Lock className="tab-lock" size={11} aria-label={t("tab.locked")} />}
+              <span className="tab-label">{safeName(baseName(tb.path) || tb.path) || "…"}</span>
               {panel.tabs.length > 1 && (
                 <button
                   className="tab-close"
@@ -80,38 +89,46 @@ export function Panel({ side }: { side: Side }) {
       )}
 
       <div className="path-bar">
+        {tab.branch && <span className="branch-badge" title={t("cmd.dux.view.branch")}>{t("panel.branch")}</span>}
         {crumbs.map((c, i) => (
           <span key={c.path} className="crumb-wrap">
             {i > 0 && <ChevronRight className="crumb-sep" size={12} aria-hidden />}
             <button className="crumb" onClick={() => void goTo(side, c.path)}>
-              {c.label}
+              {safeName(c.label)}
             </button>
           </span>
         ))}
       </div>
 
+      <div className="panel-main">
+      {showTree && <TreeView side={side} path={tab.path} />}
       <div className="panel-body">
-        {tab.error ? (
+        {quick ? (
+          <QuickView source={side === "left" ? "right" : "left"} />
+        ) : tab.error ? (
           <div className="panel-message" role="alert">
             <p>{errorText(t, tab.error)}</p>
-            <p className="muted">{tab.path}</p>
+            <p className="muted">{safeName(tab.path)}</p>
             <div className="row-actions">
               <button className="btn" onClick={() => void refresh(side)}>{t("error.retry")}</button>
               <button className="btn" onClick={() => void goTo(side, roots?.home ?? "")}>{t("error.goHome")}</button>
             </div>
           </div>
+        ) : tab.view === "brief" ? (
+          <BriefList side={side} tab={tab} active={active} />
         ) : (
           <FileList side={side} tab={tab} active={active} />
         )}
-        {!tab.error && listing?.total === 0 && <div className="panel-message empty muted">{t("status.empty")}</div>}
+        {!quick && !tab.error && listing?.total === 0 && <div className="panel-message empty muted">{t("status.empty")}</div>}
+      </div>
       </div>
 
       {ui.status_line && (
         <div className="status-line">
           {tab.quick ? (
             <span className="quick">{t("quick.search", { text: tab.quick })}</span>
-          ) : listing?.archive && listing.rejected > 0 ? (
-            <span className="quick">{t("archive.rejected", { count: listing.rejected })}</span>
+          ) : (listing?.archive || listing?.remote) && listing.rejected > 0 ? (
+            <span className="quick">{t(listing.remote ? "remote.rejected" : "archive.rejected", { count: listing.rejected })}</span>
           ) : tab.loading && !listing ? (
             t("status.loading")
           ) : listing ? (
@@ -126,6 +143,7 @@ export function Panel({ side }: { side: Side }) {
           ) : (
             ""
           )}
+          {gitBranch && <span className="git-branch" title={t("git.branch", { branch: gitBranch })}><GitBranch size={12} aria-hidden /> {safeName(gitBranch)}</span>}
         </div>
       )}
     </section>

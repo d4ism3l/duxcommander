@@ -1,0 +1,8 @@
+import type { Command } from "../commands";
+import { commands as extras } from "./extras/commands";
+import { commands as ftp } from "./ftp/commands";
+import { commands as link } from "./link/commands";
+import { commands as ssh } from "./ssh/commands";
+import { commands as tools } from "./tools/commands";
+
+export const FEATURE_COMMANDS: Command[] = [...tools, ...ssh, ...ftp, ...link, ...extras];

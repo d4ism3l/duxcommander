@@ -19,6 +19,29 @@ pub struct Listing {
     pub entries: Vec<Entry>,
     /// Presente cuando el listado es una carpeta de dentro de un comprimido.
     pub archive: Option<ArchiveDir>,
+    /// Carpeta de un servidor: `dir` es la ruta virtual y `inner` la del servidor.
+    pub remote: Option<RemoteDir>,
+}
+
+pub struct RemoteDir {
+    pub conn: std::sync::Arc<crate::remote::RemoteConn>,
+    pub inner: PathBuf,
+}
+
+impl Listing {
+    /// `true` si `dir` y las rutas de sus entradas son del disco local.
+    pub fn is_local(&self) -> bool {
+        self.archive.is_none() && self.remote.is_none()
+    }
+
+    /// Error para las órdenes que solo trabajan en el disco local.
+    pub fn require_local(&self) -> Result<(), String> {
+        match (&self.archive, &self.remote) {
+            (Some(_), _) => Err("read_only_archive".to_owned()),
+            (_, Some(_)) => Err("remote_unsupported".to_owned()),
+            _ => Ok(()),
+        }
+    }
 }
 
 pub struct ArchiveDir {
@@ -64,6 +87,9 @@ pub struct ListOptions {
     pub descending: bool,
     pub dirs_first: bool,
     pub show_hidden: bool,
+    /// Vista de rama: todos los ficheros de las subcarpetas en una sola lista.
+    #[serde(default)]
+    pub branch: bool,
 }
 
 impl ListOptions {
@@ -93,6 +119,8 @@ pub struct ListingInfo {
     pub archive: bool,
     /// Entradas del comprimido descartadas por peligrosas (rutas que escapan, etc.).
     pub rejected: u64,
+    pub branch: bool,
+    pub remote: bool,
 }
 
 /// Lo que se quiere conservar al releer una carpeta: las entradas marcadas y la del cursor
@@ -143,8 +171,62 @@ impl From<&Entry> for EntryDto {
 pub fn open(listings: &Listings, dir: &Path, opts: ListOptions) -> Result<ListingInfo, VfsError> {
     let vfs = LocalVfs;
     let dir = vfs.resolve_dir(dir)?;
-    let entries = vfs.list(&dir)?;
+    let entries = if opts.branch { branch_entries(&vfs, &dir, opts.show_hidden)? } else { vfs.list(&dir)? };
     Ok(publish(listings, dir, entries, opts, None, 0))
+}
+
+/// Abre una carpeta de un servidor conectado (`sftp://usuario@host/ruta`).
+pub fn open_remote(listings: &Listings, remotes: &crate::remote::Remotes, path: &str, opts: ListOptions) -> Result<ListingInfo, String> {
+    let (authority, inner) = crate::remote::split_remote(path).ok_or("not_found")?;
+    let conn = remotes.get(&authority)?;
+    let inner = conn.vfs.resolve_dir(&inner).map_err(|e| e.code())?;
+    let mut entries = conn.vfs.list(&inner).map_err(|e| e.code())?;
+    let before = entries.len();
+    entries.retain(|e| crate::remote::safe_component(&e.name));
+    let rejected = (before - entries.len()) as u64;
+    let virtual_dir = PathBuf::from(conn.virtual_path(&inner));
+    let parent = crate::remote::parent(&inner).map(|p| conn.virtual_path(&p));
+    let mut info = publish_with(listings, virtual_dir, entries, ListOptions { branch: false, ..opts }, None, Some(RemoteDir { conn, inner }), rejected);
+    info.parent = parent;
+    Ok(info)
+}
+
+/// Tope de ficheros de una vista de rama, para no agotar la memoria en un disco entero.
+pub const BRANCH_LIMIT: usize = 500_000;
+
+/// Ficheros de `root` y de todas sus subcarpetas. Cada entrada lleva como nombre su ruta relativa
+/// a `root`, así que `child_path` y las operaciones siguen funcionando. Los enlaces a carpetas no
+/// se siguen (evita ciclos) y las subcarpetas ilegibles se saltan.
+fn branch_entries(vfs: &LocalVfs, root: &Path, show_hidden: bool) -> Result<Vec<Entry>, VfsError> {
+    let mut out = Vec::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        let list = match vfs.list(&root.join(&rel)) {
+            Ok(list) => list,
+            Err(e) if rel.as_os_str().is_empty() => return Err(e),
+            Err(_) => continue,
+        };
+        for mut e in list {
+            if e.hidden && !show_hidden {
+                continue;
+            }
+            let child = rel.join(&e.name);
+            if e.kind == EntryKind::Dir {
+                stack.push(child);
+                continue;
+            }
+            if e.is_dir_like() {
+                continue;
+            }
+            e.display = child.to_string_lossy().into_owned();
+            e.name = child.into_os_string();
+            out.push(e);
+            if out.len() >= BRANCH_LIMIT {
+                return Ok(out);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Abre una carpeta de dentro de un comprimido como si fuera una carpeta del disco.
@@ -156,10 +238,14 @@ pub fn open_archive(listings: &Listings, archives: &crate::archive::Archives, pa
         (crate::archive::list(&archive, &inner)?, archive.rejected().1)
     };
     let virtual_dir = inner.split('/').filter(|c| !c.is_empty()).fold(file.clone(), |p, c| p.join(c));
-    Ok(publish(listings, virtual_dir, entries, opts, Some(ArchiveDir { file, inner, archive: shared }), rejected))
+    Ok(publish(listings, virtual_dir, entries, ListOptions { branch: false, ..opts }, Some(ArchiveDir { file, inner, archive: shared }), rejected))
 }
 
-fn publish(listings: &Listings, dir: PathBuf, mut entries: Vec<Entry>, opts: ListOptions, archive: Option<ArchiveDir>, rejected: u64) -> ListingInfo {
+fn publish(listings: &Listings, dir: PathBuf, entries: Vec<Entry>, opts: ListOptions, archive: Option<ArchiveDir>, rejected: u64) -> ListingInfo {
+    publish_with(listings, dir, entries, opts, archive, None, rejected)
+}
+
+fn publish_with(listings: &Listings, dir: PathBuf, mut entries: Vec<Entry>, opts: ListOptions, archive: Option<ArchiveDir>, remote: Option<RemoteDir>, rejected: u64) -> ListingInfo {
     if !opts.show_hidden {
         entries.retain(|e| !e.hidden);
     }
@@ -179,8 +265,10 @@ fn publish(listings: &Listings, dir: PathBuf, mut entries: Vec<Entry>, opts: Lis
         cursor: None,
         archive: archive.is_some(),
         rejected,
+        branch: opts.branch,
+        remote: remote.is_some(),
     };
-    let id = listings.insert(Listing { dir, entries, archive });
+    let id = listings.insert(Listing { dir, entries, archive, remote });
     ListingInfo { id, ..info }
 }
 
@@ -226,9 +314,22 @@ pub fn index_of(listing: &Listing, name: &str) -> Option<usize> {
     listing.entries.iter().position(|e| e.display == name)
 }
 
+/// Ruta de la entrada `index`: del disco, virtual dentro de un comprimido o virtual de un
+/// servidor (`sftp://…`), según el listado.
 pub fn child_path(listing: &Listing, index: usize) -> Result<(PathBuf, bool), String> {
     let e = listing.entries.get(index).ok_or_else(|| "index_out_of_range".to_owned())?;
+    if let Some(remote) = &listing.remote {
+        let inner = crate::remote::join(&remote.inner, &e.name);
+        return Ok((PathBuf::from(remote.conn.virtual_path(&inner)), e.is_dir_like()));
+    }
     Ok((listing.dir.join(&e.name), e.is_dir_like()))
+}
+
+/// Ruta en el servidor de la entrada `index` de un listado remoto, con su nombre.
+pub fn remote_child(listing: &Listing, index: usize) -> Result<(PathBuf, String), String> {
+    let remote = listing.remote.as_ref().ok_or("not_remote")?;
+    let e = listing.entries.get(index).ok_or_else(|| "index_out_of_range".to_owned())?;
+    Ok((crate::remote::join(&remote.inner, &e.name), e.name.to_string_lossy().into_owned()))
 }
 
 #[derive(Debug, Default, Serialize, PartialEq)]
@@ -253,7 +354,7 @@ mod tests {
     use std::fs;
 
     const OPTS: ListOptions =
-        ListOptions { sort: SortKeyDto::Name, descending: false, dirs_first: true, show_hidden: false };
+        ListOptions { sort: SortKeyDto::Name, descending: false, dirs_first: true, show_hidden: false, branch: false };
 
     #[test]
     fn abre_ordena_pagina_y_busca() {
@@ -351,5 +452,32 @@ mod tests {
         let searched = t2.elapsed();
         println!("abrir+ordenar 100000: {opened:?}; pagina de 200: {paged:?}; busqueda por prefijo: {searched:?}");
         assert_eq!((info.total, rows.len(), found), (100_000, 200, Some(99_999)));
+    }
+
+    #[test]
+    fn vista_de_rama_lista_los_ficheros_de_las_subcarpetas() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::create_dir(root.join(".oculta")).unwrap();
+        fs::write(root.join("raiz.txt"), b"1").unwrap();
+        fs::write(root.join("a/uno.rs"), b"22").unwrap();
+        fs::write(root.join("a/b/dos.md"), b"333").unwrap();
+        fs::write(root.join(".oculta/x.txt"), b"4").unwrap();
+        let listings = Listings::default();
+        let info = open(&listings, root, ListOptions { branch: true, ..OPTS }).unwrap();
+        assert!(info.branch);
+        assert_eq!(info.total, 3);
+        assert_eq!(info.dirs, 0);
+        assert_eq!(info.bytes, 6);
+        let listing = listings.get(info.id).unwrap();
+        let sep = std::path::MAIN_SEPARATOR;
+        let names: Vec<_> = listing.entries.iter().map(|e| e.display.clone()).collect();
+        assert!(names.contains(&format!("a{sep}b{sep}dos.md")));
+        let i = names.iter().position(|n| n == &format!("a{sep}uno.rs")).unwrap();
+        let (path, is_dir) = child_path(&listing, i).unwrap();
+        assert!(!is_dir);
+        assert_eq!(fs::read(path).unwrap(), b"22");
+        assert_eq!(EntryDto::from(&listing.entries[i]).ext, "rs");
     }
 }

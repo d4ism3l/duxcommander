@@ -20,6 +20,9 @@ dux-ops = { workspace = true }
 dux-search = { workspace = true }
 dux-archive = { workspace = true }
 dux-view = { workspace = true }
+dux-tools = { workspace = true }
+dux-extras = { workspace = true }
+dux-ssh = { workspace = true }
 base64 = "0.22"
 serde = { workspace = true }
 serde_json = { workspace = true }

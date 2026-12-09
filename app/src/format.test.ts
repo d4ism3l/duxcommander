@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { baseName, comboFromEvent, formatDate, formatSize, pathCrumbs } from "./format";
+import { baseName, comboFromEvent, formatDate, formatSize, isSuspiciousName, pathCrumbs, safeName } from "./format";
 import { PALETTES, contrast, resolveTokens } from "./palettes";
 
 const ev = (key: string, mods: Partial<{ ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean }> = {}) => ({
@@ -37,6 +37,15 @@ describe("rutas", () => {
       { label: "Users", path: "C:\\Users" },
       { label: "ana", path: "C:\\Users\\ana" },
     ]);
+  });
+
+  it("trocea rutas de un servidor sin perder el esquema", () => {
+    expect(pathCrumbs("sftp://ana@srv:2222/home/ana")).toEqual([
+      { label: "ana@srv:2222", path: "sftp://ana@srv:2222/" },
+      { label: "home", path: "sftp://ana@srv:2222/home" },
+      { label: "ana", path: "sftp://ana@srv:2222/home/ana" },
+    ]);
+    expect(pathCrumbs("sftp://srv/")).toEqual([{ label: "srv", path: "sftp://srv/" }]);
   });
 
   it("baseName ignora el separador final", () => {
@@ -90,5 +99,20 @@ describe("paletas", () => {
     expect(resolveTokens("dux", true, "#FFEE00").accentText).toBe("#000000");
     expect(resolveTokens("dux", true, "#10206A").accentText).toBe("#FFFFFF");
     expect(resolveTokens("nord", true, "rojo").accent).toBe("#88C0D0");
+  });
+});
+
+describe("nombres seguros", () => {
+  it("muestra los controles de dirección y de línea como códigos visibles", () => {
+    expect(safeName("factura\u202Efdp.exe")).toBe("factura⟨U+202E⟩fdp.exe");
+    expect(safeName("a\nb\u0007")).toBe("a⟨U+000A⟩b⟨U+0007⟩");
+    expect(safeName("doc\u200B.txt")).toBe("doc⟨U+200B⟩.txt");
+  });
+
+  it("deja intactos los nombres normales, acentos y emojis incluidos", () => {
+    expect(safeName("Música 🎵 <b>x</b>.mp3")).toBe("Música 🎵 <b>x</b>.mp3");
+    expect(isSuspiciousName("Música.mp3")).toBe(false);
+    expect(isSuspiciousName("x\u202Ey")).toBe(true);
+    expect(isSuspiciousName("x\u202Ey")).toBe(true);
   });
 });

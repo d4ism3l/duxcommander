@@ -41,6 +41,10 @@ impl Control {
         self.state.lock().unwrap().paused
     }
 
+    pub fn is_cancelled(&self) -> bool {
+        self.state.lock().unwrap().cancelled
+    }
+
     /// Espera mientras el trabajo esté en pausa y devuelve error si se canceló.
     pub(crate) fn check(&self) -> Result<(), Halt> {
         let mut state = self.state.lock().unwrap();

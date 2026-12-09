@@ -182,7 +182,7 @@ mod tests {
         let zip = tmp.path().join("a.zip");
         dux_archive::create(&[src], &zip, &create_options("zip", None, None).unwrap(), &AtomicBool::new(false), &mut |_| {}).unwrap();
 
-        let opts = ListOptions { sort: SortKeyDto::Name, descending: false, dirs_first: true, show_hidden: true };
+        let opts = ListOptions { sort: SortKeyDto::Name, descending: false, dirs_first: true, show_hidden: true, branch: false };
         let (listings, archives) = (Listings::default(), Archives::default());
         let root = listing::open_archive(&listings, &archives, &zip, opts).unwrap();
         assert!(root.archive);

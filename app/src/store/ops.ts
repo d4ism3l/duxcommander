@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-import { api, type ConflictPolicy, type OpKind, type OpProgress, type PackRequest, type UnpackRequest } from "../ipc";
+import { api, type ConflictDecision, type ConflictPolicy, type OpKind, type OpProgress, type PackRequest, type PendingJob, type UnpackRequest } from "../ipc";
 import { activeTab, entryIndexOfRow, getEntry, other, refresh, usePanels, type Side } from "./panels";
 
 export interface JobView {
@@ -34,9 +34,11 @@ export interface OpDialogState {
 interface OpsState {
   jobs: JobView[];
   dialog: OpDialogState | null;
+  /** Trabajos que quedaron a medias en una ejecución anterior. */
+  pending: PendingJob[];
 }
 
-export const useOps = create<OpsState>(() => ({ jobs: [], dialog: null }));
+export const useOps = create<OpsState>(() => ({ jobs: [], dialog: null, pending: [] }));
 
 const EMPTY: OpProgress = {
   phase: "scanning", files_total: 0, files_done: 0, bytes_total: 0, bytes_done: 0,
@@ -136,6 +138,31 @@ function track(kind: OpKind, single: string, count: number, dest: string, launch
     .catch((e) => patch(key, { startError: String(e), finishedAt: Date.now(), progress: { ...EMPTY, phase: "cancelled" } }));
 }
 
+export function answerConflict(key: number, decision: ConflictDecision, applyToAll: boolean): void {
+  const job = useOps.getState().jobs.find((j) => j.key === key);
+  if (!job || job.backendId == null) return;
+  api.opsAnswer(job.backendId, decision, applyToAll).catch(() => undefined);
+  patch(key, { progress: { ...job.progress, ask: null } });
+}
+
+export function startUndo(redo: boolean): void {
+  track(redo ? "redo" : "undo", "", 0, "", (cb) => api.opsUndo(redo, cb));
+}
+
+export async function loadPending(): Promise<void> {
+  useOps.setState({ pending: await api.opsPending().catch(() => []) });
+}
+
+export function resumePending(job: PendingJob): void {
+  useOps.setState((s) => ({ pending: s.pending.filter((p) => p.journal !== job.journal) }));
+  track("resume", "", job.sources, job.dest, (cb) => api.opsResume(job.journal, cb));
+}
+
+export function discardPending(job: PendingJob): void {
+  useOps.setState((s) => ({ pending: s.pending.filter((p) => p.journal !== job.journal) }));
+  api.opsDiscard(job.journal).catch(() => undefined);
+}
+
 export function startPack(request: PackRequest, count: number, dest: string): void {
   track("pack", request.name, count, dest, (cb) => api.archiveCreate(request, cb));
 }
@@ -144,13 +171,13 @@ export function startUnpack(request: UnpackRequest, name: string, dest: string):
   track("unpack", name, 1, dest, (cb) => api.archiveExtractAll(request, cb));
 }
 
-export function controlJob(key: number, action: "pause" | "resume" | "cancel"): void {
+export function controlJob(key: number, action: "pause" | "resume" | "cancel" | "start_now"): void {
   const job = useOps.getState().jobs.find((j) => j.key === key);
   if (!job || job.backendId == null) return;
   api
     .opsControl(job.backendId, action)
     .then(() => {
-      if (action !== "cancel") patch(key, { paused: action === "pause", speed: 0 });
+      if (action === "pause" || action === "resume") patch(key, { paused: action === "pause", speed: 0 });
       if (action !== "pause") samples.delete(key);
     })
     .catch(() => undefined);

@@ -3,7 +3,8 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 
 import { errorText } from "../errors";
-import { formatSize } from "../format";
+import { formatSize, safeName } from "../format";
+import { highlightLine, languageFor } from "../highlight";
 import { api, type HexRow, type ViewInfo } from "../ipc";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
@@ -27,7 +28,7 @@ export function ViewerDialog() {
   );
 }
 
-function Viewer({ listingId, index, close }: { listingId: number; index: number; close: () => void }) {
+export function Viewer({ listingId, index, close }: { listingId: number; index: number; close: () => void }) {
   const t = useT();
   const settings = useSettings((s) => s.settings);
   const locale = localeOf(settings);
@@ -45,6 +46,7 @@ function Viewer({ listingId, index, close }: { listingId: number; index: number;
   const [hit, setHit] = useState<{ offset: number; len: number; row: number } | null>(null);
   const [notice, setNotice] = useState("");
   const [goto, setGoto] = useState("");
+  const [colorize, setColorize] = useState(true);
   const pages = useRef(new Map<string, { n: number; text: string; truncated: boolean }[] | HexRow[]>());
   const pending = useRef(new Set<string>());
   const scroller = useRef<HTMLDivElement>(null);
@@ -170,6 +172,11 @@ function Viewer({ listingId, index, close }: { listingId: number; index: number;
   };
 
   const modes: Mode[] = info?.kind === "image" ? ["image", "hex"] : ["text", "hex"];
+  const language = info?.name ? languageFor(info.name) : null;
+  const renderText = (text: string) =>
+    colorize && language
+      ? highlightLine(text, language).map((tok, i) => (tok.kind === "plain" ? tok.text : <span key={i} className={`tok-${tok.kind}`}>{tok.text}</span>))
+      : text;
   const row = (i: number) => {
     const abs = base + i;
     const page = pages.current.get(`${mode}:${Math.floor(abs / PAGE)}`);
@@ -179,7 +186,7 @@ function Viewer({ listingId, index, close }: { listingId: number; index: number;
   return (
     <div className="viewer-layout" onKeyDown={onKeyDown}>
       <header className="viewer-head">
-        <strong className="viewer-name" title={info?.path}>{info?.name ?? "…"}</strong>
+        <strong className="viewer-name" title={info?.path ? safeName(info.path) : undefined}>{info?.name ? safeName(info.name) : "…"}</strong>
         {info && <span className="muted">{formatSize(info.size, "short", locale)} · {info.encoding}</span>}
         <div className="seg" role="tablist">
           {modes.map((m) => (
@@ -215,6 +222,7 @@ function Viewer({ listingId, index, close }: { listingId: number; index: number;
             <>
               <label><input type="checkbox" checked={regex} onChange={(e) => setRegex(e.target.checked)} /> {t("search.regex")}</label>
               <label><input type="checkbox" checked={caseSensitive} onChange={(e) => setCaseSensitive(e.target.checked)} /> {t("search.case")}</label>
+              {language && <label><input type="checkbox" checked={colorize} onChange={(e) => setColorize(e.target.checked)} /> {t("view.syntax")}</label>}
             </>
           )}
           <span className="tool-spacer" />
@@ -256,7 +264,7 @@ function Viewer({ listingId, index, close }: { listingId: number; index: number;
                     <>
                       <span className="viewer-gutter">{base + item.index + 1}</span>
                       <span className="viewer-text">
-                        {(data as { text: string } | undefined)?.text ?? ""}
+                        {renderText((data as { text: string } | undefined)?.text ?? "")}
                         {(data as { truncated: boolean } | undefined)?.truncated && <em className="muted"> … {t("view.truncated")}</em>}
                       </span>
                     </>

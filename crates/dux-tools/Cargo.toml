@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
 crc32fast = "1"
+dux-core = { workspace = true }
+dux-vfs = { workspace = true }
 md-5 = "0.10"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 serde = { workspace = true }

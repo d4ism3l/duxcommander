@@ -3,21 +3,29 @@
 //! Recorre los dos árboles sin seguir enlaces y clasifica cada ruta relativa. Si una carpeta no
 //! se puede leer en uno de los lados, su subárbol entero se deja fuera y se anota el error: darla
 //! por vacía haría que un espejo borrase en el otro lado lo que sí existe.
+//!
+//! Cada lado es un proveedor `dux_vfs::Vfs`, así que se puede comparar una carpeta local con una
+//! remota. `compare_dirs` es el caso de dos carpetas del disco.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dux_vfs::{LocalVfs, Vfs, VfsError};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::fsutil::{BLOCK, check, read_full};
 use crate::{ItemError, Progress, ToolError};
 
 const MAX_DEPTH: usize = 255;
 const DST_SHIFT: Duration = Duration::from_secs(3600);
+/// Tope por defecto de un fichero cuyo contenido hay que traer de un proveedor remoto.
+pub const REMOTE_CONTENT_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +52,22 @@ pub struct CompareOptions {
     pub case_insensitive_names: bool,
     /// Tope de elementos del resultado; al superarlo se devuelve `too_many_entries`.
     pub max_entries: usize,
+    /// Si algún proveedor no distingue mayúsculas, los nombres se emparejan sin distinguirlas
+    /// aunque `case_insensitive_names` sea `false`. Ponerlo a `false` fuerza lo que diga
+    /// `case_insensitive_names`.
+    #[serde(default = "default_true")]
+    pub case_from_providers: bool,
+    /// Tamaño máximo de un fichero que se compara leyendo su contenido. `None` es el valor
+    /// automático: sin límite si no hay que traer nada de un proveedor remoto y
+    /// `REMOTE_CONTENT_LIMIT` si hay que hacerlo. Un valor explícito limita cualquier lectura.
+    /// Por encima del límite el elemento se clasifica por tamaño y fecha y lleva
+    /// `content_skipped`. Dos sumas dadas por los proveedores se comparan siempre.
+    #[serde(default)]
+    pub max_content_size: Option<u64>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for CompareOptions {
@@ -57,6 +81,8 @@ impl Default for CompareOptions {
             ignore_dst_hour: false,
             case_insensitive_names: cfg!(any(windows, target_os = "macos")),
             max_entries: 1_000_000,
+            case_from_providers: true,
+            max_content_size: None,
         }
     }
 }
@@ -101,6 +127,10 @@ pub struct CompareItem {
     pub left: Option<SideInfo>,
     pub right: Option<SideInfo>,
     pub class: Class,
+    /// Se pidió comparar por contenido pero el fichero supera `max_content_size`: la clase sale
+    /// solo de tamaño y fecha.
+    #[serde(default)]
+    pub content_skipped: bool,
 }
 
 /// Elementos ordenados por ruta, de modo que una carpeta va antes que su contenido. Las carpetas
@@ -197,74 +227,90 @@ struct Listed {
     modified: Option<SystemTime>,
 }
 
-#[cfg(windows)]
-fn has_hidden_attribute(meta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    meta.file_attributes() & 0x2 != 0
+fn to_time(ms: i64) -> Option<SystemTime> {
+    let span = Duration::from_millis(ms.unsigned_abs());
+    if ms >= 0 {
+        UNIX_EPOCH.checked_add(span)
+    } else {
+        UNIX_EPOCH.checked_sub(span)
+    }
 }
 
-#[cfg(not(windows))]
-fn has_hidden_attribute(_meta: &fs::Metadata) -> bool {
-    false
-}
-
-fn list_dir(dir: &Path, ignore_hidden: bool) -> std::io::Result<BTreeMap<OsString, Listed>> {
+fn list_dir(
+    vfs: &dyn Vfs,
+    dir: &Path,
+    ignore_hidden: bool,
+) -> Result<BTreeMap<OsString, Listed>, VfsError> {
     let mut out = BTreeMap::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let meta = fs::symlink_metadata(entry.path())?;
-        let name = entry.file_name();
-        if ignore_hidden && (name.to_string_lossy().starts_with('.') || has_hidden_attribute(&meta))
-        {
+    for entry in vfs.list(dir)? {
+        if ignore_hidden && entry.hidden {
             continue;
         }
-        let file_type = meta.file_type();
-        let kind = if file_type.is_symlink() {
-            EntryKind::Symlink
-        } else if file_type.is_dir() {
-            EntryKind::Dir
-        } else if file_type.is_file() {
-            EntryKind::File
-        } else {
-            EntryKind::Other
+        let kind = match entry.kind {
+            dux_core::EntryKind::File => EntryKind::File,
+            dux_core::EntryKind::Dir => EntryKind::Dir,
+            dux_core::EntryKind::Symlink => EntryKind::Symlink,
+            dux_core::EntryKind::Other => EntryKind::Other,
         };
         out.insert(
-            name.clone(),
+            entry.name.clone(),
             Listed {
-                name,
+                name: entry.name,
                 kind,
                 size: if kind == EntryKind::File {
-                    meta.len()
+                    entry.size
                 } else {
                     0
                 },
-                modified: meta.modified().ok(),
+                modified: entry.modified_ms.and_then(to_time),
             },
         );
     }
     Ok(out)
 }
 
-/// `None` si las fechas son la misma dentro de la tolerancia o falta alguna.
-fn newer_side(
-    left: Option<SystemTime>,
-    right: Option<SystemTime>,
-    opts: &CompareOptions,
-) -> Option<Class> {
-    let (left, right) = (left?, right?);
-    let (diff, class) = match left.duration_since(right) {
-        Ok(d) => (d, Class::LeftNewer),
-        Err(e) => (e.duration(), Class::RightNewer),
-    };
-    let tolerance = Duration::from_secs(opts.time_tolerance_secs);
-    let same = diff <= tolerance || (opts.ignore_dst_hour && diff.abs_diff(DST_SHIFT) <= tolerance);
-    (!same).then_some(class)
+type Listing = BTreeMap<OsString, Listed>;
+
+/// Reglas de fecha ya resueltas con lo que garantizan los dos proveedores.
+#[derive(Clone, Copy)]
+struct TimeRule {
+    tolerance: Duration,
+    ignore_dst_hour: bool,
+}
+
+impl TimeRule {
+    /// `None` si las fechas son la misma dentro de la tolerancia o falta alguna.
+    fn newer_side(&self, left: Option<SystemTime>, right: Option<SystemTime>) -> Option<Class> {
+        let (left, right) = (left?, right?);
+        let (diff, class) = match left.duration_since(right) {
+            Ok(d) => (d, Class::LeftNewer),
+            Err(e) => (e.duration(), Class::RightNewer),
+        };
+        let same = diff <= self.tolerance
+            || (self.ignore_dst_hour && diff.abs_diff(DST_SHIFT) <= self.tolerance);
+        (!same).then_some(class)
+    }
+}
+
+/// Tolerancia efectiva: la mayor entre la del usuario y la resolución de fechas de los dos
+/// proveedores. Una resolución de un milisegundo o menos no añade nada.
+fn effective_tolerance(opts: &CompareOptions, left: &dyn Vfs, right: &dyn Vfs) -> Duration {
+    let resolution = left
+        .capabilities()
+        .mtime_resolution_ms
+        .max(right.capabilities().mtime_resolution_ms);
+    let resolution = if resolution <= 1 { 0 } else { resolution };
+    Duration::from_secs(opts.time_tolerance_secs).max(Duration::from_millis(resolution))
 }
 
 struct Walker<'a> {
+    left: &'a dyn Vfs,
+    right: &'a dyn Vfs,
     left_root: &'a Path,
     right_root: &'a Path,
     opts: &'a CompareOptions,
+    fold_case: bool,
+    time: TimeRule,
     masks: Masks,
     cancel: &'a AtomicBool,
     progress: &'a mut dyn FnMut(&Progress),
@@ -286,14 +332,15 @@ impl Walker<'_> {
         self.result.errors.push(ItemError::new(path, error));
     }
 
-    fn list(
-        &mut self,
-        root: &Path,
-        rel: Option<&Path>,
-    ) -> Result<Option<BTreeMap<OsString, Listed>>, ()> {
+    fn list(&mut self, left_side: bool, rel: Option<&Path>) -> Result<Option<Listing>, ()> {
         let Some(rel) = rel else { return Ok(None) };
+        let (vfs, root) = if left_side {
+            (self.left, self.left_root)
+        } else {
+            (self.right, self.right_root)
+        };
         let dir = root.join(rel);
-        match list_dir(&dir, self.opts.ignore_hidden) {
+        match list_dir(vfs, &dir, self.opts.ignore_hidden) {
             Ok(map) => Ok(Some(map)),
             Err(e) => {
                 self.fail(&dir, &e.into());
@@ -317,6 +364,7 @@ impl Walker<'_> {
             left,
             right,
             class,
+            content_skipped: false,
         });
         self.state.files_done += 1;
         Ok(())
@@ -326,11 +374,11 @@ impl Walker<'_> {
         if left.kind != right.kind {
             return Class::TypeMismatch;
         }
-        let newer = newer_side(left.modified, right.modified, self.opts);
+        let newer = self.time.newer_side(left.modified, right.modified);
         if left.kind == EntryKind::Symlink {
             let targets = (
-                fs::read_link(self.left_root.join(&left.rel)),
-                fs::read_link(self.right_root.join(&right.rel)),
+                self.left.read_link(&self.left_root.join(&left.rel)),
+                self.right.read_link(&self.right_root.join(&right.rel)),
             );
             return match targets {
                 (Ok(a), Ok(b)) if a == b => Class::Equal,
@@ -347,15 +395,25 @@ impl Walker<'_> {
         newer.unwrap_or(Class::Equal)
     }
 
-    fn walk(&mut self, dirs: Dirs<'_>) -> Result<(), ToolError> {
+    /// Recorre una pareja de carpetas. `listed` trae los listados ya hechos (las raíces); si
+    /// falta, se listan aquí y un fallo en cualquiera de los dos lados deja fuera el subárbol.
+    fn walk(
+        &mut self,
+        dirs: Dirs<'_>,
+        listed: Option<(Listing, Listing)>,
+    ) -> Result<(), ToolError> {
         check(self.cancel)?;
-        let (Ok(left), Ok(right)) = (
-            self.list(self.left_root, dirs.left),
-            self.list(self.right_root, dirs.right),
-        ) else {
-            return Ok(());
+        let (mut left, mut right) = match listed {
+            Some(pair) => pair,
+            None => {
+                let (Ok(left), Ok(right)) =
+                    (self.list(true, dirs.left), self.list(false, dirs.right))
+                else {
+                    return Ok(());
+                };
+                (left.unwrap_or_default(), right.unwrap_or_default())
+            }
         };
-        let (mut left, mut right) = (left.unwrap_or_default(), right.unwrap_or_default());
 
         let mut pairs: Vec<(Option<Listed>, Option<Listed>)> = Vec::new();
         let mut unmatched = Vec::new();
@@ -366,7 +424,7 @@ impl Walker<'_> {
             }
         }
         let mut folded: HashMap<String, Vec<OsString>> = HashMap::new();
-        if self.opts.case_insensitive_names {
+        if self.fold_case {
             for name in right.keys().rev() {
                 folded
                     .entry(name.to_string_lossy().to_lowercase())
@@ -432,12 +490,15 @@ impl Walker<'_> {
                     continue;
                 }
                 let (left_rel, right_rel) = (left_info.map(|i| i.rel), right_info.map(|i| i.rel));
-                self.walk(Dirs {
-                    left: left_rel.as_deref(),
-                    right: right_rel.as_deref(),
-                    key: &key,
-                    depth: dirs.depth + 1,
-                })?;
+                self.walk(
+                    Dirs {
+                        left: left_rel.as_deref(),
+                        right: right_rel.as_deref(),
+                        key: &key,
+                        depth: dirs.depth + 1,
+                    },
+                    None,
+                )?;
                 continue;
             }
 
@@ -468,17 +529,32 @@ impl Walker<'_> {
                 self.left_root.join(&left.rel),
                 self.right_root.join(&right.rel),
             );
-            let newer = newer_side(left.modified, right.modified, self.opts);
+            let newer = self.time.newer_side(left.modified, right.modified);
             let size = left.size;
             let before = self.state.bytes_done;
             let (state, progress) = (&mut self.state, &mut *self.progress);
-            let outcome = files_equal(&a, &b, self.cancel, &mut |n| {
+            let pair = ContentPair {
+                left: self.left,
+                right: self.right,
+                a: &a,
+                b: &b,
+                size,
+                limit: self.opts.max_content_size,
+            };
+            let outcome = pair.equal(self.cancel, &mut |n| {
                 state.bytes_done += n;
                 progress(state);
             });
             let class = match outcome {
-                Ok(true) => Class::Equal,
-                Ok(false) => newer.unwrap_or(Class::Different),
+                Ok(Some(true)) => Class::Equal,
+                Ok(Some(false)) => newer.unwrap_or(Class::Different),
+                Ok(None) => {
+                    self.result.items[index].content_skipped = true;
+                    self.state.bytes_total = self.state.bytes_total.saturating_sub(size);
+                    self.state.files_done += 1;
+                    (self.progress)(&self.state);
+                    continue;
+                }
                 Err(ToolError::Cancelled) => return Err(ToolError::Cancelled),
                 Err(e) => {
                     self.fail(&a, &e);
@@ -494,6 +570,115 @@ impl Walker<'_> {
     }
 }
 
+/// Dos ficheros del mismo tamaño cuyo contenido hay que comparar.
+struct ContentPair<'a> {
+    left: &'a dyn Vfs,
+    right: &'a dyn Vfs,
+    a: &'a Path,
+    b: &'a Path,
+    size: u64,
+    limit: Option<u64>,
+}
+
+impl ContentPair<'_> {
+    /// `Some(iguales)`, o `None` si el fichero supera el límite y no se ha leído. Primero se
+    /// piden las sumas a los proveedores; si solo uno la da, la otra se calcula leyendo ese
+    /// lado; sin ninguna, se leen los dos por bloques.
+    fn equal(
+        &self,
+        cancel: &AtomicBool,
+        on_bytes: &mut dyn FnMut(u64),
+    ) -> Result<Option<bool>, ToolError> {
+        let sums = (
+            provider_sum(self.left, self.a),
+            provider_sum(self.right, self.b),
+        );
+        if let (Some(x), Some(y)) = &sums {
+            return Ok(Some(x == y));
+        }
+        let (left_remote, right_remote) = (
+            self.left.capabilities().remote,
+            self.right.capabilities().remote,
+        );
+        let reads_remote = match &sums {
+            (Some(_), None) => right_remote,
+            (None, Some(_)) => left_remote,
+            _ => left_remote || right_remote,
+        };
+        let limit = self.limit.unwrap_or(if reads_remote {
+            REMOTE_CONTENT_LIMIT
+        } else {
+            u64::MAX
+        });
+        if self.size > limit {
+            return Ok(None);
+        }
+        let equal = match sums {
+            (Some(sum), None) => read_sum(self.right, self.b, cancel, on_bytes)? == sum,
+            (None, Some(sum)) => read_sum(self.left, self.a, cancel, on_bytes)? == sum,
+            _ => {
+                let mut ra = self.left.open_read(self.a, 0)?;
+                let mut rb = self.right.open_read(self.b, 0)?;
+                readers_equal(&mut *ra, &mut *rb, cancel, on_bytes)?
+            }
+        };
+        Ok(Some(equal))
+    }
+}
+
+/// Suma SHA-256 que da el propio proveedor, normalizada. Una respuesta que no tenga la forma
+/// de una suma se descarta: viene de fuera y no es de fiar.
+fn provider_sum(vfs: &dyn Vfs, path: &Path) -> Option<String> {
+    let sum = vfs.hash(path, "sha256").ok().flatten()?;
+    let sum = sum.trim().to_ascii_lowercase();
+    (sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit())).then_some(sum)
+}
+
+fn read_sum(
+    vfs: &dyn Vfs,
+    path: &Path,
+    cancel: &AtomicBool,
+    on_bytes: &mut dyn FnMut(u64),
+) -> Result<String, ToolError> {
+    let mut reader = vfs.open_read(path, 0)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; BLOCK];
+    loop {
+        check(cancel)?;
+        let n = read_full(&mut *reader, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        on_bytes(n as u64);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+fn readers_equal(
+    a: &mut (impl Read + ?Sized),
+    b: &mut (impl Read + ?Sized),
+    cancel: &AtomicBool,
+    on_bytes: &mut dyn FnMut(u64),
+) -> Result<bool, ToolError> {
+    let (mut ba, mut bb) = (vec![0u8; BLOCK], vec![0u8; BLOCK]);
+    loop {
+        check(cancel)?;
+        let (na, nb) = (read_full(a, &mut ba)?, read_full(b, &mut bb)?);
+        if na != nb || ba[..na] != bb[..nb] {
+            return Ok(false);
+        }
+        if na == 0 {
+            return Ok(true);
+        }
+        on_bytes(na as u64);
+    }
+}
+
 /// Compara dos ficheros byte a byte por bloques. `on_bytes` recibe los bytes leídos de cada uno.
 pub fn files_equal(
     a: &Path,
@@ -505,23 +690,66 @@ pub fn files_equal(
     if fa.metadata()?.len() != fb.metadata()?.len() {
         return Ok(false);
     }
-    let (mut ba, mut bb) = (vec![0u8; BLOCK], vec![0u8; BLOCK]);
-    loop {
-        check(cancel)?;
-        let (na, nb) = (read_full(&mut fa, &mut ba)?, read_full(&mut fb, &mut bb)?);
-        if na != nb || ba[..na] != bb[..nb] {
-            return Ok(false);
-        }
-        if na == 0 {
-            return Ok(true);
-        }
-        on_bytes(na as u64);
-    }
+    readers_equal(&mut fa, &mut fb, cancel, on_bytes)
 }
 
-/// Compara dos carpetas. Las dos raíces deben existir y ser carpetas; es lo único que hace
-/// fallar la llamada, junto con la cancelación y el tope de elementos. Durante el recorrido
-/// `files_done` cuenta elementos clasificados; al comparar contenido, ficheros y bytes.
+/// Compara dos carpetas, cada una en su proveedor. Un fallo al listar cualquiera de las dos
+/// raíces aborta con su error; un fallo en una subcarpeta deja fuera ese subárbol y se anota en
+/// `errors`. La tolerancia de fecha es la mayor entre la pedida y la resolución de fechas de los
+/// proveedores, y los nombres se emparejan sin distinguir mayúsculas si alguno no las distingue
+/// (salvo `case_from_providers = false`). Durante el recorrido `files_done` cuenta elementos
+/// clasificados; al comparar contenido, ficheros y bytes.
+pub fn compare_vfs(
+    left: &dyn Vfs,
+    left_root: &Path,
+    right: &dyn Vfs,
+    right_root: &Path,
+    opts: &CompareOptions,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&Progress),
+) -> Result<CompareResult, ToolError> {
+    let roots = (
+        list_dir(left, left_root, opts.ignore_hidden)?,
+        list_dir(right, right_root, opts.ignore_hidden)?,
+    );
+    let fold_case = opts.case_insensitive_names
+        || (opts.case_from_providers
+            && !(left.capabilities().case_sensitive && right.capabilities().case_sensitive));
+    let mut walker = Walker {
+        left,
+        right,
+        left_root,
+        right_root,
+        opts,
+        fold_case,
+        time: TimeRule {
+            tolerance: effective_tolerance(opts, left, right),
+            ignore_dst_hour: opts.ignore_dst_hour,
+        },
+        masks: Masks::new(opts.include_mask.as_deref(), fold_case),
+        cancel,
+        progress,
+        state: Progress::default(),
+        result: CompareResult::default(),
+        pending: Vec::new(),
+    };
+    walker.walk(
+        Dirs {
+            left: Some(Path::new("")),
+            right: Some(Path::new("")),
+            key: "",
+            depth: 0,
+        },
+        Some(roots),
+    )?;
+    walker.compare_contents()?;
+    walker.result.items.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Ok(walker.result)
+}
+
+/// Compara dos carpetas del disco. Las dos raíces deben existir y ser carpetas; es lo único que
+/// hace fallar la llamada, junto con la cancelación y el tope de elementos. Las mayúsculas se
+/// tratan solo como diga `case_insensitive_names`.
 pub fn compare_dirs(
     left: &Path,
     right: &Path,
@@ -535,27 +763,14 @@ pub fn compare_dirs(
         }
         fs::read_dir(root)?;
     }
-    let mut walker = Walker {
-        left_root: left,
-        right_root: right,
-        opts,
-        masks: Masks::new(opts.include_mask.as_deref(), opts.case_insensitive_names),
-        cancel,
-        progress,
-        state: Progress::default(),
-        result: CompareResult::default(),
-        pending: Vec::new(),
+    let local = CompareOptions {
+        case_from_providers: false,
+        ..opts.clone()
     };
-    walker.walk(Dirs {
-        left: Some(Path::new("")),
-        right: Some(Path::new("")),
-        key: "",
-        depth: 0,
-    })?;
-    walker.compare_contents()?;
-    walker.result.items.sort_by(|a, b| a.rel.cmp(&b.rel));
-    Ok(walker.result)
+    compare_vfs(&LocalVfs, left, &LocalVfs, right, &local, cancel, progress)
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vfs_tests;

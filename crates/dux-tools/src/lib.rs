@@ -34,6 +34,9 @@ pub enum ToolError {
     Invalid(&'static str),
     #[error("io:{0}")]
     Io(String),
+    /// Fallo de red de un proveedor remoto, con su código.
+    #[error("network:{0}")]
+    Network(String),
 }
 
 impl ToolError {
@@ -51,6 +54,23 @@ impl From<std::io::Error> for ToolError {
             AlreadyExists => ToolError::AlreadyExists,
             StorageFull => ToolError::StorageFull,
             other => ToolError::Io(other.to_string()),
+        }
+    }
+}
+
+impl From<dux_vfs::VfsError> for ToolError {
+    fn from(e: dux_vfs::VfsError) -> Self {
+        use dux_vfs::VfsError::*;
+        match e {
+            NotFound => ToolError::NotFound,
+            PermissionDenied => ToolError::PermissionDenied,
+            AlreadyExists => ToolError::AlreadyExists,
+            NotADirectory => ToolError::Invalid("not_a_directory"),
+            NotEmpty => ToolError::Invalid("not_empty"),
+            Unsupported => ToolError::Invalid("unsupported"),
+            InvalidName(_) => ToolError::Invalid("invalid_name"),
+            Network(code) => ToolError::Network(code),
+            Io(kind) => ToolError::Io(kind),
         }
     }
 }

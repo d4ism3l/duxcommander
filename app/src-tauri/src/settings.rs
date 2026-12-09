@@ -64,6 +64,8 @@ pub struct Panels {
     pub size_format: String,
     pub date_format: String,
     pub show_parent_row: bool,
+    /// Estado de Git junto a cada nombre, si la carpeta está en un repositorio.
+    pub show_git: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -91,6 +93,13 @@ pub struct Behavior {
     pub delete_to_trash: bool,
     pub default_conflict: String,
     pub right_click: String,
+    pub verify_copy: bool,
+    pub durable_copy: bool,
+    pub speed_limit_kb: u32,
+    /// Programa para F4; vacío = el editor predeterminado del sistema.
+    pub editor: String,
+    /// Trabajos de copia a la vez; 0 = sin límite.
+    pub max_jobs: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -152,6 +161,7 @@ impl Default for Panels {
             size_format: "short".into(),
             date_format: "iso".into(),
             show_parent_row: true,
+            show_git: true,
         }
     }
 }
@@ -181,8 +191,13 @@ impl Default for Behavior {
             enter_opens_with_system: true,
             space_moves_down: false,
             delete_to_trash: true,
-            default_conflict: "skip".into(),
+            default_conflict: "ask".into(),
             right_click: "menu".into(),
+            verify_copy: false,
+            durable_copy: false,
+            speed_limit_kb: 0,
+            editor: String::new(),
+            max_jobs: 2,
         }
     }
 }
@@ -223,7 +238,11 @@ impl Settings {
         one_of(&mut self.interface.language, &["es", "en"], &d.interface.language);
         one_of(&mut self.behavior.quick_search, &["typing", "ctrl_alt", "off"], &d.behavior.quick_search);
         one_of(&mut self.behavior.right_click, &["menu", "select"], &d.behavior.right_click);
-        one_of(&mut self.behavior.default_conflict, &["skip", "overwrite", "overwrite_older", "keep_both"], &d.behavior.default_conflict);
+        one_of(&mut self.behavior.default_conflict, &["ask", "skip", "overwrite", "overwrite_older", "keep_both"], &d.behavior.default_conflict);
+
+        self.behavior.max_jobs = self.behavior.max_jobs.min(16);
+        let editor = self.behavior.editor.trim().to_owned();
+        self.behavior.editor = if editor.len() > 4096 || editor.chars().any(char::is_control) { String::new() } else { editor };
 
         self.keys.retain(|id, combo| {
             id.len() <= 64

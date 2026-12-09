@@ -15,7 +15,40 @@ interface MockListing {
 }
 
 const listings = new Map<number, MockListing>();
-const mockJobs = new Map<number, { paused: boolean; cancelled: boolean }>();
+const mockTags = new Map<string, number[]>();
+const mockUsageRoot = new Map<number, string>();
+let mockSsh: import("./ipc").SshConn[] = [
+  { id: "c-demo", name: "Servidor demo", host: "servidor.local", port: 22, user: "demo", auth: "password", key_path: "", initial_dir: "", group: "Pruebas" },
+  { id: "c-caido", name: "Servidor caído", host: "caido.example", port: 2222, user: "root", auth: "agent", key_path: "", initial_dir: "", group: "" },
+];
+const mockKnownHosts = new Set<string>();
+const mockRemotes = new Map<string, string>();
+const mockPrompts = new Map<number, (a: import("./ipc").PromptAnswer) => void>();
+let mockPromptHandler: ((p: import("./ipc").PromptRequest) => void) | null = null;
+function mockAsk(p: Partial<import("./ipc").PromptRequest>): Promise<import("./ipc").PromptAnswer | null> {
+  if (!mockPromptHandler) return Promise.resolve(null);
+  const id = ++nextId;
+  const full: import("./ipc").PromptRequest = { id, kind: "password", host: "", port: 22, user: "", key_type: "", fingerprint: "", key_path: "", name: "", instructions: "", prompts: [], attempt: 1, ...p };
+  return new Promise((resolve) => {
+    mockPrompts.set(id, resolve);
+    mockPromptHandler?.(full);
+  });
+}
+const FACTORY_RULES: import("./ipc").OrgRule[] = (
+  [["image", "Images"], ["document", "Documents"], ["video", "Videos"], ["audio", "Audio"], ["archive", "Archives"], ["installer", "Installers"]] as const
+).map(([c, name], i) => ({ id: i + 1, name, enabled: true, join: "all", conditions: [{ type: "category", categories: [c] }], action: { type: "move_to", template: "{category}" } }));
+let mockRules = FACTORY_RULES.map((r) => ({ ...r }));
+let mockPlan = 0;
+let mockOrgUndo = false;
+const mockShelf: string[] = [];
+const mockRecent = new Map<string, { visits: number; last: number }>();
+const TAG_DEFS = [
+  { id: 1, name: "red", color: "#ff453a" }, { id: 2, name: "orange", color: "#ff9f0a" }, { id: 3, name: "yellow", color: "#ffd60a" },
+  { id: 4, name: "green", color: "#30d158" }, { id: 5, name: "blue", color: "#0a84ff" }, { id: 6, name: "purple", color: "#bf5af2" },
+  { id: 7, name: "gray", color: "#8e8e93" },
+];
+const join = (dir: string, name: string) => `${dir === "/" ? "" : dir}/${name}`;
+const mockJobs = new Map<number, { paused: boolean; cancelled: boolean; answer?: () => void }>();
 let nextId = 0;
 let stored: Settings = structuredClone(DEFAULT_SETTINGS);
 
@@ -87,9 +120,16 @@ export const mockBackend: Backend = {
       path = `${from.path === "/" ? "" : from.path}/${fullName(e)}`;
     }
     if (path.includes("prohibido")) throw "permission_denied";
+    const remote = /^(sftp|ftps?):\/\/[^/]+/.exec(path);
+    if (remote && !mockRemotes.has(remote[0])) throw "remote_not_connected";
     if (/secreto[^/]*\.zip/.test(path) && target.password !== "1234") throw target.password ? "bad_password" : "need_password";
     path = path.replace(/\/+$/, "") || "/";
     let entries = generate(path);
+    if (options.branch && !path.endsWith("/enorme")) {
+      entries = entries.flatMap((e) =>
+        e.dir ? (e.hidden && !options.show_hidden ? [] : generate(`${path === "/" ? "" : path}/${e.name}`)).filter((c) => !c.dir).map((c) => ({ ...c, name: `${e.name}/${c.name}` })) : [e],
+      );
+    }
     if (!options.show_hidden) entries = entries.filter((e) => !e.hidden);
     entries = sortEntries(entries, options);
     const id = ++nextId;
@@ -98,13 +138,17 @@ export const mockBackend: Backend = {
     const dirs = entries.filter((e) => e.dir).length;
     const info: ListingInfo = {
       id, path,
-      parent: path === "/" ? null : path.slice(0, path.lastIndexOf("/")) || "/",
+      parent: remote
+        ? path.length <= remote[0].length + 1 ? null : path.slice(0, path.lastIndexOf("/")).length > remote[0].length ? path.slice(0, path.lastIndexOf("/")) : `${remote[0]}/`
+        : path === "/" ? null : path.slice(0, path.lastIndexOf("/")) || "/",
       total: entries.length, dirs, files: entries.length - dirs,
       bytes: entries.reduce((s, e) => s + e.size, 0),
       selected: target.carry?.selected ?? [],
       cursor: target.carry?.cursor ?? null,
       archive: /\.(zip|7z|rar|tar|gz)(\/|$)/i.test(path),
       rejected: 0,
+      branch: !!options.branch,
+      remote: !!remote,
     };
     return info;
   },
@@ -216,6 +260,23 @@ export const mockBackend: Backend = {
   },
   onChanged() {},
   async entryOpen() {},
+  async entryEdit() {},
+  async attrsSet(id, indices, change) {
+    const l = need(id);
+    for (const i of indices) {
+      const e = l.entries[i];
+      if (!e) continue;
+      if (change.readonly != null) e.readonly = change.readonly;
+      if (change.modified_ms != null) e.mtime = change.modified_ms;
+    }
+    return [];
+  },
+  async linkCreate(_id, _index, destId, name) {
+    if (!name.trim() || /[\\/]/.test(name)) throw "invalid_name:name_separator";
+    const d = need(destId);
+    if (d.entries.some((e) => fullName(e) === name)) throw "already_exists";
+    return name;
+  },
   async makeDir(_id, name) {
     if (!name.trim() || /[\\/]/.test(name)) throw "invalid_name:name_separator";
     return name;
@@ -229,8 +290,9 @@ export const mockBackend: Backend = {
     const items = request.indices.map((i) => entries[i]).filter(Boolean);
     if (!items.length) throw "nothing_selected";
     const id = ++nextId;
-    const state = { paused: false, cancelled: false };
+    const state: { paused: boolean; cancelled: boolean; answer?: () => void } = { paused: false, cancelled: false };
     mockJobs.set(id, state);
+    let asked = request.conflict !== "ask" || request.kind === "delete";
     const total = request.kind === "delete" ? 0 : items.reduce((s, e) => s + (e.dir ? 40_000_000 : e.size), 0);
     const p: OpProgress = {
       phase: "running", files_total: items.length, files_done: 0, bytes_total: total, bytes_done: 0,
@@ -245,6 +307,18 @@ export const mockBackend: Backend = {
         return;
       }
       if (state.paused) return;
+      if (!asked && p.bytes_done > total * 0.3) {
+        asked = true;
+        state.paused = true;
+        state.answer = () => {
+          state.paused = false;
+        };
+        onProgress({
+          ...p,
+          ask: { src: `/home/dux/${fullName(items[0])}`, dst: `/media/dux/USB/${fullName(items[0])}`, src_size: items[0].size, dst_size: 1234, src_mtime: items[0].mtime, dst_mtime: Date.UTC(2026, 5, 1) },
+        });
+        return;
+      }
       p.bytes_done = Math.min(total, p.bytes_done + step);
       const ratio = total ? p.bytes_done / total : (p.files_done + 1) / items.length;
       p.files_done = Math.min(items.length, Math.floor(ratio * items.length));
@@ -261,6 +335,29 @@ export const mockBackend: Backend = {
     }, 80);
     return id;
   },
+  async opsAnswer(id, decision) {
+    const job = mockJobs.get(id);
+    if (!job) throw "job_gone";
+    if (decision === "cancel") job.cancelled = true;
+    job.paused = false;
+    job.answer?.();
+  },
+  async opsUndo(_redo, onProgress) {
+    const id = ++nextId;
+    setTimeout(() => onProgress({ phase: "done", files_total: 3, files_done: 3, bytes_total: 0, bytes_done: 0, current: "", skipped: 0, errors: [], errors_total: 0 }), 400);
+    return id;
+  },
+  async opsPending() {
+    return location.hash.includes("pendiente")
+      ? [{ journal: "/x/1.duxjournal", kind: "copy" as const, sources: 12, first: "/home/dux/Proyectos", dest: "/media/dux/USB", items_done: 340, bytes_done: 734_003_200, damaged: false }]
+      : [];
+  },
+  async opsResume(_journal, onProgress) {
+    return mockBackend.opsUndo(false, onProgress);
+  },
+  async opsDiscard() {
+    return 1;
+  },
   async archiveCreate(r, onProgress) {
     return mockBackend.opsStart({ kind: "copy", id: r.id, indices: r.indices, conflict: "skip", toTrash: false }, onProgress);
   },
@@ -271,7 +368,212 @@ export const mockBackend: Backend = {
     const job = mockJobs.get(id);
     if (!job) throw "job_gone";
     if (action === "cancel") job.cancelled = true;
-    else job.paused = action === "pause";
+    else if (action !== "start_now") job.paused = action === "pause";
+  },
+  async usageScan(path, onEvent) {
+    const id = ++nextId;
+    let n = 0;
+    const tick = () => {
+      n++;
+      if (n < 4) {
+        onEvent({ kind: "progress", files: n * 1200, dirs: n * 40, bytes: n * 3e9, errors: 0 });
+        setTimeout(tick, 120);
+      } else onEvent({ kind: "done", files: 5300, dirs: 180, bytes: 12.4e9, errors: 1 });
+    };
+    setTimeout(tick, 50);
+    mockUsageRoot.set(id, path);
+    return id;
+  },
+  async usageMap(id, sub, width, height) {
+    const root = mockUsageRoot.get(id);
+    if (root == null) throw "scan_gone";
+    const names = ["Documentos", "Vídeos", "Proyectos", "Música", "Imágenes", "cache", "pelicula.mkv", "backup.tar"];
+    const sizes = [5e9, 3e9, 2e9, 1e9, 6e8, 4e8, 3e8, 1e8].map((v) => v / (sub.length + 1));
+    const total = sizes.reduce((a, b) => a + b, 0);
+    const cells: import("./ipc").UsageCell[] = [];
+    let x = 0;
+    sizes.forEach((sz, i) => {
+      const w = (sz / total) * width;
+      const dir = !names[i].includes(".");
+      cells.push({ x, y: 0, w, h: height, depth: 1, path: [names[i]], size: sz, kind: dir ? "dir" : "file", count: 0, leaf: !dir || w < 60 });
+      if (dir && w >= 60) {
+        cells.push({ x: x + 1, y: 18, w: w - 2, h: (height - 19) * 0.6, depth: 2, path: [names[i], "a.bin"], size: sz * 0.6, kind: "file", count: 0, leaf: true });
+        cells.push({ x: x + 1, y: 18 + (height - 19) * 0.6, w: w - 2, h: (height - 19) * 0.4, depth: 2, path: [names[i]], size: sz * 0.4, kind: "other", count: 37, leaf: true });
+      }
+      x += w;
+    });
+    return { path: [root, ...sub].join("/").replace("//", "/"), size: total, files: 5300, dirs: 180, errors: 1, cells, volume_total: 512e9, volume_available: 140e9 };
+  },
+  async usageCancel(id, discard) {
+    if (discard) mockUsageRoot.delete(id);
+  },
+  async organizeRules() {
+    return mockRules.map((r) => ({ ...r, problem: r.conditions.length ? null : "no_conditions" }));
+  },
+  async organizeSetRules(rules) {
+    mockRules = rules.map((r) => ({ ...r }));
+    return this.organizeRules();
+  },
+  async organizeReset() {
+    mockRules = FACTORY_RULES.map((r) => ({ ...r }));
+    return this.organizeRules();
+  },
+  async organizePreview(args) {
+    if (args.path === "/" || args.path === "/home/dux") throw args.path === "/" ? "organize_filesystem_root" : "organize_home_folder";
+    const l = [...listings.values()].reverse().find((x) => x.path === args.path);
+    const cat: Record<string, string> = { png: "image", jpg: "image", pdf: "document", docx: "document", md: "document", xlsx: "document", mkv: "video", flac: "audio", zip: "archive", AppImage: "installer" };
+    const steps: import("./ipc").OrgPlan["steps"] = [];
+    const skipped: import("./ipc").OrgPlan["skipped"] = [];
+    for (const e of l?.entries ?? []) {
+      if (e.dir) continue;
+      const name = fullName(e);
+      if (name.startsWith(".")) { skipped.push({ name, reason: "hidden" }); continue; }
+      const c = cat[e.ext];
+      const rule = mockRules.find((r) => r.enabled && r.conditions.some((k) => k.type === "category" && k.categories.includes(c)));
+      if (!rule || rule.action.type !== "move_to") continue;
+      const folder = args.labels[c] ?? c;
+      steps.push({ name, dest: `${rule.action.template.replace("{category}", folder)}/${name}`, tag: null, conflict: steps.length === 1 ? "exists" : null, rule_id: rule.id, size: e.size });
+    }
+    mockPlan = ++nextId;
+    return { id: mockPlan, root: args.path, steps, skipped, invalid_rules: [], truncated: false };
+  },
+  async organizeApply(id) {
+    if (id !== mockPlan) throw "plan_gone";
+    mockPlan = 0;
+    mockOrgUndo = true;
+    return { moved: 5, tagged: 0, left: 1, errors: [] };
+  },
+  async organizeUndo() {
+    mockOrgUndo = false;
+    return { moved: 5, tagged: 0, left: 0, errors: [] };
+  },
+  async organizeCanUndo() {
+    return mockOrgUndo;
+  },
+  async sshCatalog() {
+    return mockSsh.map((c) => ({ ...c }));
+  },
+  async sshSave(conn) {
+    if (!conn.host.trim()) throw "catalog_invalid:host";
+    if (conn.id) mockSsh = mockSsh.map((c) => (c.id === conn.id ? { ...conn } : c));
+    else mockSsh.push({ ...conn, id: `c${++nextId}` });
+    return this.sshCatalog();
+  },
+  async sshDelete(id) {
+    mockSsh = mockSsh.filter((c) => c.id !== id);
+    return this.sshCatalog();
+  },
+  async sshImport() {
+    if (mockSsh.some((c) => c.id === "sshconfig-bastion")) return 0;
+    mockSsh.push({ id: "sshconfig-bastion", name: "bastion", host: "bastion.example", port: 22, user: "dux", auth: "agent", key_path: "", initial_dir: "", group: "" });
+    return 1;
+  },
+  async sshConnect(id) {
+    const c = mockSsh.find((x) => x.id === id);
+    if (!c) throw "catalog_not_found";
+    if (c.host.includes("caido")) throw "unreachable";
+    const authority = c.port === 22 ? `sftp://${c.user}@${c.host}` : `sftp://${c.user}@${c.host}:${c.port}`;
+    if (!mockKnownHosts.has(c.host)) {
+      const decision = await mockAsk({ kind: "host_key", host: c.host, port: c.port, key_type: "ssh-ed25519", fingerprint: "SHA256:q9Xb3kG0fVdemoKEYdemoKEYdemoKEY1234567890" });
+      if (!decision || decision.cancel || decision.decision === "reject" || !decision.decision) throw "host_key_rejected";
+      if (decision.decision === "save") mockKnownHosts.add(c.host);
+    }
+    if (c.auth === "password") {
+      const a = await mockAsk({ kind: "password", host: c.host, port: c.port, user: c.user, attempt: 1 });
+      if (!a || a.cancel) throw "auth_cancelled";
+      if (a.secrets?.[0] !== "demo") throw "auth_failed";
+    }
+    mockRemotes.set(authority, c.name);
+    return { authority, label: c.name, home: `${authority}${c.initial_dir || `/home/${c.user}`}`, closed: false };
+  },
+  async sshCancel() {
+    for (const r of mockPrompts.values()) r({ cancel: true });
+    mockPrompts.clear();
+  },
+  async promptAnswer(id, answer) {
+    const r = mockPrompts.get(id);
+    if (!r) throw "prompt_gone";
+    mockPrompts.delete(id);
+    r(answer);
+  },
+  async onPrompt(handler) {
+    mockPromptHandler = handler;
+    return () => { if (mockPromptHandler === handler) mockPromptHandler = null; };
+  },
+  async remoteList() {
+    return [...mockRemotes.entries()].map(([authority, label]) => ({ authority, label, home: `${authority}/`, closed: false }));
+  },
+  async remoteDisconnect(authority) {
+    return mockRemotes.delete(authority);
+  },
+  async decor(path, git) {
+    const tags: Record<string, number[]> = {};
+    for (const [p, ids] of mockTags) {
+      const cut = p.lastIndexOf("/");
+      if ((p.slice(0, cut) || "/") === path && ids.length) tags[p.slice(cut + 1)] = ids;
+    }
+    let info = null;
+    if (git && path.startsWith("/home/dux/Proyectos")) {
+      const entries: Record<string, string> = {};
+      const l = [...listings.values()].reverse().find((x) => x.path === path);
+      l?.entries.slice(0, 12).forEach((e, i) => {
+        const st = ["modified", "untracked", "added", "clean", "ignored", "clean"][i % 6];
+        if (st !== "clean") entries[fullName(e)] = st;
+      });
+      info = { branch: "main", detached: false, dir_state: "clean", entries };
+    }
+    return { tags, git: info };
+  },
+  async recentRecord(path) {
+    const r = mockRecent.get(path) ?? { visits: 0, last: 0 };
+    mockRecent.set(path, { visits: r.visits + 1, last: Math.floor(Date.now() / 1000) });
+  },
+  async recentDirs(limit) {
+    return [...mockRecent.entries()].sort((a, b) => b[1].visits - a[1].visits || b[1].last - a[1].last).slice(0, limit).map(([path, r]) => ({ path, ...r }));
+  },
+  async shelfList() {
+    return [...mockShelf];
+  },
+  async shelfAdd(id, indices) {
+    const l = need(id);
+    let added = 0;
+    for (const i of indices) {
+      const e = l.entries[i];
+      if (!e) continue;
+      const p = join(l.path, fullName(e));
+      if (!mockShelf.includes(p)) { mockShelf.push(p); added++; }
+    }
+    return added;
+  },
+  async shelfRemove(paths) {
+    const before = mockShelf.length;
+    if (!paths.length) mockShelf.length = 0;
+    else for (const p of paths) { const i = mockShelf.indexOf(p); if (i >= 0) mockShelf.splice(i, 1); }
+    return before - mockShelf.length;
+  },
+  async tagsDefs() {
+    return TAG_DEFS;
+  },
+  async tagsSet(id, indices, tag, on) {
+    const l = need(id);
+    let changed = 0;
+    for (const i of indices) {
+      const e = l.entries[i];
+      if (!e) continue;
+      const p = join(l.path, fullName(e));
+      const ids = mockTags.get(p) ?? [];
+      if (on && !ids.includes(tag)) { mockTags.set(p, [...ids, tag]); changed++; }
+      if (!on && ids.includes(tag)) { mockTags.set(p, ids.filter((x) => x !== tag)); changed++; }
+    }
+    return changed;
+  },
+  async treeChildren(path, showHidden) {
+    const base = path === "/" ? "" : path.replace(/\/$/, "");
+    if (path === "/") return [{ name: "home", path: "/home", has_children: true, hidden: false, link: false }];
+    if (path === "/home") return [{ name: "dux", path: "/home/dux", has_children: true, hidden: false, link: false }];
+    return generate(path)
+      .filter((e) => e.dir && (showHidden || !e.hidden))
+      .map((e) => ({ name: e.name, path: `${base}/${e.name}`, has_children: e.name !== "target", hidden: e.hidden, link: false }));
   },
   async roots() {
     return {

@@ -18,6 +18,7 @@ fn item(rel: &str, class: Class, left: Option<u64>, right: Option<u64>) -> Compa
         left: left.and_then(|s| side(rel, s, EntryKind::File)),
         right: right.and_then(|s| side(rel, s, EntryKind::File)),
         class,
+        content_skipped: false,
     }
 }
 
@@ -244,6 +245,7 @@ fn las_carpetas_se_cuentan_aparte_de_los_ficheros() {
         left: side("nueva", 0, EntryKind::Dir),
         right: None,
         class: Class::LeftOnly,
+        content_skipped: false,
     };
     let result = CompareResult {
         items: vec![dir, item("nueva/a", Class::LeftOnly, Some(10), None)],

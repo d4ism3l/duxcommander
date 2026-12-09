@@ -1,16 +1,23 @@
 mod archive;
+mod attrs;
+mod dirs;
+mod extras;
 mod listing;
 mod ops;
 mod watch;
 mod roots;
 mod search;
 mod settings;
+mod tools;
+mod tree;
+mod usage;
+mod organize;
+mod remote;
 mod view;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use dux_vfs::{LocalVfs, Vfs};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
@@ -26,8 +33,24 @@ where
     tauri::async_runtime::spawn_blocking(f).await.map_err(|_| "task_failed".to_owned())?
 }
 
+fn journal_dir(app: &AppHandle) -> Option<PathBuf> {
+    dirs::data_dir(app).map(|d| d.join("journal"))
+}
+
+/// Opciones de los trabajos según los ajustes guardados del usuario.
+fn job_options(app: &AppHandle) -> ops::JobOptions {
+    let behavior = settings_path(app).map(|p| settings::load(&p).behavior).unwrap_or_default();
+    ops::JobOptions {
+        journal_dir: journal_dir(app),
+        verify: behavior.verify_copy,
+        durable: behavior.durable_copy,
+        rate_limit: u64::from(behavior.speed_limit_kb) * 1024,
+        max_jobs: behavior.max_jobs as usize,
+    }
+}
+
 fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path().app_config_dir().map(|d| d.join("settings.toml")).map_err(|_| "no_config_dir".to_owned())
+    dirs::config_dir(app).map(|d| d.join("settings.toml"))
 }
 
 /// Abre un listado. El destino es `path` o, si viene `from_id`, la entrada `from_index` de ese
@@ -50,6 +73,20 @@ async fn dux_list_open(
             (_, _, Some(p)) if !p.is_empty() => PathBuf::from(p),
             _ => roots::home_dir(),
         };
+        let text = dir.to_string_lossy().into_owned();
+        if remote::is_remote(&text) {
+            let mut info = listing::open_remote(&listings, &app.state::<Arc<remote::Remotes>>(), &text, options)?;
+            if let Some(carry) = carry
+                && let (Ok(old), Ok(new)) = (listings.get(carry.id), listings.get(info.id))
+                && old.dir == new.dir
+            {
+                (info.selected, info.cursor) = listing::carry_over(&old, &new, &carry);
+            }
+            if let Some(old) = replace {
+                listings.remove(old);
+            }
+            return Ok(info);
+        }
         let archives = app.state::<archive::Archives>();
         if let (Some(password), Some((file, _))) = (password.filter(|p| !p.is_empty()), archive::split_virtual(&dir)) {
             archives.remember_password(&file, password);
@@ -134,11 +171,258 @@ async fn dux_entry_open(app: AppHandle, id: u64, index: usize) -> Result<(), Str
     if listing.archive.is_some() {
         return Err("inside_archive".to_owned());
     }
+    listing.require_local()?;
     let (path, is_dir) = listing::child_path(&listing, index)?;
     if is_dir {
         return Err("is_a_directory".to_owned());
     }
     app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|_| "open_failed".to_owned())
+}
+
+/// F4: abre el fichero con el editor configurado o, si no hay, con el predeterminado del sistema.
+/// El programa se lanza directamente, sin intérprete de órdenes, y recibe la ruta como único argumento.
+#[tauri::command]
+async fn dux_entry_edit(app: AppHandle, id: u64, index: usize) -> Result<(), String> {
+    let listing = app.state::<Listings>().get(id)?;
+    if listing.archive.is_some() {
+        return Err("inside_archive".to_owned());
+    }
+    listing.require_local()?;
+    let (path, is_dir) = listing::child_path(&listing, index)?;
+    if is_dir {
+        return Err("is_a_directory".to_owned());
+    }
+    let editor = settings_path(&app).map(|p| settings::load(&p).behavior.editor).unwrap_or_default();
+    if editor.is_empty() {
+        return app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|_| "open_failed".to_owned());
+    }
+    std::process::Command::new(&editor)
+        .arg(&path)
+        .current_dir(&listing.dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "editor_failed".to_owned())
+}
+
+/// Cambia solo lectura, ejecutable y fecha de modificación de las entradas `indices`.
+#[tauri::command]
+async fn dux_attrs_set(app: AppHandle, id: u64, indices: Vec<u32>, change: attrs::AttrChange) -> Result<Vec<attrs::AttrError>, String> {
+    blocking(move || {
+        let listing = app.state::<Listings>().get(id)?;
+        if listing.archive.is_some() {
+            return Err("read_only_archive".to_owned());
+        }
+        listing.require_local()?;
+        let paths = indices
+            .iter()
+            .map(|&i| listing::child_path(&listing, i as usize).map(|(p, _)| p))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(attrs::apply(&paths, change))
+    })
+    .await
+}
+
+/// Crea en la carpeta del listado `dest_id` un enlace `name` a la entrada `index` del listado `id`.
+#[tauri::command]
+async fn dux_link_create(app: AppHandle, id: u64, index: usize, dest_id: u64, name: String, symbolic: bool) -> Result<String, String> {
+    blocking(move || {
+        let listings = app.state::<Listings>();
+        let source = listings.get(id)?;
+        let dest = listings.get(dest_id)?;
+        if source.archive.is_some() || dest.archive.is_some() {
+            return Err("read_only_archive".to_owned());
+        }
+        source.require_local()?;
+        dest.require_local()?;
+        let (target, _) = listing::child_path(&source, index)?;
+        attrs::make_link(&target, &dest.dir, &name, symbolic)?;
+        Ok(name)
+    })
+    .await
+}
+
+/// Etiquetas y estado de Git de una carpeta, para pintarlos sobre su listado.
+#[tauri::command]
+async fn dux_decor(app: AppHandle, path: String, git: bool) -> Result<extras::DecorDto, String> {
+    blocking(move || Ok(app.state::<extras::Extras>().decor(Path::new(&path), git))).await
+}
+
+#[tauri::command]
+async fn dux_recent_record(app: AppHandle, path: String) -> Result<(), String> {
+    blocking(move || {
+        app.state::<extras::Extras>().record_dir(Path::new(&path));
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+fn dux_recent_dirs(extras: State<'_, extras::Extras>, limit: usize) -> Vec<extras::RecentDto> {
+    extras.recent_dirs(limit.min(100))
+}
+
+#[tauri::command]
+fn dux_shelf_list(extras: State<'_, extras::Extras>) -> Vec<String> {
+    extras.shelf_items()
+}
+
+/// Añade a la bandeja las entradas `indices` del listado `id`.
+#[tauri::command]
+fn dux_shelf_add(app: AppHandle, id: u64, indices: Vec<u32>) -> Result<usize, String> {
+    let listing = app.state::<Listings>().get(id)?;
+    if listing.archive.is_some() {
+        return Err("inside_archive".to_owned());
+    }
+    listing.require_local()?;
+    let paths = indices.iter().map(|&i| listing::child_path(&listing, i as usize).map(|(p, _)| p)).collect::<Result<Vec<_>, _>>()?;
+    let extras = app.state::<extras::Extras>();
+    let added = extras.shelf.lock().unwrap().add(paths).added;
+    extras.save_shelf()?;
+    Ok(added)
+}
+
+#[tauri::command]
+fn dux_shelf_remove(extras: State<'_, extras::Extras>, paths: Vec<String>) -> Result<usize, String> {
+    let removed = if paths.is_empty() {
+        let mut shelf = extras.shelf.lock().unwrap();
+        let n = shelf.len();
+        shelf.clear();
+        n
+    } else {
+        extras.shelf.lock().unwrap().remove(paths.iter().map(PathBuf::from))
+    };
+    extras.save_shelf()?;
+    Ok(removed)
+}
+
+#[tauri::command]
+fn dux_tags_defs(extras: State<'_, extras::Extras>) -> Vec<extras::TagDefDto> {
+    extras.tag_defs()
+}
+
+/// Pone (`on`) o quita la etiqueta `tag` a las entradas `indices` del listado `id`.
+#[tauri::command]
+fn dux_tags_set(app: AppHandle, id: u64, indices: Vec<u32>, tag: u32, on: bool) -> Result<usize, String> {
+    let listing = app.state::<Listings>().get(id)?;
+    if listing.archive.is_some() {
+        return Err("inside_archive".to_owned());
+    }
+    listing.require_local()?;
+    let paths = indices.iter().map(|&i| listing::child_path(&listing, i as usize).map(|(p, _)| p)).collect::<Result<Vec<_>, _>>()?;
+    let extras = app.state::<extras::Extras>();
+    let changed = {
+        let mut tags = extras.tags.lock().unwrap();
+        if on { tags.assign(&paths, tag).map_err(|e| e.code())? } else { tags.unassign(&paths, tag) }
+    };
+    extras.save_tags()?;
+    Ok(changed)
+}
+
+/// Empieza a medir el uso de disco de `path`; el progreso y el final llegan por `on_event`.
+#[tauri::command]
+fn dux_usage_scan(usage: State<'_, Arc<usage::Usage>>, path: String, on_event: tauri::ipc::Channel<usage::UsageMsg>) -> Result<u64, String> {
+    let root = usage::check_root(Path::new(&path))?;
+    Ok(usage.start(root, move |m| {
+        let _ = on_event.send(m);
+    }))
+}
+
+#[tauri::command]
+async fn dux_usage_map(app: AppHandle, id: u64, sub: Vec<String>, width: f64, height: f64, depth: usize) -> Result<usage::MapDto, String> {
+    blocking(move || app.state::<Arc<usage::Usage>>().map(id, &sub, width, height, depth)).await
+}
+
+#[tauri::command]
+fn dux_usage_cancel(usage: State<'_, Arc<usage::Usage>>, id: u64, discard: bool) {
+    if discard { usage.discard(id) } else { usage.cancel(id) }
+}
+
+#[tauri::command]
+fn dux_organize_rules(org: State<'_, organize::Organizer>) -> Vec<organize::RuleView> {
+    org.rules()
+}
+
+#[tauri::command]
+fn dux_organize_set_rules(org: State<'_, organize::Organizer>, rules: Vec<dux_extras::organize::Rule>) -> Result<Vec<organize::RuleView>, String> {
+    org.set_rules(rules)
+}
+
+#[tauri::command]
+fn dux_organize_reset(org: State<'_, organize::Organizer>) -> Result<Vec<organize::RuleView>, String> {
+    org.reset()
+}
+
+#[tauri::command]
+async fn dux_organize_preview(app: AppHandle, args: organize::PreviewArgs) -> Result<organize::PlanDto, String> {
+    blocking(move || app.state::<organize::Organizer>().preview(&args)).await
+}
+
+#[tauri::command]
+async fn dux_organize_apply(app: AppHandle, id: u64, args: organize::PreviewArgs) -> Result<organize::ApplyDto, String> {
+    blocking(move || app.state::<organize::Organizer>().apply(id, &args, &app.state::<extras::Extras>())).await
+}
+
+#[tauri::command]
+async fn dux_organize_undo(app: AppHandle) -> Result<organize::ApplyDto, String> {
+    blocking(move || Ok(app.state::<organize::Organizer>().undo())).await
+}
+
+#[tauri::command]
+fn dux_organize_can_undo(org: State<'_, organize::Organizer>) -> bool {
+    org.can_undo()
+}
+
+#[tauri::command]
+fn dux_ssh_catalog(catalog: State<'_, remote::SshCatalog>) -> Vec<remote::ConnDto> {
+    catalog.list()
+}
+
+#[tauri::command]
+fn dux_ssh_save(catalog: State<'_, remote::SshCatalog>, conn: remote::ConnDto) -> Result<Vec<remote::ConnDto>, String> {
+    catalog.upsert(conn)
+}
+
+#[tauri::command]
+fn dux_ssh_delete(catalog: State<'_, remote::SshCatalog>, id: String) -> Result<Vec<remote::ConnDto>, String> {
+    catalog.remove(&id)
+}
+
+#[tauri::command]
+fn dux_ssh_import(catalog: State<'_, remote::SshCatalog>) -> Result<usize, String> {
+    catalog.import_ssh_config()
+}
+
+/// Conecta con la conexión `id` del catálogo. Las preguntas llegan como evento `dux://prompt`.
+#[tauri::command]
+async fn dux_ssh_connect(app: AppHandle, id: String) -> Result<remote::ConnInfo, String> {
+    blocking(move || {
+        let catalog = app.state::<remote::SshCatalog>().catalog.lock().unwrap().clone();
+        app.state::<Arc<remote::Remotes>>().connect_ssh(&app, &catalog, &id)
+    })
+    .await
+}
+
+#[tauri::command]
+fn dux_ssh_cancel(remotes: State<'_, Arc<remote::Remotes>>, id: String) {
+    remotes.cancel_connect(&id);
+}
+
+#[tauri::command]
+fn dux_prompt_answer(remotes: State<'_, Arc<remote::Remotes>>, id: u64, answer: remote::PromptAnswer) -> Result<(), String> {
+    remotes.answer(id, answer)
+}
+
+#[tauri::command]
+fn dux_remote_list(remotes: State<'_, Arc<remote::Remotes>>) -> Vec<remote::ConnInfo> {
+    remotes.list()
+}
+
+#[tauri::command]
+fn dux_remote_disconnect(remotes: State<'_, Arc<remote::Remotes>>, authority: String) -> bool {
+    remotes.disconnect(&authority)
 }
 
 #[tauri::command]
@@ -148,7 +432,14 @@ async fn dux_make_dir(app: AppHandle, id: u64, name: String) -> Result<String, S
         if listing.archive.is_some() {
             return Err("read_only_archive".to_owned());
         }
-        LocalVfs.make_dir(&listing.dir, &name).map_err(|e| e.code())?;
+        dux_core::names::validate_component(&name).map_err(|e| format!("invalid_name:{}", e.code()))?;
+        if let Some(r) = &listing.remote {
+            r.conn.vfs.make_dir(&r.inner, &name).map_err(|e| e.code())?;
+            return Ok(name);
+        }
+        listing.require_local()?;
+        let (_, record) = dux_ops::create_dir_with_undo(&listing.dir, &name)?;
+        app.state::<Arc<ops::Jobs>>().remember_undo(record);
         Ok(name)
     })
     .await
@@ -172,6 +463,11 @@ async fn dux_ops_start(
     blocking(move || {
         let listings = app.state::<Listings>();
         let source = listings.get(id)?;
+        let dest_listing = dest_id.map(|d| listings.get(d)).transpose()?;
+        let typed_remote = dest_path.as_deref().filter(|p| remote::is_remote(p)).map(str::to_owned);
+        if source.remote.is_some() || typed_remote.is_some() || dest_listing.as_ref().is_some_and(|d| d.remote.is_some() && dest_path.as_deref().is_none_or(str::is_empty)) {
+            return start_remote_job(&app, kind, &source, &indices, dest_listing.as_deref(), dest_path.as_deref(), conflict, on_progress);
+        }
         let dest_dir = match (dest_path, dest_id) {
             (Some(p), _) if !p.is_empty() => Some(PathBuf::from(p)),
             (_, Some(d)) => {
@@ -179,6 +475,7 @@ async fn dux_ops_start(
                 if dest.archive.is_some() {
                     return Err("read_only_archive".to_owned());
                 }
+                dest.require_local()?;
                 Some(dest.dir.clone())
             }
             _ => None,
@@ -198,20 +495,118 @@ async fn dux_ops_start(
             }
             let shared = inside.archive.clone();
             let options = archive::extract_options(ops::archive_conflict(conflict), app.state::<archive::Archives>().password(&inside.file));
+            app.state::<Arc<ops::Jobs>>().set_limit(job_options(&app).max_jobs);
             return Ok(app.state::<Arc<ops::Jobs>>().start_archive(on_progress, move |cancel, report| {
                 let refs: Vec<&str> = selection.iter().map(String::as_str).collect();
                 shared.lock().unwrap().extract(&refs, &dest, &options, cancel, report)
             }));
         }
         let job = ops::build_job(kind, &source, &indices, dest_dir, conflict, to_trash)?;
-        Ok(app.state::<Arc<ops::Jobs>>().start(job, on_progress))
+        Ok(app.state::<Arc<ops::Jobs>>().start_work(ops::Work::Run(job), job_options(&app), on_progress))
     })
     .await
+}
+
+/// Copiar, mover o borrar cuando el origen o el destino es un servidor.
+#[allow(clippy::too_many_arguments)]
+fn start_remote_job(
+    app: &AppHandle,
+    kind: ops::OpKind,
+    source: &listing::Listing,
+    indices: &[u32],
+    dest: Option<&listing::Listing>,
+    dest_path: Option<&str>,
+    conflict: ops::ConflictDto,
+    on_progress: tauri::ipc::Channel<ops::ProgressDto>,
+) -> Result<u64, String> {
+    if source.archive.is_some() {
+        return Err("remote_unsupported".to_owned());
+    }
+    let jobs = app.state::<Arc<ops::Jobs>>();
+    jobs.set_limit(job_options(app).max_jobs);
+    let src_side = source.remote.as_ref().map_or(remote::Side::Local, |r| remote::Side::Remote(r.conn.clone()));
+    let items = indices
+        .iter()
+        .map(|&i| match source.remote {
+            Some(_) => listing::remote_child(source, i as usize),
+            None => listing::child_path(source, i as usize).map(|(p, _)| {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                (p, name)
+            }),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if items.is_empty() {
+        return Err("nothing_selected".to_owned());
+    }
+    if matches!(kind, ops::OpKind::Delete) {
+        let conn = source.remote.as_ref().ok_or("remote_unsupported")?.conn.clone();
+        return Ok(jobs.start_task(on_progress, move |cancel, emit| remote::delete_items(&conn, &items, cancel, emit)));
+    }
+    let (dst_side, dest_dir) = match (dest_path.filter(|p| !p.is_empty()), dest) {
+        (Some(p), _) if remote::is_remote(p) => {
+            let (authority, inner) = remote::split_remote(p).ok_or("not_found")?;
+            (remote::Side::Remote(app.state::<Arc<remote::Remotes>>().get(&authority)?), inner)
+        }
+        (Some(p), _) => (remote::Side::Local, PathBuf::from(p)),
+        (None, Some(d)) => match &d.remote {
+            Some(r) => (remote::Side::Remote(r.conn.clone()), r.inner.clone()),
+            None => {
+                d.require_local()?;
+                (remote::Side::Local, d.dir.clone())
+            }
+        },
+        (None, None) => return Err("not_a_directory".to_owned()),
+    };
+    if matches!(dst_side, remote::Side::Local) && !dest_dir.is_dir() {
+        return Err("not_a_directory".to_owned());
+    }
+    let policy = remote::conflict_policy(conflict);
+    let move_after = matches!(kind, ops::OpKind::Move);
+    Ok(jobs.start_task(on_progress, move |cancel, emit| remote::copy_items(&src_side, &items, &dst_side, &dest_dir, policy, move_after, cancel, emit)))
 }
 
 #[tauri::command]
 fn dux_ops_control(jobs: State<'_, Arc<ops::Jobs>>, id: u64, action: ops::ControlAction) -> Result<(), String> {
     jobs.control(id, action)
+}
+
+#[tauri::command]
+fn dux_ops_answer(jobs: State<'_, Arc<ops::Jobs>>, id: u64, decision: String, apply_to_all: bool, new_name: Option<String>) -> Result<(), String> {
+    jobs.answer(id, &decision, apply_to_all, new_name)
+}
+
+/// Deshace (o rehace) el último trabajo. Devuelve el id del trabajo que lo ejecuta.
+#[tauri::command]
+fn dux_ops_undo(app: AppHandle, jobs: State<'_, Arc<ops::Jobs>>, redo: bool, on_progress: tauri::ipc::Channel<ops::ProgressDto>) -> Result<u64, String> {
+    let record = jobs.take_undo(redo).ok_or("nothing_to_undo")?;
+    Ok(jobs.start_work(ops::Work::Undo(record, redo), job_options(&app), on_progress))
+}
+
+#[tauri::command]
+fn dux_ops_undo_depth(jobs: State<'_, Arc<ops::Jobs>>) -> (usize, usize) {
+    jobs.undo_depth()
+}
+
+/// Trabajos que quedaron a medias en una ejecución anterior.
+#[tauri::command]
+async fn dux_ops_pending(app: AppHandle) -> Result<Vec<ops::PendingDto>, String> {
+    blocking(move || Ok(journal_dir(&app).map(|d| ops::pending(&d)).unwrap_or_default())).await
+}
+
+#[tauri::command]
+fn dux_ops_resume(app: AppHandle, jobs: State<'_, Arc<ops::Jobs>>, journal: String, on_progress: tauri::ipc::Channel<ops::ProgressDto>) -> Result<u64, String> {
+    let dir = journal_dir(&app).ok_or("journal_invalid")?;
+    let journal = ops::checked_journal(&dir, &journal)?;
+    Ok(jobs.start_work(ops::Work::Resume(journal), job_options(&app), on_progress))
+}
+
+#[tauri::command]
+async fn dux_ops_discard(app: AppHandle, journal: String) -> Result<u64, String> {
+    blocking(move || {
+        let dir = journal_dir(&app).ok_or("journal_invalid")?;
+        dux_ops::discard(&ops::checked_journal(&dir, &journal)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -222,8 +617,19 @@ async fn dux_rename(app: AppHandle, id: u64, index: usize, name: String) -> Resu
         if listing.archive.is_some() {
             return Err("read_only_archive".to_owned());
         }
+        if let Some(r) = &listing.remote {
+            let (from, _) = listing::remote_child(&listing, index)?;
+            let to = remote::join(&r.inner, std::ffi::OsStr::new(&name));
+            if r.conn.vfs.stat(&to).is_ok() {
+                return Err("already_exists".to_owned());
+            }
+            r.conn.vfs.rename(&from, &to, false).map_err(|e| e.code())?;
+            return Ok(name);
+        }
+        listing.require_local()?;
         let (path, _) = listing::child_path(&listing, index)?;
-        dux_ops::rename_in_place(&path, &name)?;
+        let (_, record) = dux_ops::rename_with_undo(&path, &name)?;
+        app.state::<Arc<ops::Jobs>>().remember_undo(record);
         Ok(name)
     })
     .await
@@ -251,11 +657,35 @@ async fn dux_view_open(app: AppHandle, id: u64, index: usize, encoding: Option<S
         if is_dir {
             return Err("is_a_directory".to_owned());
         }
+        if let Some(r) = &listing.remote {
+            let (inner, _) = listing::remote_child(&listing, index)?;
+            let entry = listing.entries.get(index).ok_or("index_out_of_range")?;
+            if entry.size > REMOTE_VIEW_LIMIT {
+                return Err("remote_too_large_to_view".to_owned());
+            }
+            let dir = dirs::cache_dir(&app)?.join("view");
+            std::fs::create_dir_all(&dir).map_err(|e| e.kind().to_string())?;
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let temp = dir.join(format!("{stamp}.tmp"));
+            let written = (|| {
+                let mut out = std::fs::File::options().write(true).create_new(true).open(&temp).map_err(|e| e.kind().to_string())?;
+                let reader = r.conn.vfs.open_read(&inner, 0).map_err(|e| e.code())?;
+                std::io::copy(&mut std::io::Read::take(reader, REMOTE_VIEW_LIMIT), &mut out).map_err(|e| e.kind().to_string())?;
+                Ok::<(), String>(())
+            })();
+            if let Err(code) = written {
+                let _ = std::fs::remove_file(&temp);
+                return Err(code);
+            }
+            return app.state::<view::Views>().open_as(&temp, encoding.as_deref(), Some(&path)).inspect_err(|_| {
+                let _ = std::fs::remove_file(&temp);
+            });
+        }
         let Some(inside) = &listing.archive else {
             return app.state::<view::Views>().open(&path, encoding.as_deref());
         };
         let entry = listing.entries.get(index).ok_or("index_out_of_range")?;
-        let dir = app.path().app_cache_dir().map_err(|_| "no_cache_dir".to_owned())?.join("view");
+        let dir = dirs::cache_dir(&app)?.join("view");
         std::fs::create_dir_all(&dir).map_err(|e| e.kind().to_string())?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let temp = dir.join(format!("{stamp}.tmp"));
@@ -279,6 +709,9 @@ async fn dux_view_open(app: AppHandle, id: u64, index: usize, encoding: Option<S
     })
     .await
 }
+
+/// Tamaño máximo de un fichero remoto que se baja para verlo.
+const REMOTE_VIEW_LIMIT: u64 = 256 * 1024 * 1024;
 
 #[tauri::command]
 async fn dux_view_lines(app: AppHandle, id: u64, first: u64, count: usize) -> Result<view::LinesDto, String> {
@@ -336,12 +769,15 @@ async fn dux_archive_create(
         if source.archive.is_some() || dest.archive.is_some() {
             return Err("read_only_archive".to_owned());
         }
+        source.require_local()?;
+        dest.require_local()?;
         let sources: Vec<PathBuf> = indices.iter().filter_map(|&i| source.entries.get(i as usize)).map(|e| source.dir.join(&e.name)).collect();
         if sources.is_empty() {
             return Err("nothing_selected".to_owned());
         }
         let options = archive::create_options(&format, password, level)?;
         let target = dest.dir.join(&name);
+        app.state::<Arc<ops::Jobs>>().set_limit(job_options(&app).max_jobs);
         Ok(app.state::<Arc<ops::Jobs>>().start_archive(on_progress, move |cancel, report| dux_archive::create(&sources, &target, &options, cancel, report)))
     })
     .await
@@ -366,6 +802,8 @@ async fn dux_archive_extract_all(
         if source.archive.is_some() || dest.archive.is_some() {
             return Err("read_only_archive".to_owned());
         }
+        source.require_local()?;
+        dest.require_local()?;
         let (file, _) = listing::child_path(&source, index)?;
         let archives = app.state::<archive::Archives>();
         if let Some(password) = password.filter(|p| !p.is_empty()) {
@@ -381,9 +819,15 @@ async fn dux_archive_extract_all(
             }
         }
         let options = archive::extract_options(ops::archive_conflict(conflict), archives.password(&file));
+        app.state::<Arc<ops::Jobs>>().set_limit(job_options(&app).max_jobs);
         Ok(app.state::<Arc<ops::Jobs>>().start_archive(on_progress, move |cancel, report| shared.lock().unwrap().extract(&[""], &target, &options, cancel, report)))
     })
     .await
+}
+
+#[tauri::command]
+async fn dux_tree_children(path: String, show_hidden: bool) -> Result<Vec<tree::TreeNode>, String> {
+    blocking(move || tree::children(std::path::Path::new(&path), show_hidden)).await
 }
 
 #[tauri::command]
@@ -418,8 +862,15 @@ pub fn run() {
         .manage(Arc::new(search::Searches::default()))
         .manage(view::Views::default())
         .manage(archive::Archives::default())
+        .manage(Arc::new(tools::Tools::default()))
+        .manage(Arc::new(usage::Usage::default()))
+        .manage(Arc::new(remote::Remotes::default()))
         .setup(|app| {
             app.manage(watch::Watcher::new(app.handle().clone()));
+            app.manage(extras::Extras::load(dirs::data_dir(app.handle())));
+            let own = [dirs::config_dir(app.handle()).ok(), dirs::data_dir(app.handle()), dirs::cache_dir(app.handle()).ok()].into_iter().flatten().collect();
+            app.manage(organize::Organizer::load(dirs::data_dir(app.handle()), own));
+            app.manage(remote::SshCatalog::load(dirs::data_dir(app.handle())));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -436,6 +887,12 @@ pub fn run() {
             dux_make_dir,
             dux_ops_start,
             dux_ops_control,
+            dux_ops_answer,
+            dux_ops_undo,
+            dux_ops_undo_depth,
+            dux_ops_pending,
+            dux_ops_resume,
+            dux_ops_discard,
             dux_rename,
             dux_search_start,
             dux_search_cancel,
@@ -448,6 +905,53 @@ pub fn run() {
             dux_archive_create,
             dux_archive_extract_all,
             dux_roots,
+            dux_tree_children,
+            dux_entry_edit,
+            dux_decor,
+            dux_recent_record,
+            dux_recent_dirs,
+            dux_shelf_list,
+            dux_shelf_add,
+            dux_shelf_remove,
+            dux_tags_defs,
+            dux_tags_set,
+            dux_usage_scan,
+            dux_usage_map,
+            dux_usage_cancel,
+            dux_organize_rules,
+            dux_organize_set_rules,
+            dux_organize_reset,
+            dux_organize_preview,
+            dux_organize_apply,
+            dux_organize_undo,
+            dux_organize_can_undo,
+            dux_ssh_catalog,
+            dux_ssh_save,
+            dux_ssh_delete,
+            dux_ssh_import,
+            dux_ssh_connect,
+            dux_ssh_cancel,
+            dux_prompt_answer,
+            dux_remote_list,
+            dux_remote_disconnect,
+            tools::dux_tools_rename_preview,
+            tools::dux_tools_rename_apply,
+            tools::dux_tools_rename_undo,
+            tools::dux_tools_rename_can_undo,
+            tools::dux_tools_compare_panels,
+            tools::dux_tools_sync_compare,
+            tools::dux_tools_sync_set_action,
+            tools::dux_tools_sync_set_mode,
+            tools::dux_tools_sync_discard,
+            tools::dux_tools_sync_run,
+            tools::dux_tools_cancel,
+            tools::dux_tools_algorithms,
+            tools::dux_tools_checksum_create,
+            tools::dux_tools_checksum_verify,
+            tools::dux_tools_split,
+            tools::dux_tools_join,
+            dux_attrs_set,
+            dux_link_create,
             dux_settings_load,
             dux_settings_save,
         ])

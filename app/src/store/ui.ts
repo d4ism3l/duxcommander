@@ -23,24 +23,40 @@ interface UiState {
   settingsPage: string;
   paletteOpen: boolean;
   favoritesOpen: boolean;
+  places: "shelf" | "recent" | null;
+  usageRoot: string | null;
+  organizeRoot: string | null;
+  remoteOpen: boolean;
   searchOpen: boolean;
   viewer: { listingId: number; index: number } | null;
   pack: "pack" | "unpack" | null;
+  attrs: boolean;
   contextMenu: { x: number; y: number } | null;
   prompt: PromptRequest | null;
   toasts: Toast[];
   openMenu: string | null;
   cmdlineFocus: number;
+  /** Árbol de carpetas visible junto a cada panel. */
+  tree: { left: boolean; right: boolean };
+  /** Panel que muestra la vista rápida del fichero bajo el cursor del otro. */
+  quickView: "left" | "right" | null;
 }
 
 export const useUi = create<UiState>(() => ({
   settingsOpen: false,
+  tree: { left: false, right: false },
+  quickView: null,
   settingsPage: "appearance",
   paletteOpen: false,
   favoritesOpen: false,
+  places: null,
+  usageRoot: null,
+  organizeRoot: null,
+  remoteOpen: false,
   searchOpen: false,
   viewer: null,
   pack: null,
+  attrs: false,
   contextMenu: null,
   prompt: null,
   toasts: [],

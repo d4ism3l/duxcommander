@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { FolderHeart, Plus, X } from "lucide-react";
 
-import { baseName } from "../format";
+import { baseName, safeName } from "../format";
 import { activeTab, goTo, usePanels } from "../store/panels";
 import { updateSettings, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
@@ -56,8 +56,8 @@ export function FavoritesDialog() {
               <div key={`${f.path}-${i}`} className="fav-row" data-on={i === index || undefined} onMouseEnter={() => setIndex(i)}>
                 <button type="button" role="option" aria-selected={i === index} className="fav-go" onClick={() => go(f.path)}>
                   <FolderHeart size={16} aria-hidden />
-                  <span>{f.name}</span>
-                  <span className="palette-id">{f.path}</span>
+                  <span>{safeName(f.name)}</span>
+                  <span className="palette-id">{safeName(f.path)}</span>
                 </button>
                 <button
                   type="button"

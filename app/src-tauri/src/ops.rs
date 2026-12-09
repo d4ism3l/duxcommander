@@ -1,14 +1,15 @@
 //! Trabajos de copiar, mover y borrar en segundo plano. Cada trabajo corre en su propio hilo
 //! y manda su progreso a la interfaz por un canal, como mucho una vez cada 80 ms. El estado
-//! final (con la lista de errores) viaja en un único mensaje al terminar.
+//! final (con la lista de errores) viaja en un único mensaje al terminar. Una cola deja correr
+//! a la vez como mucho `max_jobs` trabajos, por orden de llegada; los demás esperan en «queued».
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use dux_ops::{Conflict, Control, Job, Phase, Progress};
+use dux_ops::{Conflict, ConflictAnswer, ConflictInfo, Control, Decision, Job, Options, Outcome, Phase, Progress, UndoRecord};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
@@ -20,6 +21,131 @@ const EMIT_EVERY: Duration = Duration::from_millis(80);
 pub struct Jobs {
     next: AtomicU64,
     running: Mutex<HashMap<u64, Handle>>,
+    /// Por cada trabajo que puede preguntar un conflicto, por dónde llega la respuesta.
+    answers: Mutex<HashMap<u64, std::sync::mpsc::Sender<ConflictAnswer>>>,
+    undo: Mutex<Vec<UndoRecord>>,
+    redo: Mutex<Vec<UndoRecord>>,
+    gate: Gate,
+}
+
+#[derive(Default)]
+struct GateState {
+    active: usize,
+    limit: usize,
+    queue: VecDeque<u64>,
+    forced: HashSet<u64>,
+}
+
+/// Turnos de la cola de trabajos. `limit` 0 = sin límite.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    wake: Condvar,
+}
+
+impl Gate {
+    fn set_limit(&self, limit: usize) {
+        self.state.lock().unwrap().limit = limit;
+        self.wake.notify_all();
+    }
+
+    /// Espera turno. Devuelve `false` si el trabajo se canceló mientras esperaba.
+    fn acquire(&self, id: u64, cancelled: &dyn Fn() -> bool, on_wait: &mut dyn FnMut()) -> bool {
+        let mut st = self.state.lock().unwrap();
+        st.queue.push_back(id);
+        let mut announced = false;
+        loop {
+            let pos = st.queue.iter().position(|&q| q == id).unwrap_or(0);
+            let free = if st.limit == 0 { usize::MAX } else { st.limit.saturating_sub(st.active) };
+            if st.forced.remove(&id) || pos < free {
+                st.queue.retain(|&q| q != id);
+                st.active += 1;
+                self.wake.notify_all();
+                return true;
+            }
+            if cancelled() {
+                st.queue.retain(|&q| q != id);
+                self.wake.notify_all();
+                return false;
+            }
+            if !announced {
+                announced = true;
+                drop(st);
+                on_wait();
+                st = self.state.lock().unwrap();
+                continue;
+            }
+            st = self.wake.wait_timeout(st, Duration::from_millis(200)).unwrap().0;
+        }
+    }
+
+    fn release(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.active = st.active.saturating_sub(1);
+        self.wake.notify_all();
+    }
+
+    #[cfg(test)]
+    fn active(&self) -> usize {
+        self.state.lock().unwrap().active
+    }
+
+    fn force(&self, id: u64) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if !st.queue.contains(&id) {
+            return false;
+        }
+        st.forced.insert(id);
+        self.wake.notify_all();
+        true
+    }
+}
+
+const MAX_UNDO: usize = 30;
+
+/// Opciones de un trabajo que vienen de los ajustes del usuario.
+#[derive(Debug, Clone, Default)]
+pub struct JobOptions {
+    pub journal_dir: Option<PathBuf>,
+    pub verify: bool,
+    pub durable: bool,
+    /// Bytes por segundo; 0 = sin límite.
+    pub rate_limit: u64,
+    /// Trabajos a la vez; 0 = sin límite.
+    pub max_jobs: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AskDto {
+    pub src: String,
+    pub dst: String,
+    pub src_size: u64,
+    pub dst_size: u64,
+    pub src_mtime: Option<i64>,
+    pub dst_mtime: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PendingDto {
+    pub journal: String,
+    pub kind: &'static str,
+    pub sources: usize,
+    pub first: String,
+    pub dest: String,
+    pub items_done: u64,
+    pub bytes_done: u64,
+    pub damaged: bool,
+}
+
+fn millis(time: Option<std::time::SystemTime>) -> Option<i64> {
+    time.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).and_then(|d| i64::try_from(d.as_millis()).ok())
+}
+
+/// Qué hace el hilo de un trabajo: uno nuevo, reanudar un diario o deshacer un registro.
+pub enum Work {
+    Run(Job),
+    Resume(PathBuf),
+    Undo(UndoRecord, bool),
 }
 
 /// Los trabajos del motor de ficheros admiten pausa; los de comprimidos solo cancelación.
@@ -44,6 +170,7 @@ pub enum ConflictDto {
     Overwrite,
     OverwriteOlder,
     KeepBoth,
+    Ask,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -52,12 +179,23 @@ pub enum ControlAction {
     Pause,
     Resume,
     Cancel,
+    /// Saltarse la cola y empezar ya.
+    StartNow,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ErrorDto {
     pub path: String,
     pub code: String,
+}
+
+/// Cómo terminó un trabajo lanzado con [`Jobs::start_task`].
+#[derive(Debug, Default)]
+pub struct TaskEnd {
+    pub cancelled: bool,
+    pub skipped: u64,
+    pub errors: Vec<ErrorDto>,
+    pub errors_dropped: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -71,6 +209,8 @@ pub struct ProgressDto {
     pub skipped: u64,
     pub errors: Vec<ErrorDto>,
     pub errors_total: u64,
+    /// Presente cuando el trabajo espera a que el usuario resuelva un conflicto.
+    pub ask: Option<AskDto>,
 }
 
 impl ProgressDto {
@@ -95,8 +235,49 @@ impl ProgressDto {
                 Vec::new()
             },
             errors_total: p.errors.len() as u64 + p.errors_dropped,
+            ask: None,
         }
     }
+}
+
+fn push_capped(stack: &Mutex<Vec<UndoRecord>>, record: UndoRecord) {
+    let mut stack = stack.lock().unwrap();
+    stack.push(record);
+    if stack.len() > MAX_UNDO {
+        stack.remove(0);
+    }
+}
+
+/// Trabajos que quedaron a medias (el proceso murió): se leen de los diarios de `dir`.
+pub fn pending(dir: &std::path::Path) -> Vec<PendingDto> {
+    dux_ops::pending_jobs(dir)
+        .into_iter()
+        .map(|p| {
+            let (kind, sources, dest) = match &p.job {
+                Job::Copy { sources, dest_dir, .. } => ("copy", sources, dest_dir.to_string_lossy().into_owned()),
+                Job::Move { sources, dest_dir, .. } => ("move", sources, dest_dir.to_string_lossy().into_owned()),
+                Job::Delete { sources, .. } => ("delete", sources, String::new()),
+            };
+            PendingDto {
+                journal: p.journal.to_string_lossy().into_owned(),
+                kind,
+                sources: sources.len(),
+                first: sources.first().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                dest,
+                items_done: p.items_done,
+                bytes_done: p.bytes_done,
+                damaged: p.damaged,
+            }
+        })
+        .collect()
+}
+
+/// Un diario que llega de la interfaz solo se acepta si es un fichero de diario dentro de `dir`.
+pub fn checked_journal(dir: &std::path::Path, journal: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(journal);
+    let inside = path.parent().and_then(|p| std::fs::canonicalize(p).ok()) == std::fs::canonicalize(dir).ok();
+    let named = path.extension().and_then(|e| e.to_str()) == Some(dux_ops::JOURNAL_EXTENSION);
+    if inside && named && path.is_file() { Ok(path) } else { Err("journal_invalid".into()) }
 }
 
 /// «Sobrescribir si es más antiguo» no existe al extraer: se trata como omitir.
@@ -104,7 +285,7 @@ pub fn archive_conflict(conflict: ConflictDto) -> dux_archive::Conflict {
     match conflict {
         ConflictDto::Overwrite => dux_archive::Conflict::Overwrite,
         ConflictDto::KeepBoth => dux_archive::Conflict::KeepBoth,
-        ConflictDto::Skip | ConflictDto::OverwriteOlder => dux_archive::Conflict::Skip,
+        ConflictDto::Skip | ConflictDto::OverwriteOlder | ConflictDto::Ask => dux_archive::Conflict::Skip,
     }
 }
 
@@ -129,6 +310,7 @@ pub fn build_job(
         ConflictDto::Overwrite => Conflict::Overwrite,
         ConflictDto::OverwriteOlder => Conflict::OverwriteOlder,
         ConflictDto::KeepBoth => Conflict::KeepBoth,
+        ConflictDto::Ask => Conflict::Ask,
     };
     let need_dest = || dest_dir.clone().filter(|d| d.is_dir()).ok_or_else(|| "not_a_directory".to_owned());
     Ok(match kind {
@@ -139,39 +321,162 @@ pub fn build_job(
 }
 
 impl Jobs {
+    #[cfg(test)]
     pub fn start(self: &Arc<Self>, job: Job, on_progress: Channel<ProgressDto>) -> u64 {
+        self.start_work(Work::Run(job), JobOptions::default(), on_progress)
+    }
+
+    /// Lanza el trabajo en un hilo. El progreso viaja por el canal; si la política es preguntar,
+    /// el hilo se detiene en cada conflicto hasta que llega la respuesta por `answer`.
+    pub fn start_work(self: &Arc<Self>, work: Work, opts: JobOptions, on_progress: Channel<ProgressDto>) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let control = Arc::new(Control::default());
         self.running.lock().unwrap().insert(id, Handle::Ops(control.clone()));
+        let (tx, rx) = std::sync::mpsc::channel::<ConflictAnswer>();
+        self.answers.lock().unwrap().insert(id, tx);
         let jobs = self.clone();
+        self.gate.set_limit(opts.max_jobs);
         std::thread::spawn(move || {
+            let queued = || {
+                let mut dto = ProgressDto::from(&Progress::default(), false);
+                dto.phase = "queued";
+                let _ = on_progress.send(dto);
+            };
+            let mut queued = queued;
+            if !jobs.gate.acquire(id, &|| control.is_cancelled(), &mut queued) {
+                jobs.running.lock().unwrap().remove(&id);
+                jobs.answers.lock().unwrap().remove(&id);
+                let mut end = ProgressDto::from(&Progress::default(), false);
+                end.phase = "cancelled";
+                let _ = on_progress.send(end);
+                return;
+            }
             let mut last = Instant::now() - EMIT_EVERY;
             let mut last_phase = None;
-            let end = dux_ops::run(job, &control, &mut |p| {
+            let latest: Mutex<Option<ProgressDto>> = Mutex::new(None);
+            let mut report = |p: &Progress| {
                 if matches!(p.phase, Phase::Done | Phase::Cancelled) {
                     return;
                 }
+                let dto = ProgressDto::from(p, false);
                 let phase_changed = last_phase != Some(p.phase);
                 if phase_changed || last.elapsed() >= EMIT_EVERY {
                     last = Instant::now();
                     last_phase = Some(p.phase);
-                    let _ = on_progress.send(ProgressDto::from(p, false));
+                    let _ = on_progress.send(dto.clone());
                 }
-            });
+                *latest.lock().unwrap() = Some(dto);
+            };
+            let mut ask = |info: &ConflictInfo| {
+                let mut dto = latest.lock().unwrap().clone().unwrap_or_else(|| ProgressDto::from(&Progress::default(), false));
+                dto.ask = Some(AskDto {
+                    src: info.src.to_string_lossy().into_owned(),
+                    dst: info.dst.to_string_lossy().into_owned(),
+                    src_size: info.src_size,
+                    dst_size: info.dst_size,
+                    src_mtime: millis(info.src_modified),
+                    dst_mtime: millis(info.dst_modified),
+                });
+                let _ = on_progress.send(dto);
+                rx.recv().unwrap_or(ConflictAnswer { decision: Decision::Cancel, apply_to_all: false })
+            };
+            let options = Options {
+                journal_dir: opts.journal_dir.clone(),
+                verify: opts.verify,
+                rate_limit: (opts.rate_limit > 0).then_some(opts.rate_limit),
+                sync: Some(opts.durable),
+                on_conflict: Some(&mut ask),
+                ..Options::default()
+            };
+            let (outcome, redo): (Result<Outcome, String>, Option<bool>) = match work {
+                Work::Run(job) => (Ok(dux_ops::run_with(job, options, &control, &mut report)), None),
+                Work::Resume(journal) => (dux_ops::resume(&journal, options, &control, &mut report), None),
+                Work::Undo(record, is_redo) => {
+                    drop(options);
+                    (Ok(dux_ops::undo(&record, &control, &mut report)), Some(is_redo))
+                }
+            };
+            jobs.gate.release();
             jobs.running.lock().unwrap().remove(&id);
-            let _ = on_progress.send(ProgressDto::from(&end, true));
+            jobs.answers.lock().unwrap().remove(&id);
+            let end = match outcome {
+                Ok(outcome) => {
+                    if let Some(record) = outcome.undo.filter(|r| r.can_undo()) {
+                        match redo {
+                            None => {
+                                jobs.redo.lock().unwrap().clear();
+                                push_capped(&jobs.undo, record);
+                            }
+                            Some(false) => push_capped(&jobs.redo, record),
+                            Some(true) => push_capped(&jobs.undo, record),
+                        }
+                    }
+                    ProgressDto::from(&outcome.progress, true)
+                }
+                Err(code) => {
+                    let mut dto = ProgressDto::from(&Progress::default(), false);
+                    dto.phase = "done";
+                    dto.errors = vec![ErrorDto { path: String::new(), code }];
+                    dto.errors_total = 1;
+                    dto
+                }
+            };
+            let _ = on_progress.send(end);
         });
         id
     }
 
+    pub fn set_limit(&self, max_jobs: usize) {
+        self.gate.set_limit(max_jobs);
+    }
+
+    /// Entrega la respuesta del usuario a un conflicto pendiente.
+    pub fn answer(&self, id: u64, decision: &str, apply_to_all: bool, new_name: Option<String>) -> Result<(), String> {
+        let decision = match decision {
+            "skip" => Decision::Skip,
+            "overwrite" => Decision::Overwrite,
+            "keep_both" => Decision::KeepBoth,
+            "rename" => Decision::Rename(new_name.filter(|n| !n.is_empty()).ok_or("invalid_name")?),
+            "cancel" => Decision::Cancel,
+            _ => return Err("invalid_decision".into()),
+        };
+        let sender = self.answers.lock().unwrap().get(&id).cloned().ok_or("job_gone")?;
+        sender.send(ConflictAnswer { decision, apply_to_all }).map_err(|_| "job_gone".to_owned())
+    }
+
+    pub fn remember_undo(&self, record: UndoRecord) {
+        if record.can_undo() {
+            self.redo.lock().unwrap().clear();
+            push_capped(&self.undo, record);
+        }
+    }
+
+    /// Saca el último registro de la pila de deshacer (o de rehacer).
+    pub fn take_undo(&self, redo: bool) -> Option<UndoRecord> {
+        if redo { self.redo.lock().unwrap().pop() } else { self.undo.lock().unwrap().pop() }
+    }
+
+    pub fn undo_depth(&self) -> (usize, usize) {
+        (self.undo.lock().unwrap().len(), self.redo.lock().unwrap().len())
+    }
+
     pub fn control(&self, id: u64, action: ControlAction) -> Result<(), String> {
         let handle = self.running.lock().unwrap().get(&id).cloned().ok_or("job_gone")?;
+        if let ControlAction::StartNow = action {
+            return if self.gate.force(id) { Ok(()) } else { Err("not_queued".into()) };
+        }
         match (handle, action) {
             (Handle::Ops(c), ControlAction::Pause) => c.pause(),
             (Handle::Ops(c), ControlAction::Resume) => c.resume(),
-            (Handle::Ops(c), ControlAction::Cancel) => c.cancel(),
+            (Handle::Ops(c), ControlAction::Cancel) => {
+                c.cancel();
+                if let Some(waiting) = self.answers.lock().unwrap().get(&id) {
+                    let _ = waiting.send(ConflictAnswer { decision: Decision::Cancel, apply_to_all: false });
+                }
+            }
             (Handle::Flag(f), ControlAction::Cancel) => f.store(true, Ordering::Relaxed),
             (Handle::Flag(_), _) => return Err("pause_unsupported".into()),
+            (_, ControlAction::StartNow) => unreachable!(),
         }
         Ok(())
     }
@@ -187,6 +492,18 @@ impl Jobs {
         self.running.lock().unwrap().insert(id, Handle::Flag(cancel.clone()));
         let jobs = self.clone();
         std::thread::spawn(move || {
+            let mut queued = || {
+                let mut dto = ProgressDto::from(&Progress::default(), false);
+                dto.phase = "queued";
+                let _ = on_progress.send(dto);
+            };
+            if !jobs.gate.acquire(id, &|| cancel.load(Ordering::Relaxed), &mut queued) {
+                jobs.running.lock().unwrap().remove(&id);
+                let mut end = ProgressDto::from(&Progress::default(), false);
+                end.phase = "cancelled";
+                let _ = on_progress.send(end);
+                return;
+            }
             let dto = |p: &dux_archive::Progress| ProgressDto {
                 phase: "running",
                 files_total: p.entries_total,
@@ -197,6 +514,7 @@ impl Jobs {
                 skipped: 0,
                 errors: Vec::new(),
                 errors_total: 0,
+                ask: None,
             };
             let mut last = Instant::now() - EMIT_EVERY;
             let mut latest: Option<ProgressDto> = None;
@@ -208,6 +526,7 @@ impl Jobs {
                 }
                 latest = Some(snapshot);
             });
+            jobs.gate.release();
             jobs.running.lock().unwrap().remove(&id);
             let mut end = latest.unwrap_or_else(|| dto(&dux_archive::Progress { entries_total: 0, entries_done: 0, bytes_total: 0, bytes_done: 0, current: String::new() }));
             end.current.clear();
@@ -229,6 +548,51 @@ impl Jobs {
         });
         id
     }
+
+    /// Lanza un trabajo cualquiera con la cola, la cancelación y el canal de progreso de los
+    /// demás. `work` informa con `emit` (se envía como mucho cada 80 ms) y devuelve el final.
+    pub fn start_task<F>(self: &Arc<Self>, on_progress: Channel<ProgressDto>, work: F) -> u64
+    where
+        F: FnOnce(&std::sync::atomic::AtomicBool, &mut dyn FnMut(ProgressDto)) -> TaskEnd + Send + 'static,
+    {
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.running.lock().unwrap().insert(id, Handle::Flag(cancel.clone()));
+        let jobs = self.clone();
+        std::thread::spawn(move || {
+            let mut queued = || {
+                let mut dto = ProgressDto::from(&Progress::default(), false);
+                dto.phase = "queued";
+                let _ = on_progress.send(dto);
+            };
+            if !jobs.gate.acquire(id, &|| cancel.load(Ordering::Relaxed), &mut queued) {
+                jobs.running.lock().unwrap().remove(&id);
+                let mut end = ProgressDto::from(&Progress::default(), false);
+                end.phase = "cancelled";
+                let _ = on_progress.send(end);
+                return;
+            }
+            let mut last = Instant::now() - EMIT_EVERY;
+            let mut latest: Option<ProgressDto> = None;
+            let end = work(&cancel, &mut |p| {
+                if last.elapsed() >= EMIT_EVERY {
+                    last = Instant::now();
+                    let _ = on_progress.send(p.clone());
+                }
+                latest = Some(p);
+            });
+            jobs.gate.release();
+            jobs.running.lock().unwrap().remove(&id);
+            let mut dto = latest.unwrap_or_else(|| ProgressDto::from(&Progress::default(), false));
+            dto.current.clear();
+            dto.phase = if end.cancelled || cancel.load(Ordering::Relaxed) { "cancelled" } else { "done" };
+            dto.skipped = dto.skipped.max(end.skipped);
+            dto.errors_total = end.errors.len() as u64 + end.errors_dropped;
+            dto.errors = end.errors;
+            let _ = on_progress.send(dto);
+        });
+        id
+    }
 }
 
 #[cfg(test)]
@@ -239,6 +603,7 @@ mod tests {
     fn listing(dir: &std::path::Path, names: &[&str]) -> Listing {
         Listing {
             archive: None,
+            remote: None,
             dir: dir.to_path_buf(),
             entries: names
                 .iter()
@@ -319,5 +684,144 @@ mod tests {
         assert_eq!(end["errors"][0]["code"], "not_found");
         assert_eq!(std::fs::read(b.join("g.txt")).unwrap(), b"mundo");
         assert_eq!(jobs.control(id, ControlAction::Cancel), Err("job_gone".into()));
+    }
+
+    fn collect(rx: &std::sync::mpsc::Receiver<String>, until: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        loop {
+            let msg: serde_json::Value = serde_json::from_str(&rx.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
+            if until(&msg) {
+                return msg;
+            }
+        }
+    }
+
+    fn channel() -> (Channel<ProgressDto>, std::sync::mpsc::Receiver<String>) {
+        use tauri::ipc::InvokeResponseBody;
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(json) = body {
+                let _ = tx.send(json);
+            }
+            Ok(())
+        });
+        (channel, rx)
+    }
+
+    #[test]
+    fn un_conflicto_se_pregunta_se_responde_y_el_trabajo_se_puede_deshacer_y_rehacer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("f.txt"), b"nuevo").unwrap();
+        std::fs::write(a.join("g.txt"), b"libre").unwrap();
+        std::fs::write(b.join("f.txt"), b"viejo").unwrap();
+
+        let jobs = Arc::new(Jobs::default());
+        let job = build_job(OpKind::Copy, &listing(&a, &["f.txt", "g.txt"]), &[0, 1], Some(b.clone()), ConflictDto::Ask, false).unwrap();
+        let (ch, rx) = channel();
+        let id = jobs.start_work(Work::Run(job), JobOptions::default(), ch);
+
+        let asked = collect(&rx, |m| !m["ask"].is_null());
+        assert!(asked["ask"]["dst"].as_str().unwrap().ends_with("f.txt"));
+        assert_eq!((asked["ask"]["src_size"].as_u64(), asked["ask"]["dst_size"].as_u64()), (Some(5), Some(5)));
+        assert_eq!(jobs.answer(id, "bogus", false, None), Err("invalid_decision".into()));
+        jobs.answer(id, "keep_both", false, None).unwrap();
+        let end = collect(&rx, |m| m["phase"] == "done");
+        assert_eq!(end["errors_total"], 0);
+        assert_eq!(std::fs::read(b.join("f.txt")).unwrap(), b"viejo");
+        assert_eq!(std::fs::read(b.join("f (2).txt")).unwrap(), b"nuevo");
+        assert!(b.join("g.txt").exists());
+        assert_eq!(jobs.undo_depth(), (1, 0));
+
+        let (ch, rx) = channel();
+        jobs.start_work(Work::Undo(jobs.take_undo(false).unwrap(), false), JobOptions::default(), ch);
+        collect(&rx, |m| m["phase"] == "done");
+        assert!(!b.join("g.txt").exists() && !b.join("f (2).txt").exists());
+        assert_eq!(std::fs::read(b.join("f.txt")).unwrap(), b"viejo");
+        assert!(a.join("g.txt").exists());
+        assert_eq!(jobs.undo_depth(), (0, 1));
+
+        let (ch, rx) = channel();
+        jobs.start_work(Work::Undo(jobs.take_undo(true).unwrap(), true), JobOptions::default(), ch);
+        collect(&rx, |m| m["phase"] == "done");
+        assert!(b.join("g.txt").exists());
+        assert_eq!(jobs.undo_depth(), (1, 0));
+    }
+
+    #[test]
+    fn cancelar_mientras_se_pregunta_termina_el_trabajo_y_un_diario_ajeno_se_rechaza() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("f.txt"), b"nuevo").unwrap();
+        std::fs::write(b.join("f.txt"), b"viejo").unwrap();
+
+        let jobs = Arc::new(Jobs::default());
+        let job = build_job(OpKind::Copy, &listing(&a, &["f.txt"]), &[0], Some(b.clone()), ConflictDto::Ask, false).unwrap();
+        let (ch, rx) = channel();
+        let id = jobs.start_work(Work::Run(job), JobOptions { journal_dir: Some(tmp.path().join("diario")), ..JobOptions::default() }, ch);
+        collect(&rx, |m| !m["ask"].is_null());
+        jobs.control(id, ControlAction::Cancel).unwrap();
+        let end = collect(&rx, |m| m["phase"] == "cancelled" || m["phase"] == "done");
+        assert_eq!(end["phase"], "cancelled");
+        assert_eq!(std::fs::read(b.join("f.txt")).unwrap(), b"viejo");
+        assert!(pending(&tmp.path().join("diario")).is_empty());
+
+        let outside = tmp.path().join("x.duxjournal");
+        std::fs::write(&outside, b"{}").unwrap();
+        assert!(checked_journal(&tmp.path().join("diario"), &outside.to_string_lossy()).is_err());
+        assert!(checked_journal(tmp.path(), &outside.to_string_lossy()).is_ok());
+        assert!(checked_journal(tmp.path(), &a.join("f.txt").to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn la_cola_respeta_el_limite_el_orden_y_empezar_ya() {
+        use std::sync::atomic::AtomicBool;
+        let gate = Arc::new(Gate::default());
+        gate.set_limit(1);
+        let mut noop = || {};
+        assert!(gate.acquire(1, &|| false, &mut noop));
+        let started = Arc::new(AtomicBool::new(false));
+        let waited = Arc::new(AtomicBool::new(false));
+        let (g, st, w) = (gate.clone(), started.clone(), waited.clone());
+        let second = std::thread::spawn(move || {
+            let mut on_wait = || w.store(true, Ordering::SeqCst);
+            assert!(g.acquire(2, &|| false, &mut on_wait));
+            st.store(true, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(waited.load(Ordering::SeqCst), "el segundo trabajo debía avisar de que espera");
+        assert!(!started.load(Ordering::SeqCst));
+        assert!(gate.force(2));
+        second.join().unwrap();
+        assert!(started.load(Ordering::SeqCst));
+        assert_eq!(gate.active(), 2);
+        gate.release();
+        gate.release();
+        assert_eq!(gate.active(), 0);
+    }
+
+    #[test]
+    fn un_trabajo_en_cola_se_puede_cancelar() {
+        use std::sync::atomic::AtomicBool;
+        let gate = Arc::new(Gate::default());
+        gate.set_limit(1);
+        let mut noop = || {};
+        assert!(gate.acquire(1, &|| false, &mut noop));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (g, c) = (gate.clone(), cancel.clone());
+        let waiting = std::thread::spawn(move || {
+            let mut noop = || {};
+            g.acquire(2, &|| c.load(Ordering::SeqCst), &mut noop)
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        cancel.store(true, Ordering::SeqCst);
+        assert!(!waiting.join().unwrap());
+        assert_eq!(gate.active(), 1);
+        gate.release();
+        let mut noop = || {};
+        assert!(gate.acquire(3, &|| false, &mut noop), "tras liberar, el siguiente entra");
     }
 }
