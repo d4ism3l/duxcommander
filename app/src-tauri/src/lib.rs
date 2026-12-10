@@ -16,6 +16,7 @@ mod organize;
 mod remote;
 mod sshkeys;
 mod term;
+mod usercmd;
 mod view;
 
 use std::path::{Path, PathBuf};
@@ -240,6 +241,46 @@ async fn dux_entry_edit(app: AppHandle, id: u64, index: usize) -> Result<(), Str
         .spawn()
         .map(|_| ())
         .map_err(|_| "editor_failed".to_owned())
+}
+
+/// Lanza el programa de un botón de usuario (`list = "buttons"`) o del menú de usuario (`"menu"`).
+/// El elemento se lee del `settings.toml` guardado y tiene que coincidir con el programa y los
+/// parámetros que la interfaz mostró al pedir confirmación. Los paneles que no son carpetas
+/// locales no dan valor a los marcadores.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn dux_user_run(
+    app: AppHandle,
+    list: String,
+    index: usize,
+    program: String,
+    args: String,
+    source: Option<u64>,
+    target: Option<u64>,
+    cursor: Option<u32>,
+    indices: Vec<u32>,
+) -> Result<(), String> {
+    blocking(move || {
+        let s = settings::load(&settings_path(&app)?);
+        let items = match list.as_str() {
+            "buttons" => &s.buttons,
+            "menu" => &s.user_menu,
+            _ => return Err("bad_request".to_owned()),
+        };
+        let item = items.get(index).filter(|i| i.program == program && i.args == args).ok_or_else(|| "user_cmd_stale".to_owned())?;
+        let listings = app.state::<Listings>();
+        let local = |id: Option<u64>| id.and_then(|id| listings.get(id).ok()).filter(|l| l.is_local());
+        let src = local(source);
+        let name = |i: u32| src.as_ref().and_then(|l| l.entries.get(i as usize)).map(|e| e.name.clone());
+        let ctx = usercmd::Context {
+            current: cursor.and_then(name),
+            selected: indices.iter().take(100_000).filter_map(|&i| name(i)).collect(),
+            source: src.as_ref().map(|l| l.dir.clone()),
+            target: local(target).map(|l| l.dir.clone()),
+        };
+        usercmd::launch(item, &ctx)
+    })
+    .await
 }
 
 /// Cambia solo lectura, ejecutable y fecha de modificación de las entradas `indices`.
@@ -943,6 +984,7 @@ pub fn run() {
             dux_selection_save,
             dux_selection_load,
             dux_comment_set,
+            dux_user_run,
             dux_list_index_of,
             dux_list_sum,
             dux_list_match,

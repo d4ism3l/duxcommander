@@ -11,6 +11,14 @@ import { activeTab, goTo, usePanels } from "../store/panels";
 import { isDark, useSettings, useT } from "../store/settings";
 import { toast, useUi } from "../store/ui";
 import { RemoteMenu } from "./Remote";
+import { UserButtons, UserMenu } from "../features/user/Bar";
+import { commandIcon } from "../commandIcons";
+
+/** Hueco fijo para el icono del comando, así los títulos quedan alineados aunque falte alguno. */
+export function MenuIcon({ id, icon }: { id?: string; icon?: LucideIcon }) {
+  const Icon = icon ?? (id ? commandIcon(id) : undefined);
+  return <span className="menu-icon" aria-hidden>{Icon && <Icon size={15} strokeWidth={1.75} />}</span>;
+}
 
 export function MenuBar() {
   const t = useT();
@@ -19,7 +27,7 @@ export function MenuBar() {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open || !MENUS.some((m) => m.id === open)) return;
+    if (!open || (open !== "user" && !MENUS.some((m) => m.id === open))) return;
     const close = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) useUi.setState({ openMenu: null });
     };
@@ -58,7 +66,8 @@ export function MenuBar() {
                       runCommand(id);
                     }}
                   >
-                    <span>{t(`cmd.${id}`)}</span>
+                    <MenuIcon id={id} />
+                    <span className="menu-label">{t(`cmd.${id}`)}</span>
                     <span className="menu-key">{pending ? t("phase.pending", { phase: c?.phase ?? "" }) : (keysOf(id, keys)[0] ?? "")}</span>
                   </button>
                 );
@@ -67,6 +76,7 @@ export function MenuBar() {
           )}
         </div>
       ))}
+      <UserMenu />
     </nav>
   );
 }
@@ -125,7 +135,8 @@ export function ContextMenu() {
               runCommand(id);
             }}
           >
-            <span>{t(`cmd.${id}`)}</span>
+            <MenuIcon id={id} />
+                    <span className="menu-label">{t(`cmd.${id}`)}</span>
             <span className="menu-key">{c?.run ? (keysOf(id, keys)[0] ?? "") : t("phase.pending", { phase: c?.phase ?? "" })}</span>
           </button>
         );
@@ -166,6 +177,7 @@ export function Toolbar() {
       <ToolButton id="dux.search.files" icon={Search} />
       <ToolButton id="dux.term.new" icon={SquareTerminal} />
       <RemoteMenu />
+      <UserButtons />
       <span className="tool-spacer" />
       <ToolButton id="dux.app.palette" icon={CommandIcon} />
       <ToolButton id="dux.theme.nextPalette" icon={Palette} />
@@ -325,7 +337,7 @@ export function PromptDialog() {
               aria-invalid={error != null}
             />
           ) : (
-            <input autoFocus type={request.secret ? "password" : "text"} value={value} spellCheck={false} autoComplete="off" onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.currentTarget.select()} aria-invalid={error != null} />
+            <input autoFocus type={request.secret ? "password" : "text"} value={value} readOnly={request.readOnly} spellCheck={false} autoComplete="off" onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.currentTarget.select()} aria-invalid={error != null} />
           )}
         </label>
         {request.multiline && <p className="muted tools-hint">{t("prompt.multilineHint")}</p>}

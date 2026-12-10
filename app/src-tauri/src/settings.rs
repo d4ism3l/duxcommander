@@ -26,7 +26,61 @@ pub struct Settings {
     pub column_sets: Vec<ColumnSet>,
     /// Modos de vista: el juego de columnas que se aplica solo al entrar en una ruta que casa.
     pub view_modes: Vec<ViewMode>,
+    /// Botones de usuario, después de los fijos de la barra de herramientas.
+    pub buttons: Vec<UserItem>,
+    /// Menú «Usuario» de la barra de menús.
+    pub user_menu: Vec<UserItem>,
     pub session: Session,
+}
+
+/// Botón o entrada del menú de usuario: un comando `dux.*` o un programa externo con sus
+/// parámetros (marcadores de `usercmd`). Sin comando ni programa y con título `-` es un separador.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct UserItem {
+    pub title: String,
+    pub command: String,
+    pub program: String,
+    pub args: String,
+    pub dir: String,
+    pub icon: String,
+}
+
+impl UserItem {
+    pub fn is_separator(&self) -> bool {
+        self.title == "-" && self.command.is_empty() && self.program.is_empty()
+    }
+}
+
+fn clean_text(text: &mut String, max: usize) {
+    let t = text.trim();
+    *text = if t.len() > max || t.chars().any(char::is_control) { String::new() } else { t.to_owned() };
+}
+
+fn is_command_id(id: &str) -> bool {
+    id.len() <= 64 && id.starts_with("dux.") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+}
+
+fn normalize_user_items(items: &mut Vec<UserItem>) {
+    items.truncate(100);
+    items.retain_mut(|i| {
+        i.title = i.title.trim().chars().filter(|c| !c.is_control()).take(120).collect();
+        if !is_command_id(&i.command) {
+            i.command.clear();
+        }
+        clean_text(&mut i.program, 4096);
+        clean_text(&mut i.args, 4096);
+        clean_text(&mut i.dir, 4096);
+        if !i.command.is_empty() {
+            i.program.clear();
+            i.args.clear();
+            i.dir.clear();
+        }
+        if i.icon.len() > 32 || !i.icon.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+            i.icon.clear();
+        }
+        i.is_separator() || !i.command.is_empty() || !i.program.is_empty()
+    });
 }
 
 /// Columnas que se pueden poner en un juego, además del nombre, que siempre va primero.
@@ -186,6 +240,8 @@ impl Default for Settings {
             syncs: Vec::new(),
             column_sets: Vec::new(),
             view_modes: Vec::new(),
+            buttons: Vec::new(),
+            user_menu: Vec::new(),
             session: Session::default(),
         }
     }
@@ -316,12 +372,7 @@ impl Settings {
         let editor = self.behavior.editor.trim().to_owned();
         self.behavior.editor = if editor.len() > 4096 || editor.chars().any(char::is_control) { String::new() } else { editor };
 
-        self.keys.retain(|id, combo| {
-            id.len() <= 64
-                && combo.len() <= 40
-                && id.starts_with("dux.")
-                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
-        });
+        self.keys.retain(|id, combo| combo.len() <= 40 && is_command_id(id));
         self.favorites.truncate(200);
         self.favorites.retain(|f| !f.path.is_empty() && f.path.len() <= 4096 && f.name.len() <= 200);
         for f in &mut self.favorites {
@@ -357,6 +408,8 @@ impl Settings {
         self.view_modes.retain(|v| {
             !v.mask.trim().is_empty() && v.mask.len() <= 1000 && !v.mask.chars().any(char::is_control) && sets.contains(&v.set)
         });
+        normalize_user_items(&mut self.buttons);
+        normalize_user_items(&mut self.user_menu);
         for tabs in [&mut self.session.left, &mut self.session.right] {
             tabs.truncate(32);
             tabs.retain(|t| !t.is_empty() && t.len() <= 4096);
@@ -468,6 +521,28 @@ set = "Fotos"
 [[view_modes]]
 mask = "/srv/**"
 set = "no existe"
+
+[[buttons]]
+title = "Editar"
+program = "code"
+args = "%P%N"
+icon = "Pencil"
+
+[[buttons]]
+title = "-"
+
+[[buttons]]
+title = "Copiar"
+command = "dux.ops.copy"
+program = "rm"
+
+[[buttons]]
+title = "nada"
+command = "rm -rf"
+
+[[user_menu]]
+title = "malo"
+program = "a\nb"
 "##,
         )
         .unwrap();
@@ -484,6 +559,11 @@ set = "no existe"
         assert_eq!(s.column_sets.len(), 1, "sin nombre o con nombre repetido no se guarda");
         assert_eq!((s.column_sets[0].name.as_str(), s.column_sets[0].columns.clone()), ("Fotos", vec!["size".to_owned(), "comment".to_owned(), "date".to_owned()]));
         assert_eq!(s.view_modes.len(), 1, "un modo de vista necesita un juego existente");
+        assert_eq!(s.buttons.len(), 3, "sin comando válido ni programa no se guarda");
+        assert_eq!((s.buttons[0].program.as_str(), s.buttons[0].icon.as_str()), ("code", ""));
+        assert!(s.buttons[1].is_separator());
+        assert_eq!((s.buttons[2].command.as_str(), s.buttons[2].program.as_str()), ("dux.ops.copy", ""));
+        assert!(s.user_menu.is_empty(), "un programa con caracteres de control se descarta");
         assert!(s.keys.contains_key("dux.tab.new"));
         assert!(s.interface.menu_bar);
         assert_eq!(s.syncs.len(), 1, "sin las dos carpetas no se guarda");

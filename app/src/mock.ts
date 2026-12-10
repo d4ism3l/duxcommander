@@ -299,6 +299,13 @@ export const mockBackend: Backend = {
   },
   async viewClose() {},
   async watchSet() {},
+  async userRun(req) {
+    const s = await this.settingsLoad();
+    const item = (req.list === "buttons" ? s.buttons : s.user_menu)[req.index];
+    if (!item || item.program !== req.program || item.args !== req.args) throw "user_cmd_stale";
+    if (/"/.test(item.args) && (item.args.match(/"/g)?.length ?? 0) % 2) throw "user_cmd_bad_args";
+    console.info("[dux mock] lanzar", item.program, item.args, req);
+  },
   async commentSet(id, indices, comment) {
     const { path, entries } = need(id);
     if (remotePath(path)) throw "remote_unsupported";
@@ -711,6 +718,8 @@ export const mockBackend: Backend = {
           syncs: saved.syncs ?? [],
           column_sets: saved.column_sets ?? [],
           view_modes: saved.view_modes ?? [],
+          buttons: saved.buttons ?? [],
+          user_menu: saved.user_menu ?? [],
           session: { ...base.session, ...saved.session },
         };
       }

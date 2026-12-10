@@ -322,6 +322,8 @@ export interface Settings {
   syncs: SavedSync[];
   column_sets: ColumnSet[];
   view_modes: ViewModeRule[];
+  buttons: UserItem[];
+  user_menu: UserItem[];
   session: {
     left: string[];
     right: string[];
@@ -337,6 +339,30 @@ export const COLUMN_FIELDS: ColumnField[] = ["ext", "size", "date", "attr", "com
 export interface ColumnSet {
   name: string;
   columns: ColumnField[];
+}
+
+/**
+ * Botón o entrada del menú de usuario: un comando `dux.*` o un programa con parámetros
+ * (`%P %T %N %O %E %S %%`). Con título `-` y sin comando ni programa es un separador.
+ */
+export interface UserItem {
+  title: string;
+  command: string;
+  program: string;
+  args: string;
+  dir: string;
+  icon: string;
+}
+
+export interface UserRunRequest {
+  list: "buttons" | "menu";
+  index: number;
+  program: string;
+  args: string;
+  source: number | null;
+  target: number | null;
+  cursor: number | null;
+  indices: number[];
 }
 
 /** Juego de columnas que se aplica solo al entrar en una ruta que casa con `mask`. */
@@ -528,6 +554,7 @@ export interface Backend {
   clipboardCopy(id: number, indices: number[], full: boolean): Promise<number>;
   selectionSave(id: number, indices: number[], path: string, overwrite: boolean): Promise<number>;
   commentSet(id: number, indices: number[], comment: string | null): Promise<number>;
+  userRun(req: UserRunRequest): Promise<void>;
   selectionLoad(id: number, path: string): Promise<number[]>;
   searchStart(query: SearchQuery, onBatch: (b: SearchBatch) => void): Promise<number>;
   searchCancel(id: number): Promise<void>;
@@ -615,6 +642,7 @@ const tauriBackend: Backend = {
   clipboardCopy: (id, indices, full) => invoke("dux_clipboard_copy", { id, indices, full }),
   selectionSave: (id, indices, path, overwrite) => invoke("dux_selection_save", { id, indices, path, overwrite }),
   commentSet: (id, indices, comment) => invoke("dux_comment_set", { id, indices, comment }),
+  userRun: (req) => invoke("dux_user_run", { ...req }),
   selectionLoad: (id, path) => invoke("dux_selection_load", { id, path }),
   searchStart: (query, onBatch) => {
     const channel = new Channel<SearchBatch>();
@@ -740,6 +768,7 @@ export const api: Backend = {
   clipboardCopy: (...a) => backend.clipboardCopy(...a),
   selectionSave: (...a) => backend.selectionSave(...a),
   commentSet: (...a) => backend.commentSet(...a),
+  userRun: (...a) => backend.userRun(...a),
   selectionLoad: (...a) => backend.selectionLoad(...a),
   searchStart: (...a) => backend.searchStart(...a),
   searchCancel: (...a) => backend.searchCancel(...a),

@@ -69,5 +69,7 @@ export const DEFAULT_SETTINGS: Settings = {
   syncs: [],
   column_sets: [],
   view_modes: [],
+  buttons: [],
+  user_menu: [],
   session: { left: [], right: [], left_active: 0, right_active: 0 },
 };

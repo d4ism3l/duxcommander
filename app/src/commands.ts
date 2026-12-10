@@ -591,7 +591,7 @@ export const MENUS: MenuDef[] = [
     id: "view", title: "menu.view",
     items: ["dux.view.brief", "dux.view.full", "dux.view.tree", "dux.view.branch", "dux.view.quick", "dux.view.columns", null, "dux.sort.name", "dux.sort.ext", "dux.sort.date", "dux.sort.size", null, "dux.view.refresh", "dux.view.toggleHidden", "dux.view.toggleLayout", null, "dux.tab.new", "dux.tab.close", "dux.tab.next", "dux.tab.prev", "dux.tab.lock", "dux.tab.moveLeft", "dux.tab.moveRight"],
   },
-  { id: "config", title: "menu.config", items: ["dux.app.settings", null, "dux.theme.toggle", "dux.theme.nextPalette"] },
+  { id: "config", title: "menu.config", items: ["dux.app.settings", "dux.view.columns", "dux.user.editButtons", "dux.user.editMenu", null, "dux.theme.toggle", "dux.theme.nextPalette"] },
   { id: "help", title: "menu.help", items: ["dux.app.palette", "dux.app.about"] },
 ];
 

@@ -6,6 +6,8 @@ import * as term from "./term";
 
 export { TermPane } from "./term";
 import * as tools from "./tools";
+import * as user from "./user";
+
 
 /** Cada función vive en su carpeta y aporta comandos, textos y una raíz de interfaz. */
 export function FeatureRoots() {
@@ -17,6 +19,7 @@ export function FeatureRoots() {
       <ftp.Root />
       <link.Root />
       <extras.Root />
+      <user.Root />
     </>
   );
 }
