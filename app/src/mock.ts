@@ -685,6 +685,7 @@ export const mockBackend: Backend = {
           behavior: { ...base.behavior, ...saved.behavior },
           keys: saved.keys ?? {},
           favorites: saved.favorites ?? [],
+          syncs: saved.syncs ?? [],
           session: { ...base.session, ...saved.session },
         };
       }

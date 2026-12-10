@@ -20,7 +20,37 @@ pub struct Settings {
     pub behavior: Behavior,
     pub keys: BTreeMap<String, String>,
     pub favorites: Vec<Favorite>,
+    /// Sincronizaciones guardadas: las dos carpetas y las opciones de comparar.
+    pub syncs: Vec<SavedSync>,
     pub session: Session,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SavedSync {
+    pub name: String,
+    pub left: String,
+    pub right: String,
+    pub recursive: bool,
+    pub by_content: bool,
+    pub ignore_hidden: bool,
+    pub mask: String,
+    pub mode: String,
+}
+
+impl Default for SavedSync {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            left: String::new(),
+            right: String::new(),
+            recursive: true,
+            by_content: false,
+            ignore_hidden: false,
+            mask: String::new(),
+            mode: "left_to_right".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -126,6 +156,7 @@ impl Default for Settings {
             behavior: Behavior::default(),
             keys: BTreeMap::new(),
             favorites: Vec::new(),
+            syncs: Vec::new(),
             session: Session::default(),
         }
     }
@@ -267,6 +298,16 @@ impl Settings {
                 f.name = f.path.clone();
             }
         }
+        self.syncs.truncate(100);
+        self.syncs.retain(|x| {
+            !x.left.is_empty() && !x.right.is_empty() && x.left.len() <= 4096 && x.right.len() <= 4096 && x.name.len() <= 200 && x.mask.len() <= 1000
+        });
+        for x in &mut self.syncs {
+            one_of(&mut x.mode, &["left_to_right", "right_to_left", "both", "mirror_to_right", "mirror_to_left"], "left_to_right");
+            if x.name.trim().is_empty() {
+                x.name = format!("{} ⇄ {}", x.left, x.right);
+            }
+        }
         for tabs in [&mut self.session.left, &mut self.session.right] {
             tabs.truncate(32);
             tabs.retain(|t| !t.is_empty() && t.len() <= 4096);
@@ -347,6 +388,17 @@ show_hidden = true
 [keys]
 "dux.tab.new" = "Ctrl+T"
 "otra.cosa" = "X"
+
+[[syncs]]
+name = "Fotos"
+left = "/home/a/fotos"
+right = "sftp://yo@nas/fotos"
+mode = "borrar_todo"
+by_content = true
+
+[[syncs]]
+name = "sin destino"
+left = "/home/a"
 "##,
         )
         .unwrap();
@@ -362,5 +414,8 @@ show_hidden = true
         assert_eq!(s.keys.len(), 1);
         assert!(s.keys.contains_key("dux.tab.new"));
         assert!(s.interface.menu_bar);
+        assert_eq!(s.syncs.len(), 1, "sin las dos carpetas no se guarda");
+        assert_eq!((s.syncs[0].name.as_str(), s.syncs[0].mode.as_str()), ("Fotos", "left_to_right"));
+        assert!(s.syncs[0].by_content && s.syncs[0].recursive);
     }
 }

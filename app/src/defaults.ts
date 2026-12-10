@@ -64,5 +64,6 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   keys: {},
   favorites: [],
+  syncs: [],
   session: { left: [], right: [], left_active: 0, right_active: 0 },
 };

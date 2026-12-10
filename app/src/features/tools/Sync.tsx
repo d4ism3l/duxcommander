@@ -4,12 +4,13 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useDialog } from "../../components/Chrome";
 import { errorText } from "../../errors";
 import { formatDate, formatSize, isRemotePath } from "../../format";
-import type { OpProgress } from "../../ipc";
-import { refresh } from "../../store/panels";
-import { localeOf, useSettings, useT } from "../../store/settings";
+import type { OpProgress, SavedSync } from "../../ipc";
+import { activeTab, goTo, refresh, type Side } from "../../store/panels";
+import { localeOf, updateSettings, useSettings, useT } from "../../store/settings";
+import { toast } from "../../store/ui";
 import { toolsApi, type SyncAction, type SyncItem, type SyncMode, type SyncOptions, type SyncPlan, type SyncSide } from "./api";
 import { JobProgress, useToolJob } from "./job";
-import { closeTool, useTools } from "./store";
+import { closeTool, refreshPanelsContext, useTools } from "./store";
 
 const ROW_H = 26;
 const MODES: SyncMode[] = ["left_to_right", "right_to_left", "both", "mirror_to_right", "mirror_to_left"];
@@ -33,6 +34,101 @@ export function nextAction(item: SyncItem): SyncAction {
 }
 
 const isMirror = (mode: SyncMode) => mode === "mirror_to_right" || mode === "mirror_to_left";
+
+const lastPart = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+
+/** Sincronizaciones guardadas: elegir una (abre sus carpetas y compara), guardar la actual o borrarla. */
+function SavedSyncs({ options, left, right, busy, onApply }: { options: SyncOptions; left: string; right: string; busy: boolean; onApply: (s: SavedSync) => void }) {
+  const t = useT();
+  const syncs = useSettings((s) => s.settings.syncs);
+  const [chosen, setChosen] = useState("");
+  const [naming, setNaming] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const save = () => {
+    const name = (naming ?? "").trim();
+    if (!name) return;
+    const entry: SavedSync = { name, left, right, ...options };
+    updateSettings((d) => {
+      const at = d.syncs.findIndex((x) => x.name === name);
+      if (at >= 0) d.syncs[at] = entry;
+      else d.syncs.push(entry);
+    });
+    setChosen(name);
+    setNaming(null);
+    toast(t("tools.sync.saved", { name }));
+  };
+
+  const remove = () => {
+    if (!confirmDelete) return setConfirmDelete(true);
+    updateSettings((d) => {
+      d.syncs = d.syncs.filter((x) => x.name !== chosen);
+    });
+    setChosen("");
+    setConfirmDelete(false);
+  };
+
+  if (naming != null) {
+    return (
+      <div className="search-options tools-saved">
+        <label>
+          {t("tools.sync.saveName")}{" "}
+          <input
+            autoFocus
+            value={naming}
+            maxLength={200}
+            spellCheck={false}
+            onChange={(e) => setNaming(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                save();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setNaming(null);
+              }
+            }}
+          />
+        </label>
+        {syncs.some((x) => x.name === naming.trim()) && <span className="muted">{t("tools.sync.replaces")}</span>}
+        <span className="tool-spacer" />
+        <button type="button" className="btn" onClick={() => setNaming(null)}>{t("common.cancel")}</button>
+        <button type="button" className="btn primary" disabled={!naming.trim()} onClick={save}>{t("tools.sync.saveOk")}</button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="search-options tools-saved">
+      <label>
+        {t("tools.sync.savedList")}{" "}
+        <select
+          value={chosen}
+          disabled={busy || syncs.length === 0}
+          onChange={(e) => {
+            setChosen(e.target.value);
+            setConfirmDelete(false);
+            const found = syncs.find((x) => x.name === e.target.value);
+            if (found) onApply(found);
+          }}
+        >
+          <option value="">{syncs.length ? t("tools.sync.savedPick") : t("tools.sync.savedNone")}</option>
+          {syncs.map((x) => <option key={x.name} value={x.name} title={`${x.left} ⇄ ${x.right}`}>{x.name}</option>)}
+        </select>
+      </label>
+      <span className="tool-spacer" />
+      {chosen && (
+        <button type="button" className={confirmDelete ? "btn danger" : "btn"} disabled={busy} onClick={remove} onBlur={() => setConfirmDelete(false)}>
+          {t(confirmDelete ? "tools.sync.deleteConfirm" : "tools.sync.delete")}
+        </button>
+      )}
+      <button type="button" className="btn" disabled={busy} onClick={() => setNaming(chosen || `${lastPart(left)} ⇄ ${lastPart(right)}`)}>
+        {t("tools.sync.saveAs")}
+      </button>
+    </div>
+  );
+}
 
 export function SyncDialog() {
   const t = useT();
@@ -86,15 +182,13 @@ export function SyncDialog() {
     : 0;
   const acting = totals ? totals.copy_to_left.files + totals.copy_to_left.dirs + totals.copy_to_right.files + totals.copy_to_right.dirs + deletes : 0;
 
-  const compare = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (busy || ctx.leftId == null || ctx.rightId == null) return;
+  const startCompare = (leftId: number | null, rightId: number | null, opts: SyncOptions) => {
+    if (busy || leftId == null || rightId == null) return;
     dropPlan();
     setFinished(null);
     setCursor(0);
-    const [leftId, rightId] = [ctx.leftId, ctx.rightId];
     job.start(
-      (on) => toolsApi.syncCompare(leftId, rightId, options, on),
+      (on) => toolsApi.syncCompare(leftId, rightId, opts, on),
       (result) => {
         if (result.kind !== "plan") return;
         planId.current = result.id;
@@ -102,6 +196,30 @@ export function SyncDialog() {
         scroller.current?.focus();
       },
     );
+  };
+
+  const compare = (e: React.FormEvent) => {
+    e.preventDefault();
+    startCompare(ctx.leftId, ctx.rightId, options);
+  };
+
+  const applySaved = async (saved: SavedSync) => {
+    if (busy) return;
+    const next: SyncOptions = { recursive: saved.recursive, by_content: saved.by_content, ignore_hidden: saved.ignore_hidden, mask: saved.mask, mode: saved.mode };
+    setOptions(next);
+    dropPlan();
+    setFinished(null);
+    job.setError(null);
+    const sides: [Side, string][] = [["left", saved.left], ["right", saved.right]];
+    const opened = await Promise.all(sides.map(([side, path]) => (activeTab(side).path === path && activeTab(side).listing ? true : goTo(side, path))));
+    refreshPanelsContext();
+    const failed = sides.find((_, i) => !opened[i]);
+    if (failed) {
+      job.setError(activeTab(failed[0]).error ?? "not_found");
+      return;
+    }
+    const now = useTools.getState().ctx;
+    startCompare(now?.leftId ?? null, now?.rightId ?? null, next);
   };
 
   const setMode = (mode: SyncMode) => {
@@ -168,6 +286,7 @@ export function SyncDialog() {
     <dialog {...dialog} className="dialog tools-wide" aria-labelledby="tools-sync-title">
       <form className="search-layout" onSubmit={compare}>
         <h2 id="tools-sync-title">{t("tools.sync.title")}</h2>
+        <SavedSyncs options={options} left={ctx.leftPath} right={ctx.rightPath} busy={busy} onApply={(x) => void applySaved(x)} />
         <div className="tools-roots muted">
           <span title={ctx.leftPath}>{ctx.leftPath}</span>
           <span aria-hidden>⇄</span>

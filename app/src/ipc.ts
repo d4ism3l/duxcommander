@@ -51,6 +51,18 @@ export interface ListingInfo {
   remote: boolean;
 }
 
+/** Sincronización guardada: las dos carpetas y las opciones de comparar. */
+export interface SavedSync {
+  name: string;
+  left: string;
+  right: string;
+  recursive: boolean;
+  by_content: boolean;
+  ignore_hidden: boolean;
+  mask: string;
+  mode: "left_to_right" | "right_to_left" | "both" | "mirror_to_right" | "mirror_to_left";
+}
+
 export interface Favorite {
   name: string;
   path: string;
@@ -303,6 +315,7 @@ export interface Settings {
   };
   keys: Record<string, string>;
   favorites: Favorite[];
+  syncs: SavedSync[];
   session: {
     left: string[];
     right: string[];

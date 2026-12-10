@@ -73,6 +73,14 @@ export function openTool(kind: ToolKind): boolean {
   return true;
 }
 
+/** Vuelve a tomar de los paneles los listados y rutas de izquierda y derecha (tras cambiarlas). */
+export function refreshPanelsContext(): void {
+  const ctx = useTools.getState().ctx;
+  if (!ctx) return;
+  const [left, right] = [activeTab("left"), activeTab("right")];
+  useTools.setState({ ctx: { ...ctx, leftId: left.listing?.id ?? null, rightId: right.listing?.id ?? null, leftPath: left.path, rightPath: right.path } });
+}
+
 /**
  * Cierra la herramienta abierta. Con `kinds`, solo si es una de esas: el evento `close` de un
  * diálogo llega con retraso y no debe cerrar otra herramienta abierta entretanto.
