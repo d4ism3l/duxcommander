@@ -289,8 +289,14 @@ pub enum MatchMode {
     End,
 }
 
+/// Forma de comparar en la búsqueda rápida: sin acentos ni otras marcas y en minúsculas.
+pub fn fold(text: &str) -> String {
+    use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+    text.nfd().filter(|c| !is_combining_mark(*c)).collect::<String>().to_lowercase()
+}
+
 fn name_matches(name: &str, needle: &str, mode: MatchMode) -> bool {
-    let name = name.to_lowercase();
+    let name = fold(name);
     match mode {
         MatchMode::Start => name.starts_with(needle),
         MatchMode::Contains => name.contains(needle),
@@ -298,10 +304,10 @@ fn name_matches(name: &str, needle: &str, mode: MatchMode) -> bool {
     }
 }
 
-/// Primera entrada cuyo nombre casa con `text` según `mode` (sin distinguir mayúsculas),
+/// Primera entrada cuyo nombre casa con `text` según `mode` (sin distinguir mayúsculas ni acentos),
 /// buscando desde `start` y dando la vuelta.
 pub fn find_match(listing: &Listing, text: &str, mode: MatchMode, start: usize) -> Option<usize> {
-    let needle = text.to_lowercase();
+    let needle = fold(text);
     let n = listing.entries.len();
     if n == 0 || needle.is_empty() {
         return None;
@@ -324,7 +330,7 @@ pub struct FilteredInfo {
 /// Publica un listado nuevo con las entradas de `base` que casan con `text` (todas si está
 /// vacío), en el mismo orden, y lleva a él las marcas y el cursor de `carry` por nombre.
 pub fn filter(listings: &Listings, base: &Listing, text: &str, mode: MatchMode, carry: Option<(&Listing, &Carry)>) -> FilteredInfo {
-    let needle = text.to_lowercase();
+    let needle = fold(text);
     let entries: Vec<Entry> = base.entries.iter().filter(|e| needle.is_empty() || name_matches(&e.display, &needle, mode)).cloned().collect();
     let dirs = entries.iter().filter(|e| e.is_dir_like()).count();
     let bytes = entries.iter().map(|e| e.size).sum();
@@ -429,6 +435,8 @@ mod tests {
         assert_eq!(find_match(&l, "MINO", MatchMode::Contains, 0), Some(3));
         assert_eq!(find_match(&l, ".txt", MatchMode::End, 0), Some(1));
         assert_eq!(find_match(&l, "cam", MatchMode::End, 0), None);
+        assert_eq!(fold("Música ÁRBOL Ñandú"), "musica arbol nandu");
+        assert_eq!(find_match(&l, "cámi", MatchMode::Start, 0), Some(3), "los acentos no cuentan");
 
         let txt = filter(&listings, &l, ".TXT", MatchMode::End, Some((&l, &Carry { id: info.id, selected: vec![2, 3], cursor: Some(2) })));
         assert_eq!((txt.total, txt.files, txt.dirs, txt.bytes), (2, 2, 0, 10));

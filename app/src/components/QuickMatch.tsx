@@ -1,14 +1,36 @@
 import type { MatchMode } from "../ipc";
 import { safeName } from "../format";
 
-/** Tramo `[inicio, fin)` del nombre que casa con `text` según `mode`, o `null`. */
+/** Forma de comparar en la búsqueda rápida: sin acentos ni otras marcas y en minúsculas. */
+export function fold(text: string): string {
+  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
+/** `fold` del nombre y, para cada unidad del resultado, dónde empieza y acaba su carácter en el original. */
+function foldWithMap(name: string): { folded: string; from: number[]; to: number[] } {
+  let folded = "";
+  const from: number[] = [];
+  const to: number[] = [];
+  let at = 0;
+  for (const ch of name) {
+    const piece = fold(ch);
+    for (let i = 0; i < piece.length; i++) {
+      from.push(at);
+      to.push(at + ch.length);
+    }
+    folded += piece;
+    at += ch.length;
+  }
+  return { folded, from, to };
+}
+
+/** Tramo `[inicio, fin)` del nombre que casa con `text` según `mode` (sin mayúsculas ni acentos), o `null`. */
 export function matchRange(name: string, text: string, mode: MatchMode): [number, number] | null {
-  if (!text) return null;
-  const lower = name.toLowerCase();
-  const needle = text.toLowerCase();
-  if (lower.length !== name.length) return null;
-  const at = mode === "start" ? (lower.startsWith(needle) ? 0 : -1) : mode === "end" ? (lower.endsWith(needle) ? lower.length - needle.length : -1) : lower.indexOf(needle);
-  return at < 0 ? null : [at, at + needle.length];
+  const needle = fold(text);
+  if (!needle) return null;
+  const { folded, from, to } = foldWithMap(name);
+  const at = mode === "start" ? (folded.startsWith(needle) ? 0 : -1) : mode === "end" ? (folded.endsWith(needle) ? folded.length - needle.length : -1) : folded.indexOf(needle);
+  return at < 0 ? null : [from[at], to[at + needle.length - 1]];
 }
 
 /**

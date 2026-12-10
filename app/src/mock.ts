@@ -106,8 +106,12 @@ function sortEntries(entries: EntryDto[], o: ListOptions): EntryDto[] {
   });
 }
 
+function fold(text: string): string {
+  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
 function nameMatches(name: string, needle: string, mode: import("./ipc").MatchMode): boolean {
-  const n = name.toLowerCase();
+  const n = fold(name);
   return mode === "contains" ? n.includes(needle) : mode === "end" ? n.endsWith(needle) : n.startsWith(needle);
 }
 
@@ -170,7 +174,7 @@ export const mockBackend: Backend = {
   },
   async listFind(id, prefix, start, mode = "start") {
     const { entries } = need(id);
-    const p = prefix.toLowerCase();
+    const p = fold(prefix);
     for (let i = 0; i < entries.length; i++) {
       const j = (start + i) % entries.length;
       if (nameMatches(fullName(entries[j]), p, mode)) return j;
@@ -179,7 +183,7 @@ export const mockBackend: Backend = {
   },
   async listFilter(base, text, mode, carry) {
     const source = need(base);
-    const p = text.toLowerCase();
+    const p = fold(text);
     const entries = source.entries.filter((e) => !p || nameMatches(fullName(e), p, mode));
     const id = ++nextId;
     listings.set(id, { path: source.path, entries });
