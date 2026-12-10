@@ -126,8 +126,21 @@ fn dux_list_close(listings: State<'_, Listings>, id: u64) {
 }
 
 #[tauri::command]
-async fn dux_list_find(app: AppHandle, id: u64, prefix: String, start: usize) -> Result<Option<usize>, String> {
-    blocking(move || Ok(listing::find_prefix(&*app.state::<Listings>().get(id)?, &prefix, start))).await
+async fn dux_list_find(app: AppHandle, id: u64, prefix: String, start: usize, mode: Option<listing::MatchMode>) -> Result<Option<usize>, String> {
+    blocking(move || Ok(listing::find_match(&*app.state::<Listings>().get(id)?, &prefix, mode.unwrap_or_default(), start))).await
+}
+
+/// Listado nuevo con las entradas de `base` que casan con `text`; `carry` lleva las marcas y
+/// el cursor del listado que se está viendo.
+#[tauri::command]
+async fn dux_list_filter(app: AppHandle, base: u64, text: String, mode: listing::MatchMode, carry: Option<listing::Carry>) -> Result<listing::FilteredInfo, String> {
+    blocking(move || {
+        let listings = app.state::<Listings>();
+        let source = listings.get(base)?;
+        let old = carry.as_ref().map(|c| listings.get(c.id)).transpose()?;
+        Ok(listing::filter(&listings, &source, &text, mode, old.as_deref().zip(carry.as_ref())))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -563,7 +576,7 @@ fn start_remote_job(
     }
     if matches!(kind, ops::OpKind::Delete) {
         let conn = source.remote.as_ref().ok_or("remote_unsupported")?.conn.clone();
-        return Ok(jobs.start_task(on_progress, move |cancel, emit| remote::delete_items(&conn, &items, cancel, emit)));
+        return Ok(jobs.start_task(on_progress, move |cancel, emit, _ask| remote::delete_items(&conn, &items, cancel, emit)));
     }
     let (dst_side, dest_dir) = match (dest_path.filter(|p| !p.is_empty()), dest) {
         (Some(p), _) if remote::is_remote(p) => {
@@ -585,7 +598,7 @@ fn start_remote_job(
     }
     let policy = remote::conflict_policy(conflict);
     let move_after = matches!(kind, ops::OpKind::Move);
-    Ok(jobs.start_task(on_progress, move |cancel, emit| remote::copy_items(&src_side, &items, &dst_side, &dest_dir, policy, move_after, cancel, emit)))
+    Ok(jobs.start_task(on_progress, move |cancel, emit, ask| remote::copy_items(&src_side, &items, &dst_side, &dest_dir, policy, move_after, cancel, emit, ask)))
 }
 
 #[tauri::command]
@@ -903,6 +916,7 @@ pub fn run() {
             dux_list_page,
             dux_list_close,
             dux_list_find,
+            dux_list_filter,
             dux_list_index_of,
             dux_list_sum,
             dux_list_match,

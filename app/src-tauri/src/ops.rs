@@ -148,11 +148,40 @@ pub enum Work {
     Undo(UndoRecord, bool),
 }
 
-/// Los trabajos del motor de ficheros admiten pausa; los de comprimidos solo cancelación.
+/// Los trabajos del motor de ficheros y los genéricos admiten pausa; los de comprimidos solo
+/// cancelación.
 #[derive(Clone)]
 enum Handle {
     Ops(Arc<Control>),
     Flag(Arc<std::sync::atomic::AtomicBool>),
+    Task(Arc<std::sync::atomic::AtomicBool>, Arc<PauseGate>),
+}
+
+/// Pausa de un trabajo genérico: el hilo que trabaja se para en [`PauseGate::wait`] (al informar
+/// del avance) hasta que se reanude o se cancele.
+#[derive(Default)]
+pub struct PauseGate {
+    paused: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl PauseGate {
+    pub fn set(&self, paused: bool) {
+        *self.paused.lock().unwrap() = paused;
+        self.wake.notify_all();
+    }
+
+    pub fn wake(&self) {
+        self.wake.notify_all();
+    }
+
+    /// Espera mientras esté en pausa; una cancelación la corta aunque nadie avise.
+    pub fn wait(&self, cancel: &std::sync::atomic::AtomicBool) {
+        let mut paused = self.paused.lock().unwrap();
+        while *paused && !cancel.load(Ordering::Relaxed) {
+            paused = self.wake.wait_timeout(paused, Duration::from_millis(200)).unwrap().0;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -209,6 +238,11 @@ pub struct ProgressDto {
     pub skipped: u64,
     pub errors: Vec<ErrorDto>,
     pub errors_total: u64,
+    /// Bytes hechos y tamaño del fichero en curso.
+    pub current_done: u64,
+    pub current_total: u64,
+    /// Bytes que no hubo que volver a enviar por reanudar un parcial.
+    pub resumed: u64,
     /// Presente cuando el trabajo espera a que el usuario resuelva un conflicto.
     pub ask: Option<AskDto>,
 }
@@ -235,6 +269,9 @@ impl ProgressDto {
                 Vec::new()
             },
             errors_total: p.errors.len() as u64 + p.errors_dropped,
+            current_done: p.current_done,
+            current_total: p.current_total,
+            resumed: 0,
             ask: None,
         }
     }
@@ -474,7 +511,21 @@ impl Jobs {
                     let _ = waiting.send(ConflictAnswer { decision: Decision::Cancel, apply_to_all: false });
                 }
             }
-            (Handle::Flag(f), ControlAction::Cancel) => f.store(true, Ordering::Relaxed),
+            (Handle::Flag(f), ControlAction::Cancel) => {
+                f.store(true, Ordering::Relaxed);
+                if let Some(waiting) = self.answers.lock().unwrap().get(&id) {
+                    let _ = waiting.send(ConflictAnswer { decision: Decision::Cancel, apply_to_all: false });
+                }
+            }
+            (Handle::Task(_, gate), ControlAction::Pause) => gate.set(true),
+            (Handle::Task(_, gate), ControlAction::Resume) => gate.set(false),
+            (Handle::Task(f, gate), ControlAction::Cancel) => {
+                f.store(true, Ordering::Relaxed);
+                gate.wake();
+                if let Some(waiting) = self.answers.lock().unwrap().get(&id) {
+                    let _ = waiting.send(ConflictAnswer { decision: Decision::Cancel, apply_to_all: false });
+                }
+            }
             (Handle::Flag(_), _) => return Err("pause_unsupported".into()),
             (_, ControlAction::StartNow) => unreachable!(),
         }
@@ -514,6 +565,9 @@ impl Jobs {
                 skipped: 0,
                 errors: Vec::new(),
                 errors_total: 0,
+                current_done: 0,
+                current_total: 0,
+                resumed: 0,
                 ask: None,
             };
             let mut last = Instant::now() - EMIT_EVERY;
@@ -550,14 +604,19 @@ impl Jobs {
     }
 
     /// Lanza un trabajo cualquiera con la cola, la cancelación y el canal de progreso de los
-    /// demás. `work` informa con `emit` (se envía como mucho cada 80 ms) y devuelve el final.
+    /// demás. `work` informa con `emit` (se envía como mucho cada 80 ms; en pausa, `emit` no
+    /// vuelve hasta que se reanude o se cancele), puede preguntar un conflicto con `ask` (espera
+    /// la respuesta del usuario) y devuelve el final.
     pub fn start_task<F>(self: &Arc<Self>, on_progress: Channel<ProgressDto>, work: F) -> u64
     where
-        F: FnOnce(&std::sync::atomic::AtomicBool, &mut dyn FnMut(ProgressDto)) -> TaskEnd + Send + 'static,
+        F: FnOnce(&std::sync::atomic::AtomicBool, &mut dyn FnMut(ProgressDto), &mut dyn FnMut(AskDto) -> ConflictAnswer) -> TaskEnd + Send + 'static,
     {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.running.lock().unwrap().insert(id, Handle::Flag(cancel.clone()));
+        let pause = Arc::new(PauseGate::default());
+        self.running.lock().unwrap().insert(id, Handle::Task(cancel.clone(), pause.clone()));
+        let (tx, rx) = std::sync::mpsc::channel::<ConflictAnswer>();
+        self.answers.lock().unwrap().insert(id, tx);
         let jobs = self.clone();
         std::thread::spawn(move || {
             let mut queued = || {
@@ -567,23 +626,43 @@ impl Jobs {
             };
             if !jobs.gate.acquire(id, &|| cancel.load(Ordering::Relaxed), &mut queued) {
                 jobs.running.lock().unwrap().remove(&id);
+                jobs.answers.lock().unwrap().remove(&id);
                 let mut end = ProgressDto::from(&Progress::default(), false);
                 end.phase = "cancelled";
                 let _ = on_progress.send(end);
                 return;
             }
             let mut last = Instant::now() - EMIT_EVERY;
-            let mut latest: Option<ProgressDto> = None;
-            let end = work(&cancel, &mut |p| {
-                if last.elapsed() >= EMIT_EVERY {
-                    last = Instant::now();
-                    let _ = on_progress.send(p.clone());
-                }
-                latest = Some(p);
-            });
+            let latest: std::cell::RefCell<Option<ProgressDto>> = std::cell::RefCell::new(None);
+            let end = work(
+                &cancel,
+                &mut |p| {
+                    if last.elapsed() >= EMIT_EVERY {
+                        last = Instant::now();
+                        let _ = on_progress.send(p.clone());
+                    }
+                    *latest.borrow_mut() = Some(p);
+                    pause.wait(&cancel);
+                },
+                &mut |ask| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return ConflictAnswer { decision: Decision::Cancel, apply_to_all: false };
+                    }
+                    let mut dto = latest.borrow().clone().unwrap_or_else(|| ProgressDto::from(&Progress::default(), false));
+                    dto.ask = Some(ask);
+                    let _ = on_progress.send(dto);
+                    let answer = rx.recv().unwrap_or(ConflictAnswer { decision: Decision::Cancel, apply_to_all: false });
+                    if let Some(mut dto) = latest.borrow().clone() {
+                        dto.ask = None;
+                        let _ = on_progress.send(dto);
+                    }
+                    answer
+                },
+            );
             jobs.gate.release();
             jobs.running.lock().unwrap().remove(&id);
-            let mut dto = latest.unwrap_or_else(|| ProgressDto::from(&Progress::default(), false));
+            jobs.answers.lock().unwrap().remove(&id);
+            let mut dto = latest.into_inner().unwrap_or_else(|| ProgressDto::from(&Progress::default(), false));
             dto.current.clear();
             dto.phase = if end.cancelled || cancel.load(Ordering::Relaxed) { "cancelled" } else { "done" };
             dto.skipped = dto.skipped.max(end.skipped);
@@ -823,5 +902,35 @@ mod tests {
         gate.release();
         let mut noop = || {};
         assert!(gate.acquire(3, &|| false, &mut noop), "tras liberar, el siguiente entra");
+    }
+
+    #[test]
+    fn la_pausa_retiene_el_trabajo_hasta_reanudar_o_cancelar() {
+        use std::sync::atomic::AtomicBool;
+        let gate = Arc::new(PauseGate::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        gate.wait(&cancel);
+
+        let run = |gate: Arc<PauseGate>, cancel: Arc<AtomicBool>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                gate.wait(&cancel);
+                tx.send(()).unwrap();
+            });
+            rx
+        };
+
+        gate.set(true);
+        let done = run(gate.clone(), cancel.clone());
+        assert!(done.recv_timeout(Duration::from_millis(300)).is_err(), "en pausa no avanza");
+        gate.set(false);
+        assert!(done.recv_timeout(Duration::from_secs(2)).is_ok(), "reanudar lo suelta");
+
+        gate.set(true);
+        let done = run(gate.clone(), cancel.clone());
+        assert!(done.recv_timeout(Duration::from_millis(300)).is_err());
+        cancel.store(true, Ordering::Relaxed);
+        gate.wake();
+        assert!(done.recv_timeout(Duration::from_secs(2)).is_ok(), "cancelar lo suelta aunque siga en pausa");
     }
 }

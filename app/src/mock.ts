@@ -106,6 +106,11 @@ function sortEntries(entries: EntryDto[], o: ListOptions): EntryDto[] {
   });
 }
 
+function nameMatches(name: string, needle: string, mode: import("./ipc").MatchMode): boolean {
+  const n = name.toLowerCase();
+  return mode === "contains" ? n.includes(needle) : mode === "end" ? n.endsWith(needle) : n.startsWith(needle);
+}
+
 function need(id: number): MockListing {
   const l = listings.get(id);
   if (!l) throw "listing_gone";
@@ -163,14 +168,33 @@ export const mockBackend: Backend = {
   async listClose(id) {
     listings.delete(id);
   },
-  async listFind(id, prefix, start) {
+  async listFind(id, prefix, start, mode = "start") {
     const { entries } = need(id);
     const p = prefix.toLowerCase();
     for (let i = 0; i < entries.length; i++) {
       const j = (start + i) % entries.length;
-      if (fullName(entries[j]).toLowerCase().startsWith(p)) return j;
+      if (nameMatches(fullName(entries[j]), p, mode)) return j;
     }
     return null;
+  },
+  async listFilter(base, text, mode, carry) {
+    const source = need(base);
+    const p = text.toLowerCase();
+    const entries = source.entries.filter((e) => !p || nameMatches(fullName(e), p, mode));
+    const id = ++nextId;
+    listings.set(id, { path: source.path, entries });
+    const old = carry ? listings.get(carry.id) : undefined;
+    const at = (i: number) => {
+      const name = old?.entries[i] ? fullName(old.entries[i]) : null;
+      const j = name == null ? -1 : entries.findIndex((e) => fullName(e) === name);
+      return j < 0 ? null : j;
+    };
+    const selected = (carry?.selected ?? []).map(at).filter((i): i is number => i != null).sort((a, b) => a - b);
+    const dirs = entries.filter((e) => e.dir).length;
+    return {
+      id, total: entries.length, dirs, files: entries.length - dirs, bytes: entries.reduce((s, e) => s + e.size, 0),
+      selected, cursor: carry?.cursor != null ? at(carry.cursor) : null,
+    };
   },
   async listIndexOf(id, name) {
     const i = need(id).entries.findIndex((e) => fullName(e) === name);
@@ -326,8 +350,14 @@ export const mockBackend: Backend = {
       }
       p.bytes_done = Math.min(total, p.bytes_done + step);
       const ratio = total ? p.bytes_done / total : (p.files_done + 1) / items.length;
-      p.files_done = Math.min(items.length, Math.floor(ratio * items.length));
+      let start = 0;
+      let index = 0;
+      const sizeOf = (e: (typeof items)[number]) => (e.dir ? 40_000_000 : e.size);
+      while (index < items.length - 1 && start + sizeOf(items[index]) <= p.bytes_done) start += sizeOf(items[index++]);
+      p.files_done = total ? index : Math.min(items.length, Math.floor(ratio * items.length));
       p.current = fullName(items[Math.min(items.length - 1, p.files_done)]);
+      p.current_total = total ? sizeOf(items[index]) : 0;
+      p.current_done = total ? Math.min(p.current_total, p.bytes_done - start) : 0;
       if (ratio >= 1) {
         clearInterval(timer);
         mockJobs.delete(id);

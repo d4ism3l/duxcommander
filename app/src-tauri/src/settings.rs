@@ -88,6 +88,12 @@ pub struct Behavior {
     pub confirm_overwrite: bool,
     pub restore_tabs: bool,
     pub quick_search: String,
+    /// Dónde busca la búsqueda rápida: `start`, `contains` o `end` del nombre.
+    pub quick_match: String,
+    /// Resaltar en los nombres lo que casa con la búsqueda rápida.
+    pub quick_highlight: bool,
+    /// La búsqueda rápida deja en el listado solo lo que casa.
+    pub quick_filter: bool,
     pub enter_opens_with_system: bool,
     pub space_moves_down: bool,
     pub delete_to_trash: bool,
@@ -188,6 +194,9 @@ impl Default for Behavior {
             confirm_overwrite: true,
             restore_tabs: true,
             quick_search: "typing".into(),
+            quick_match: "start".into(),
+            quick_highlight: true,
+            quick_filter: true,
             enter_opens_with_system: true,
             space_moves_down: false,
             delete_to_trash: true,
@@ -237,6 +246,7 @@ impl Settings {
 
         one_of(&mut self.interface.language, &["es", "en"], &d.interface.language);
         one_of(&mut self.behavior.quick_search, &["typing", "ctrl_alt", "off"], &d.behavior.quick_search);
+        one_of(&mut self.behavior.quick_match, &["start", "contains", "end"], &d.behavior.quick_match);
         one_of(&mut self.behavior.right_click, &["menu", "select"], &d.behavior.right_click);
         one_of(&mut self.behavior.default_conflict, &["ask", "skip", "overwrite", "overwrite_older", "keep_both"], &d.behavior.default_conflict);
 

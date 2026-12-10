@@ -19,6 +19,20 @@ export interface EntryDto {
   cat: Category;
 }
 
+/** Dónde tiene que estar el texto de la búsqueda rápida dentro del nombre. */
+export type MatchMode = "start" | "contains" | "end";
+
+/** Listado filtrado: lo demás (ruta, tipo) es el del listado del que sale. */
+export interface FilteredInfo {
+  id: number;
+  total: number;
+  dirs: number;
+  files: number;
+  bytes: number;
+  selected: number[];
+  cursor: number | null;
+}
+
 export interface ListingInfo {
   id: number;
   path: string;
@@ -273,6 +287,9 @@ export interface Settings {
     confirm_overwrite: boolean;
     restore_tabs: boolean;
     quick_search: "typing" | "ctrl_alt" | "off";
+    quick_match: MatchMode;
+    quick_highlight: boolean;
+    quick_filter: boolean;
     enter_opens_with_system: boolean;
     space_moves_down: boolean;
     delete_to_trash: boolean;
@@ -360,6 +377,11 @@ export interface OpProgress {
   skipped: number;
   errors: { path: string; code: string }[];
   errors_total: number;
+  /** Bytes hechos y tamaño del fichero en curso (0 y 0 si no hay uno). */
+  current_done?: number;
+  current_total?: number;
+  /** Bytes que no hubo que reenviar por reanudar un parcial. */
+  resumed?: number;
   ask?: ConflictAsk | null;
 }
 
@@ -463,7 +485,8 @@ export interface Backend {
   listOpen(target: OpenTarget, options: ListOptions): Promise<ListingInfo>;
   listPage(id: number, offset: number, limit: number): Promise<EntryDto[]>;
   listClose(id: number): Promise<void>;
-  listFind(id: number, prefix: string, start: number): Promise<number | null>;
+  listFind(id: number, prefix: string, start: number, mode?: MatchMode): Promise<number | null>;
+  listFilter(base: number, text: string, mode: MatchMode, carry?: { id: number; selected: number[]; cursor: number | null }): Promise<FilteredInfo>;
   listIndexOf(id: number, name: string): Promise<number | null>;
   listSum(id: number, indices: number[]): Promise<SelectionSummary>;
   listMatch(id: number, mask: string, includeDirs: boolean): Promise<number[]>;
@@ -546,7 +569,8 @@ const tauriBackend: Backend = {
     }),
   listPage: (id, offset, limit) => invoke("dux_list_page", { id, offset, limit }),
   listClose: (id) => invoke("dux_list_close", { id }),
-  listFind: (id, prefix, start) => invoke("dux_list_find", { id, prefix, start }),
+  listFind: (id, prefix, start, mode) => invoke("dux_list_find", { id, prefix, start, mode }),
+  listFilter: (base, text, mode, carry) => invoke("dux_list_filter", { base, text, mode, carry }),
   listIndexOf: (id, name) => invoke("dux_list_index_of", { id, name }),
   listSum: (id, indices) => invoke("dux_list_sum", { id, indices }),
   listMatch: (id, mask, includeDirs) => invoke("dux_list_match", { id, mask, includeDirs }),
@@ -668,6 +692,7 @@ export const api: Backend = {
   listPage: (...a) => backend.listPage(...a),
   listClose: (...a) => backend.listClose(...a),
   listFind: (...a) => backend.listFind(...a),
+  listFilter: (...a) => backend.listFilter(...a),
   listIndexOf: (...a) => backend.listIndexOf(...a),
   listSum: (...a) => backend.listSum(...a),
   listMatch: (...a) => backend.listMatch(...a),

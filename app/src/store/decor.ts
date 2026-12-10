@@ -35,3 +35,8 @@ export function dropDecor(listingId: number): void {
     return { byListing };
   });
 }
+
+/** Da a un listado derivado (filtrado) las etiquetas y el Git del listado del que sale. */
+export function copyDecor(fromId: number, toId: number): void {
+  useDecor.setState((s) => (fromId in s.byListing ? { byListing: { ...s.byListing, [toId]: s.byListing[fromId] } } : s));
+}

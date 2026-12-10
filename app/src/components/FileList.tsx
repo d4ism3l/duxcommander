@@ -6,13 +6,14 @@ import { formatDate, formatSize, safeName } from "../format";
 import { runCommand } from "../commands";
 import type { SortKey } from "../ipc";
 import {
-  ensurePages, entryIndexOfRow, getEntry, rowCount, selectRange, setActiveSide, setCursor, setSort, setVisibleRows,
-  toggleSelectRow, type Side, type Tab,
+  ensurePages, entryIndexOfRow, getEntry, quickOptions, rowCount, selectRange, setActiveSide, setCursor, setSort,
+  setVisibleRows, toggleSelectRow, type Side, type Tab,
 } from "../store/panels";
 import { effectiveRowHeight, localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
 import { FileIcon, ParentIcon } from "./FileIcon";
 import { Marks } from "./Marks";
+import { QuickName } from "./QuickMatch";
 
 const HEADER_H = 24;
 
@@ -55,6 +56,8 @@ export function FileList({ side, tab, active }: Props) {
   const first = items[0]?.index ?? 0;
   const last = items[items.length - 1]?.index ?? 0;
   const listingId = tab.listing?.id;
+  const quickOpts = quickOptions(tab);
+  const hit = quickOpts.highlight && tab.quick ? { text: tab.quick, mode: quickOpts.match } : null;
 
   useEffect(() => {
     ensurePages(side, tab, entryIndexOfRow(tab, first), entryIndexOfRow(tab, last));
@@ -149,10 +152,20 @@ export function FileList({ side, tab, active }: Props) {
                 <>
                   <span className="cell name" title={safeName(entry.ext ? `${entry.name}.${entry.ext}` : entry.name)}>
                     {appearance.show_icons && <FileIcon entry={entry} size={appearance.icon_size} />}
-                    <span className="label">{safeName(panels.show_ext || !entry.ext ? entry.name : `${entry.name}.${entry.ext}`)}</span>
+                    <span className="label">
+                      {hit ? (
+                        <QuickName full={entry.ext ? `${entry.name}.${entry.ext}` : entry.name} shown={panels.show_ext || !entry.ext ? entry.name : `${entry.name}.${entry.ext}`} {...hit} />
+                      ) : (
+                        safeName(panels.show_ext || !entry.ext ? entry.name : `${entry.name}.${entry.ext}`)
+                      )}
+                    </span>
                     {listingId != null && <Marks listingId={listingId} name={entry.ext ? `${entry.name}.${entry.ext}` : entry.name} />}
                   </span>
-                  {panels.show_ext && <span className="cell ext">{entry.ext}</span>}
+                  {panels.show_ext && (
+                    <span className="cell ext">
+                      {hit && entry.ext ? <QuickName full={`${entry.name}.${entry.ext}`} shown={entry.ext} from={entry.name.length + 1} {...hit} /> : entry.ext}
+                    </span>
+                  )}
                   {panels.show_size && (
                     <span className="cell size">
                       {entry.dir ? t(entry.kind === "symlink" ? "size.link" : "size.dir") : formatSize(entry.size, panels.size_format, locale)}

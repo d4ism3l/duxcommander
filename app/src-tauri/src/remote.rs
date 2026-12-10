@@ -14,13 +14,14 @@ use dux_ssh::catalog::{AuthMethod, Catalog, Connection};
 use dux_ssh::client::{ConnectOptions, HostKeyDecision, HostKeyPrompt, Hop, InteractivePrompt, Prompter, Session, Target};
 use dux_ssh::secrets::Secret;
 use dux_ssh::sftp::SftpVfs;
-use dux_ssh::transfer::{self, ConflictPolicy, Phase, TransferOptions, TransferProgress};
+use dux_ssh::transfer::{self, ConflictChoice, ConflictPolicy, ConflictQuestion, Phase, TransferOptions, TransferProgress};
 use dux_core::EntryKind;
 use dux_vfs::{LocalVfs, Vfs};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
-use crate::ops::{ErrorDto, ProgressDto, TaskEnd};
+use crate::ops::{AskDto, ErrorDto, ProgressDto, TaskEnd};
+use dux_ops::{ConflictAnswer, Decision};
 
 const SCHEMES: [&str; 3] = ["sftp://", "ftps://", "ftp://"];
 /// Tiempo que se espera la respuesta del usuario a una pregunta de la conexión.
@@ -630,7 +631,8 @@ pub fn conflict_policy(c: crate::ops::ConflictDto) -> ConflictPolicy {
         crate::ops::ConflictDto::Overwrite => ConflictPolicy::Overwrite,
         crate::ops::ConflictDto::OverwriteOlder => ConflictPolicy::OverwriteOlder,
         crate::ops::ConflictDto::KeepBoth => ConflictPolicy::KeepBoth,
-        crate::ops::ConflictDto::Skip | crate::ops::ConflictDto::Ask => ConflictPolicy::Skip,
+        crate::ops::ConflictDto::Skip => ConflictPolicy::Skip,
+        crate::ops::ConflictDto::Ask => ConflictPolicy::Ask,
     }
 }
 
@@ -655,9 +657,17 @@ impl Side {
             Side::Remote(_) => join(dir, name),
         }
     }
+
+    /// Ruta para mostrar: la local tal cual, la remota como `sftp://…`.
+    fn show(&self, path: &Path) -> String {
+        match self {
+            Side::Local => path.to_string_lossy().into_owned(),
+            Side::Remote(c) => c.virtual_path(path),
+        }
+    }
 }
 
-fn progress_dto(p: &TransferProgress, base: (u64, u64, u64, u64)) -> ProgressDto {
+fn progress_dto(p: &TransferProgress, base: (u64, u64, u64, u64, u64)) -> ProgressDto {
     ProgressDto {
         phase: match p.phase {
             Phase::Scanning => "scanning",
@@ -671,6 +681,9 @@ fn progress_dto(p: &TransferProgress, base: (u64, u64, u64, u64)) -> ProgressDto
         skipped: p.skipped,
         errors: Vec::new(),
         errors_total: p.errors.len() as u64 + p.errors_dropped,
+        current_done: p.current_done,
+        current_total: p.current_total,
+        resumed: base.4 + p.resumed_bytes,
         ask: None,
     }
 }
@@ -678,11 +691,33 @@ fn progress_dto(p: &TransferProgress, base: (u64, u64, u64, u64)) -> ProgressDto
 /// Copia (o mueve, borrando el origen de lo que se copió sin errores) `sources` a la carpeta
 /// `dest_dir` del otro lado. Cada elemento se transfiere entero: carpetas con su contenido.
 #[allow(clippy::too_many_arguments)]
-pub fn copy_items(src: &Side, sources: &[(PathBuf, String)], dst: &Side, dest_dir: &Path, policy: ConflictPolicy, move_after: bool, cancel: &AtomicBool, emit: &mut dyn FnMut(ProgressDto)) -> TaskEnd {
+pub fn copy_items(
+    src: &Side,
+    sources: &[(PathBuf, String)],
+    dst: &Side,
+    dest_dir: &Path,
+    policy: ConflictPolicy,
+    move_after: bool,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(ProgressDto),
+    ask: &mut dyn FnMut(AskDto) -> ConflictAnswer,
+) -> TaskEnd {
     let (src_vfs, dst_vfs) = (src.vfs(), dst.vfs());
-    let options = TransferOptions { conflict: policy, resume: true, preserve_mtime: true };
+    let mut options = TransferOptions { conflict: policy, resume: true, preserve_mtime: true };
+    let (src_virtual, dst_virtual) = (src.clone(), dst.clone());
+    let mut answer = |q: &ConflictQuestion| -> (ConflictChoice, bool) {
+        let reply = ask(AskDto {
+            src: src_virtual.show(&q.src),
+            dst: dst_virtual.show(&q.dst),
+            src_size: q.src_size,
+            dst_size: q.dst_size,
+            src_mtime: q.src_modified_ms,
+            dst_mtime: q.dst_modified_ms,
+        });
+        (conflict_choice(&reply.decision), reply.apply_to_all)
+    };
     let mut end = TaskEnd::default();
-    let mut base = (0u64, 0u64, 0u64, 0u64);
+    let mut base = (0u64, 0u64, 0u64, 0u64, 0u64);
     for (path, name) in sources {
         if cancel.load(Ordering::Relaxed) {
             end.cancelled = true;
@@ -694,13 +729,39 @@ pub fn copy_items(src: &Side, sources: &[(PathBuf, String)], dst: &Side, dest_di
         }
         let target = dst.child(dest_dir, OsStr::new(name));
         let mut last = None;
-        let result = transfer::transfer(&*src_vfs, path, &*dst_vfs, &target, &options, cancel, &mut |p| {
-            emit(progress_dto(p, base));
-            last = Some(p.clone());
-        });
+        let mut sticky = None;
+        let result = transfer::transfer_asking(
+            &*src_vfs,
+            path,
+            &*dst_vfs,
+            &target,
+            &options,
+            cancel,
+            &mut |p| {
+                emit(progress_dto(p, base));
+                last = Some(p.clone());
+            },
+            &mut |q| {
+                if let Some(choice) = sticky {
+                    return choice;
+                }
+                let (choice, all) = answer(q);
+                if all && choice != ConflictChoice::Cancel {
+                    sticky = Some(choice);
+                }
+                choice
+            },
+        );
+        if let Some(choice) = sticky {
+            options.conflict = match choice {
+                ConflictChoice::Overwrite => ConflictPolicy::Overwrite,
+                ConflictChoice::KeepBoth => ConflictPolicy::KeepBoth,
+                _ => ConflictPolicy::Skip,
+            };
+        }
         match result {
             Ok(summary) => {
-                base = (base.0 + summary.files_total, base.1 + summary.files_done, base.2 + summary.bytes_total, base.3 + summary.bytes_done);
+                base = (base.0 + summary.files_total, base.1 + summary.files_done, base.2 + summary.bytes_total, base.3 + summary.bytes_done, base.4 + summary.resumed_bytes);
                 end.skipped += summary.skipped + summary.links_skipped;
                 let failed = !summary.errors.is_empty() || summary.errors_dropped > 0;
                 end.errors_dropped += summary.errors_dropped;
@@ -719,7 +780,7 @@ pub fn copy_items(src: &Side, sources: &[(PathBuf, String)], dst: &Side, dest_di
             }
             Err(e) => {
                 if let Some(p) = last {
-                    base = (base.0 + p.files_total, base.1 + p.files_done, base.2 + p.bytes_total, base.3 + p.bytes_done);
+                    base = (base.0 + p.files_total, base.1 + p.files_done, base.2 + p.bytes_total, base.3 + p.bytes_done, base.4 + p.resumed_bytes);
                 }
                 if cancel.load(Ordering::Relaxed) {
                     end.cancelled = true;
@@ -730,6 +791,17 @@ pub fn copy_items(src: &Side, sources: &[(PathBuf, String)], dst: &Side, dest_di
         }
     }
     end
+}
+
+/// Respuesta del usuario a un conflicto en una transferencia remota. Renombrar no se ofrece
+/// aquí: se trata como conservar ambos.
+fn conflict_choice(decision: &Decision) -> ConflictChoice {
+    match decision {
+        Decision::Skip => ConflictChoice::Skip,
+        Decision::Overwrite => ConflictChoice::Overwrite,
+        Decision::KeepBoth | Decision::Rename(_) => ConflictChoice::KeepBoth,
+        _ => ConflictChoice::Cancel,
+    }
 }
 
 /// Borra un fichero, un enlace o una carpeta con todo su contenido, sin seguir enlaces.
@@ -764,7 +836,7 @@ pub fn delete_items(conn: &RemoteConn, items: &[(PathBuf, String)], cancel: &Ato
             end.cancelled = true;
             break;
         }
-        emit(ProgressDto { phase: "running", files_total: items.len() as u64, files_done: i as u64, bytes_total: 0, bytes_done: 0, current: name.clone(), skipped: 0, errors: Vec::new(), errors_total: end.errors.len() as u64, ask: None });
+        emit(ProgressDto { phase: "running", files_total: items.len() as u64, files_done: i as u64, bytes_total: 0, bytes_done: 0, current: name.clone(), skipped: 0, errors: Vec::new(), errors_total: end.errors.len() as u64, current_done: 0, current_total: 0, resumed: 0, ask: None });
         if let Err(code) = remove_tree(&*conn.vfs, path, cancel) {
             if code == "cancelled" {
                 end.cancelled = true;
@@ -829,10 +901,41 @@ mod tests {
         let dest = tmp.path().join("dest");
         std::fs::create_dir(&dest).unwrap();
         let mut events = 0;
-        let end = copy_items(&Side::Local, &[(src.clone(), "src".to_owned())], &Side::Local, &dest, ConflictPolicy::Skip, true, &AtomicBool::new(false), &mut |_| events += 1);
+        let end = copy_items(&Side::Local, &[(src.clone(), "src".to_owned())], &Side::Local, &dest, ConflictPolicy::Skip, true, &AtomicBool::new(false), &mut |_| events += 1, &mut |_| panic!("no pregunta"));
         assert!(end.errors.is_empty(), "{:?}", end.errors);
         assert_eq!(std::fs::read(dest.join("src/sub/a.txt")).unwrap(), b"hola");
         assert!(!src.exists(), "mover borra el origen");
         assert!(events > 0);
+    }
+
+    #[test]
+    fn preguntar_conflictos_y_aplicar_a_todos_los_elementos_siguientes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dest) = (tmp.path().join("src"), tmp.path().join("dest"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(src.join(name), b"nuevo").unwrap();
+            std::fs::write(dest.join(name), b"viejo").unwrap();
+        }
+        let items: Vec<(PathBuf, String)> = ["a.txt", "b.txt", "c.txt"].iter().map(|n| (src.join(n), n.to_string())).collect();
+        let mut asked = Vec::new();
+        let end = copy_items(&Side::Local, &items, &Side::Local, &dest, conflict_policy(crate::ops::ConflictDto::Ask), false, &AtomicBool::new(false), &mut |_| {}, &mut |ask| {
+            asked.push(ask.dst.clone());
+            if asked.len() == 1 {
+                ConflictAnswer { decision: Decision::Skip, apply_to_all: false }
+            } else {
+                ConflictAnswer { decision: Decision::Overwrite, apply_to_all: true }
+            }
+        });
+        assert!(end.errors.is_empty() && !end.cancelled, "{:?}", end.errors);
+        assert_eq!(asked.len(), 2, "tras «aplicar a todos» no vuelve a preguntar");
+        assert!(asked[0].ends_with("a.txt"));
+        assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"viejo");
+        assert_eq!(std::fs::read(dest.join("b.txt")).unwrap(), b"nuevo");
+        assert_eq!(std::fs::read(dest.join("c.txt")).unwrap(), b"nuevo");
+
+        let end = copy_items(&Side::Local, &items, &Side::Local, &dest, ConflictPolicy::Ask, false, &AtomicBool::new(false), &mut |_| {}, &mut |_| ConflictAnswer { decision: Decision::Cancel, apply_to_all: false });
+        assert!(end.cancelled);
     }
 }

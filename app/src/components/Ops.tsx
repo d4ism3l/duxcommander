@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Copy, FolderInput, Package, PackageOpen, Pause, Play, Redo2, Trash2, Undo2, X, FastForward } from "lucide-react";
 
 import { errorText } from "../errors";
-import { formatDate, formatDuration, formatSize, safeName } from "../format";
+import { baseName, formatDate, formatDuration, formatSize, safeName } from "../format";
 import type { ConflictPolicy } from "../ipc";
 import { answerConflict, closeOpDialog, controlJob, discardPending, dismissJob, resumePending, startJob, useOps, type JobView } from "../store/ops";
 import { localeOf, useSettings, useT } from "../store/settings";
@@ -92,6 +92,10 @@ function JobRow({ job }: { job: JobView }) {
   const elapsed = ((job.finishedAt ?? Date.now()) - job.startedAt) / 1000;
   const remaining = byBytes && job.speed > 0 ? (p.bytes_total - p.bytes_done) / job.speed : NaN;
   const size = (n: number) => formatSize(n, "short", locale);
+  const fileTotal = p.current_total ?? 0;
+  const fileDone = Math.min(fileTotal, p.current_done ?? 0);
+  const showFile = fileTotal > 0 && p.files_total > 1 && p.phase === "running" && !p.ask;
+  const filePercent = fileTotal > 0 ? Math.floor((fileDone / fileTotal) * 100) : 0;
 
   let state = t(`ops.verb.${job.kind}`, { what });
   if (job.startError) state = errorText(t, job.startError);
@@ -114,14 +118,24 @@ function JobRow({ job }: { job: JobView }) {
         <div className="bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-label={state}>
           <span className="bar-fill" style={{ width: `${percent}%` }} />
         </div>
+        {!finished && showFile && (
+          <div className="job-file">
+            <span className="job-current" title={safeName(p.current)}>{safeName(baseName(p.current) || p.current)}</span>
+            <div className="bar bar-file" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={filePercent} aria-label={t("ops.currentFile")}>
+              <span className="bar-fill" style={{ width: `${filePercent}%` }} />
+            </div>
+            <span className="job-file-bytes">{size(fileDone)} / {size(fileTotal)}</span>
+          </div>
+        )}
         <div className="job-line muted job-stats">
-          <span className="job-current" title={safeName(p.current)}>{finished ? "" : safeName(p.current)}</span>
+          {!showFile && <span className="job-current" title={safeName(p.current)}>{finished ? "" : safeName(p.current)}</span>}
           <span>{t("ops.files", { done: p.files_done, total: p.files_total })}</span>
           {byBytes && <span>{size(p.bytes_done)} / {size(p.bytes_total)}</span>}
           {!finished && job.speed > 0 && <span>{size(job.speed)}/s</span>}
           <span>{t("ops.elapsed", { time: formatDuration(elapsed) })}</span>
           {!finished && Number.isFinite(remaining) && <span>{t("ops.remaining", { time: formatDuration(remaining) })}</span>}
           {p.skipped > 0 && <span>{t("ops.skipped", { count: p.skipped })}</span>}
+          {(p.resumed ?? 0) > 0 && <span>{t("ops.resumedBytes", { bytes: size(p.resumed ?? 0) })}</span>}
         </div>
         {!finished && p.ask && (
           <ConflictQuestion jobKey={job.key} ask={p.ask} locale={locale} />

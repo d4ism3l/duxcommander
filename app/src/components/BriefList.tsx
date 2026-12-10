@@ -4,13 +4,14 @@ import { safeName } from "../format";
 
 import { runCommand } from "../commands";
 import {
-  ensurePages, entryIndexOfRow, getEntry, rowCount, selectRange, setActiveSide, setCursor, setVisibleRows,
+  ensurePages, entryIndexOfRow, getEntry, quickOptions, rowCount, selectRange, setActiveSide, setCursor, setVisibleRows,
   toggleSelectRow, type Side, type Tab,
 } from "../store/panels";
 import { effectiveRowHeight, useSettings } from "../store/settings";
 import { useUi } from "../store/ui";
 import { FileIcon, ParentIcon } from "./FileIcon";
 import { Marks } from "./Marks";
+import { QuickName } from "./QuickMatch";
 
 interface Props {
   side: Side;
@@ -29,6 +30,8 @@ export function BriefList({ side, tab, active }: Props) {
   const count = rowCount(tab);
   const columns = Math.max(1, Math.ceil(count / rows));
   const listingId = tab.listing?.id;
+  const quickOpts = quickOptions(tab);
+  const hit = quickOpts.highlight && tab.quick ? { text: tab.quick, mode: quickOpts.match } : null;
 
   const virtualizer = useVirtualizer({
     horizontal: true,
@@ -108,7 +111,7 @@ export function BriefList({ side, tab, active }: Props) {
         >
           <span className={`cell name${index >= 0 && !entry ? " skeleton" : ""}`}>
             {appearance.show_icons && (index < 0 ? <ParentIcon size={appearance.icon_size} /> : entry && <FileIcon entry={entry} size={appearance.icon_size} />)}
-            <span className="label">{index < 0 ? ".." : full}</span>
+            <span className="label">{index < 0 ? ".." : entry && hit ? <QuickName full={entry.ext ? `${entry.name}.${entry.ext}` : entry.name} shown={entry.ext ? `${entry.name}.${entry.ext}` : entry.name} {...hit} /> : full}</span>
             {entry && listingId != null && <Marks listingId={listingId} name={entry.ext ? `${entry.name}.${entry.ext}` : entry.name} />}
           </span>
         </div>,

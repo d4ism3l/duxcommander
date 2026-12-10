@@ -1,8 +1,8 @@
 import { create } from "zustand";
 
-import { api, type EntryDto, type ListOptions, type ListingInfo, type OpenTarget, type Roots, type SelectionSummary, type SortKey } from "../ipc";
+import { api, type EntryDto, type ListOptions, type ListingInfo, type MatchMode, type OpenTarget, type Roots, type SelectionSummary, type SortKey } from "../ipc";
 import { baseName } from "../format";
-import { dropDecor, loadDecor } from "./decor";
+import { copyDecor, dropDecor, loadDecor } from "./decor";
 import { updateSettings, useSettings } from "./settings";
 
 export type Side = "left" | "right";
@@ -36,6 +36,10 @@ export interface Tab {
   historyPos: number;
   pagesVersion: number;
   quick: string;
+  /** Listado completo mientras la búsqueda rápida filtra: `listing` es entonces el filtrado. */
+  base: ListingInfo | null;
+  /** Opciones de búsqueda rápida propias de la pestaña; `null` = las de los ajustes. */
+  quickOpts: QuickOptions | null;
   view: ViewMode;
   /** Pestaña bloqueada: las carpetas nuevas se abren en otra pestaña. */
   locked: boolean;
@@ -43,6 +47,13 @@ export interface Tab {
   branch: boolean;
   /** Si no es `null`, la pestaña es una terminal abierta en `path`. */
   term: TermMeta | null;
+}
+
+/** Cómo busca la búsqueda rápida: dónde casa el texto, si se resalta y si filtra el listado. */
+export interface QuickOptions {
+  match: MatchMode;
+  highlight: boolean;
+  filter: boolean;
 }
 
 interface PanelState {
@@ -68,7 +79,7 @@ function newTab(path: string): Tab {
   return {
     key: nextTabKey++, path, listing: null, loading: false, busy: null, error: null, cursor: 0,
     selected: new Set(), summary: EMPTY_SUMMARY, sort: p.sort, descending: p.descending,
-    history: [], historyPos: -1, pagesVersion: 0, quick: "", view: "full", locked: false, branch: false, term: null,
+    history: [], historyPos: -1, pagesVersion: 0, quick: "", base: null, quickOpts: null, view: "full", locked: false, branch: false, term: null,
   };
 }
 
@@ -178,7 +189,8 @@ export async function navigate(side: Side, tabKey: number, target: OpenTarget, o
   const token = (seq.get(tabKey) ?? 0) + 1;
   seq.set(tabKey, token);
   const sameDir = target.path != null && target.path === tab.path && tab.listing != null;
-  patchTab(side, tabKey, { loading: opts.keepCursor && sameDir ? "refresh" : "nav", error: null, quick: "" });
+  const keepFilter = opts.keepCursor && sameDir && tab.base != null ? tab.quick : "";
+  patchTab(side, tabKey, { loading: opts.keepCursor && sameDir ? "refresh" : "nav", error: null, quick: keepFilter });
   try {
     const old = tab.listing?.id;
     const offsetBefore = hasParentRow(tab) ? 1 : 0;
@@ -192,10 +204,11 @@ export async function navigate(side: Side, tabKey: number, target: OpenTarget, o
       api.listClose(listing.id).catch(() => undefined);
       return false;
     }
-    if (old != null) {
-      pages.delete(old);
-      dropDecor(old);
-      api.listClose(old).catch(() => undefined);
+    for (const id of [old, tab.base?.id]) {
+      if (id == null) continue;
+      pages.delete(id);
+      dropDecor(id);
+      api.listClose(id).catch(() => undefined);
     }
     if (!listing.archive && !listing.branch && !listing.remote) {
       loadDecor(listing.id, listing.path, useSettings.getState().settings.panels.show_git);
@@ -221,9 +234,10 @@ export async function navigate(side: Side, tabKey: number, target: OpenTarget, o
       historyPos = history.length - 1;
     }
     patchTab(side, tabKey, {
-      path: listing.path, listing, loading: false, error: null, cursor, branch: listing.branch,
+      path: listing.path, listing, base: null, loading: false, error: null, cursor, branch: listing.branch,
       selected: kept, summary: kept.size ? tab.summary : EMPTY_SUMMARY, history, historyPos,
     });
+    if (keepFilter) await applyFilter(side, tabKey, keepFilter, { keepCursor: true });
     if (kept.size) {
       api.listSum(listing.id, [...kept]).then((summary) => patchTab(side, tabKey, { summary })).catch(() => undefined);
     }
@@ -400,7 +414,8 @@ export function setCursor(side: Side, row: number): void {
   const tab = activeTab(side);
   const max = rowCount(tab) - 1;
   const cursor = Math.max(0, Math.min(row, max));
-  if (cursor !== tab.cursor || tab.quick) patchTab(side, tab.key, { cursor, quick: "" });
+  const keepQuick = tab.base != null;
+  if (cursor !== tab.cursor || (tab.quick && !keepQuick)) patchTab(side, tab.key, keepQuick ? { cursor } : { cursor, quick: "" });
 }
 
 export function moveCursor(side: Side, delta: number): void {
@@ -538,9 +553,11 @@ export function closeTab(side: Side, index?: number): void {
     void navigate(side, files.key, { path: files.path });
     return;
   }
-  if (closing.listing) {
-    pages.delete(closing.listing.id);
-    api.listClose(closing.listing.id).catch(() => undefined);
+  for (const l of [closing.listing, closing.base]) {
+    if (!l) continue;
+    pages.delete(l.id);
+    dropDecor(l.id);
+    api.listClose(l.id).catch(() => undefined);
   }
   seq.delete(closing.key);
   const tabs = panel.tabs.filter((_, j) => j !== i);
@@ -593,25 +610,107 @@ export function targetEqualsSource(): void {
 }
 
 let quickTimer: ReturnType<typeof setTimeout> | undefined;
+const filterSeq = new Map<number, number>();
 
-export async function quickSearch(side: Side, char: string): Promise<void> {
+/** Opciones de búsqueda rápida de una pestaña: las suyas o, si no tiene, las de los ajustes. */
+export function quickOptions(tab: Tab): QuickOptions {
+  if (tab.quickOpts) return tab.quickOpts;
+  const b = useSettings.getState().settings.behavior;
+  return { match: b.quick_match, highlight: b.quick_highlight, filter: b.quick_filter };
+}
+
+/**
+ * Deja en la pestaña el listado de las entradas que casan con `text` (todas si está vacío),
+ * conservando marcas y, si se pide, el cursor. Con el texto vacío vuelve al listado completo.
+ */
+async function applyFilter(side: Side, tabKey: number, text: string, opts: { keepCursor?: boolean } = {}): Promise<void> {
+  const tab = usePanels.getState().panels[side].tabs.find((t) => t.key === tabKey);
+  const current = tab?.listing;
+  if (!tab || !current) return;
+  const base = tab.base ?? current;
+  const token = (filterSeq.get(tabKey) ?? 0) + 1;
+  filterSeq.set(tabKey, token);
+  const offset = hasParentRow(tab) ? 1 : 0;
+  const carry = { id: current.id, selected: [...tab.selected], cursor: tab.cursor - offset >= 0 ? tab.cursor - offset : null };
+  const found = await api.listFilter(base.id, text, quickOptions(tab).match, carry).catch(() => null);
+  if (!found) return;
+  const now = usePanels.getState().panels[side].tabs.find((t) => t.key === tabKey);
+  if (filterSeq.get(tabKey) !== token || !now || now.listing?.id !== current.id) {
+    api.listClose(found.id).catch(() => undefined);
+    return;
+  }
+  const drop = (id: number) => {
+    pages.delete(id);
+    dropDecor(id);
+    api.listClose(id).catch(() => undefined);
+  };
+  if (current.id !== base.id) drop(current.id);
+  pages.set(found.id, new Map());
+  copyDecor(base.id, found.id);
+  if (!text) drop(base.id);
+  const listing: ListingInfo = { ...base, ...found };
+  const withParent = hasParentRow({ ...now, listing });
+  const parentRow = withParent ? 1 : 0;
+  const cursor = (opts.keepCursor || !text) && found.cursor != null ? found.cursor + parentRow : text && found.total > 0 ? parentRow : 0;
+  const selected = new Set(found.selected);
+  patchTab(side, tabKey, { listing, base: text ? base : null, quick: text, cursor, selected, summary: selected.size ? now.summary : EMPTY_SUMMARY });
+  if (selected.size) api.listSum(found.id, [...selected]).then((summary) => patchTab(side, tabKey, { summary })).catch(() => undefined);
+}
+
+async function setQuick(side: Side, text: string): Promise<void> {
   const tab = activeTab(side);
   if (!tab.listing) return;
-  const quick = tab.quick + char;
-  patchTab(side, tab.key, { quick });
+  const opts = quickOptions(tab);
   clearTimeout(quickTimer);
-  quickTimer = setTimeout(() => patchTab(side, tab.key, { quick: "" }), 1500);
+  if (opts.filter) {
+    patchTab(side, tab.key, { quick: text });
+    await applyFilter(side, tab.key, text);
+    return;
+  }
+  patchTab(side, tab.key, { quick: text });
+  if (!text) return;
+  quickTimer = setTimeout(() => {
+    if (!activeTab(side).base) patchTab(side, tab.key, { quick: "" });
+  }, 1500);
   const offset = hasParentRow(tab) ? 1 : 0;
   const start = Math.max(0, tab.cursor - offset);
-  const found = await api.listFind(tab.listing.id, quick, start).catch(() => null);
+  const found = await api.listFind(tab.listing.id, text, start, opts.match).catch(() => null);
   if (found != null && activeTab(side).key === tab.key) patchTab(side, tab.key, { cursor: found + offset });
+}
+
+export async function quickSearch(side: Side, char: string): Promise<void> {
+  await setQuick(side, activeTab(side).quick + char);
+}
+
+/** Borra la última letra de la búsqueda rápida; `false` si no había búsqueda. */
+export function quickBackspace(side: Side): boolean {
+  const tab = activeTab(side);
+  if (!tab.quick) return false;
+  void setQuick(side, tab.quick.slice(0, -1));
+  return true;
 }
 
 export function clearQuick(side: Side): boolean {
   const tab = activeTab(side);
-  if (!tab.quick) return false;
-  patchTab(side, tab.key, { quick: "" });
+  if (!tab.quick && !tab.base) return false;
+  clearTimeout(quickTimer);
+  if (tab.base) void applyFilter(side, tab.key, "");
+  else patchTab(side, tab.key, { quick: "" });
   return true;
+}
+
+/** Cambia las opciones de búsqueda rápida de la pestaña activa (`null` = volver a los ajustes) y rehace la búsqueda en curso. */
+export async function setQuickOptions(side: Side, tabKey: number, quickOpts: QuickOptions | null): Promise<void> {
+  const tab = usePanels.getState().panels[side].tabs.find((t) => t.key === tabKey);
+  if (!tab) return;
+  patchTab(side, tabKey, { quickOpts });
+  const now = { ...tab, quickOpts };
+  if (!tab.quick && !tab.base) return;
+  if (quickOptions(now).filter) await applyFilter(side, tabKey, tab.quick);
+  else if (tab.base) {
+    await applyFilter(side, tabKey, "");
+    patchTab(side, tabKey, { quick: tab.quick });
+  }
 }
 
 export async function makeDir(side: Side, name: string): Promise<void> {

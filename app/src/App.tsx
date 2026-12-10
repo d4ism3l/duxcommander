@@ -18,7 +18,7 @@ import { ViewerDialog } from "./components/Viewer";
 import { FeatureRoots } from "./features";
 import { TERM_PASS } from "./features/term/sessions";
 import { comboFromEvent } from "./format";
-import { clearQuick, quickSearch, refreshAll, usePanels } from "./store/panels";
+import { clearQuick, quickBackspace, quickSearch, refreshAll, usePanels } from "./store/panels";
 import { useSettings } from "./store/settings";
 import { modalOpen, useUi } from "./store/ui";
 
@@ -61,6 +61,10 @@ export function App() {
       if (editable && (plain || combo === "Ctrl+A")) return;
 
       const side = usePanels.getState().activeSide;
+      if (combo === "Backspace" && quickBackspace(side)) {
+        e.preventDefault();
+        return;
+      }
       const printable = e.key.length === 1 && e.key !== " " && !combo.startsWith("Num");
       if (printable && ((quickMode === "typing" && plain) || (quickMode === "ctrl_alt" && e.ctrlKey && e.altKey))) {
         e.preventDefault();

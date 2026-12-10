@@ -47,6 +47,29 @@ pub enum ConflictPolicy {
     OverwriteOlder,
     /// Conservar ambos: el nuevo se guarda como `nombre (2).ext`.
     KeepBoth,
+    /// Preguntar en cada conflicto con la función que recibe [`transfer_asking`].
+    Ask,
+}
+
+/// Un fichero que ya existe en el destino, para preguntar qué hacer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictQuestion {
+    pub src: PathBuf,
+    pub dst: PathBuf,
+    pub src_size: u64,
+    pub dst_size: u64,
+    pub src_modified_ms: Option<i64>,
+    pub dst_modified_ms: Option<i64>,
+}
+
+/// Respuesta a un conflicto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictChoice {
+    Skip,
+    Overwrite,
+    KeepBoth,
+    /// Parar la transferencia como si se hubiera cancelado.
+    Cancel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +255,7 @@ struct Engine<'a> {
     options: TransferOptions,
     cancel: &'a AtomicBool,
     on_progress: &'a mut dyn FnMut(&TransferProgress),
+    ask: &'a mut dyn FnMut(&ConflictQuestion) -> ConflictChoice,
     progress: TransferProgress,
     started: Instant,
     last_report: Option<Instant>,
@@ -379,6 +403,22 @@ impl Engine<'_> {
                     replace = true;
                 }
                 ConflictPolicy::KeepBoth => dst = self.free_name(&dst)?,
+                ConflictPolicy::Ask => {
+                    let question = ConflictQuestion {
+                        src: item.src.clone(),
+                        dst: dst.clone(),
+                        src_size: size,
+                        dst_size: existing.size,
+                        src_modified_ms: modified_ms,
+                        dst_modified_ms: existing.modified_ms,
+                    };
+                    match (self.ask)(&question) {
+                        ConflictChoice::Skip => return Ok(FileOutcome::Skipped),
+                        ConflictChoice::Overwrite => replace = true,
+                        ConflictChoice::KeepBoth => dst = self.free_name(&dst)?,
+                        ConflictChoice::Cancel => return Err(Stop::Cancelled),
+                    }
+                }
             }
         }
 
@@ -507,6 +547,22 @@ pub fn transfer(
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(&TransferProgress),
 ) -> Result<TransferSummary, VfsError> {
+    transfer_asking(src, src_path, dst, dst_path, options, cancel, on_progress, &mut |_| ConflictChoice::Skip)
+}
+
+/// Como [`transfer`], pero con [`ConflictPolicy::Ask`] pregunta a `ask` qué hacer con cada
+/// fichero que ya existe en el destino (con otra política `ask` no se llama).
+#[allow(clippy::too_many_arguments)]
+pub fn transfer_asking(
+    src: &dyn Vfs,
+    src_path: &Path,
+    dst: &dyn Vfs,
+    dst_path: &Path,
+    options: &TransferOptions,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(&TransferProgress),
+    ask: &mut dyn FnMut(&ConflictQuestion) -> ConflictChoice,
+) -> Result<TransferSummary, VfsError> {
     let mut progress = TransferProgress {
         phase: Phase::Scanning,
         files_total: 0,
@@ -543,7 +599,7 @@ pub fn transfer(
     progress.links_skipped = scan.count.links_skipped;
     progress.errors = scan.errors;
 
-    let mut engine = Engine { src, dst, options: *options, cancel, on_progress, progress, started: Instant::now(), last_report: None, last_report_bytes: 0, moved: 0, failed_dirs: Vec::new() };
+    let mut engine = Engine { src, dst, options: *options, cancel, on_progress, ask, progress, started: Instant::now(), last_report: None, last_report_bytes: 0, moved: 0, failed_dirs: Vec::new() };
     engine.report(true);
     let outcome = engine.run(&scan.plan);
     engine.progress.phase = match outcome {
@@ -670,6 +726,39 @@ mod tests {
         assert_eq!(run(&src, &dst, with(ConflictPolicy::Overwrite)).files_done, 1);
         assert_eq!(fs::read(&dst).unwrap(), b"nuevo");
         assert!(names(tmp.path()).iter().all(|n| !n.contains("duxpart")));
+    }
+
+    #[test]
+    fn preguntar_cada_conflicto_aplica_la_respuesta_y_cancelar_para() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("origen"), tmp.path().join("destino"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            fs::write(src.join(name), b"nuevo").unwrap();
+            fs::write(dst.join(name), b"viejo!").unwrap();
+        }
+        let options = TransferOptions { conflict: ConflictPolicy::Ask, ..TransferOptions::default() };
+        let mut asked = Vec::new();
+        let summary = transfer_asking(&LocalVfs, &src, &LocalVfs, &dst, &options, &AtomicBool::new(false), &mut |_| {}, &mut |q| {
+            asked.push((q.dst.file_name().unwrap().to_string_lossy().into_owned(), q.src_size, q.dst_size));
+            match asked.len() {
+                1 => ConflictChoice::Overwrite,
+                2 => ConflictChoice::KeepBoth,
+                _ => ConflictChoice::Skip,
+            }
+        })
+        .unwrap();
+        assert_eq!(asked, [("a.txt".to_string(), 5, 6), ("b.txt".to_string(), 5, 6), ("c.txt".to_string(), 5, 6)]);
+        assert_eq!((summary.files_done, summary.skipped), (2, 1));
+        assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"nuevo");
+        assert_eq!(fs::read(dst.join("b.txt")).unwrap(), b"viejo!");
+        assert_eq!(fs::read(dst.join("b (2).txt")).unwrap(), b"nuevo");
+        assert_eq!(fs::read(dst.join("c.txt")).unwrap(), b"viejo!");
+
+        let cancelled = transfer_asking(&LocalVfs, &src, &LocalVfs, &dst, &options, &AtomicBool::new(false), &mut |_| {}, &mut |_| ConflictChoice::Cancel).unwrap();
+        assert_eq!(cancelled.phase, Phase::Cancelled);
+        assert_eq!(fs::read(dst.join("c.txt")).unwrap(), b"viejo!");
     }
 
     #[test]

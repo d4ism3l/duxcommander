@@ -83,6 +83,9 @@ const PAGES: Page[] = [
     id: "behavior", icon: MousePointerClick,
     items: [
       { kind: "select", key: "quick_search", options: ["typing", "ctrl_alt", "off"] },
+      { kind: "select", key: "quick_match", options: ["start", "contains", "end"] },
+      { kind: "bool", key: "quick_highlight" },
+      { kind: "bool", key: "quick_filter" },
       { kind: "bool", key: "enter_opens_with_system" },
       { kind: "bool", key: "space_moves_down" },
       { kind: "select", key: "right_click", options: ["menu", "select"] },
@@ -333,6 +336,7 @@ export function SettingsDialog() {
                 <KeysPage query={q} />
               ) : (
                 <div className="about">
+                  <img className="about-logo" src="/logo-128.png" width={72} height={72} alt="" />
                   <h4>DuxCommander</h4>
                   <p>{t("about.text")}</p>
                   <p className="muted">{t("about.version", { version: "0.1.0" })}</p>

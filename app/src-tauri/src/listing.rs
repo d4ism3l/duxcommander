@@ -23,6 +23,7 @@ pub struct Listing {
     pub remote: Option<RemoteDir>,
 }
 
+#[derive(Clone)]
 pub struct RemoteDir {
     pub conn: std::sync::Arc<crate::remote::RemoteConn>,
     pub inner: PathBuf,
@@ -44,6 +45,7 @@ impl Listing {
     }
 }
 
+#[derive(Clone)]
 pub struct ArchiveDir {
     pub file: PathBuf,
     pub inner: String,
@@ -277,15 +279,60 @@ pub fn page(listing: &Listing, offset: usize, limit: usize) -> Vec<EntryDto> {
     listing.entries.iter().skip(offset).take(limit).map(EntryDto::from).collect()
 }
 
-/// Primera entrada cuyo nombre empieza por `prefix` (sin distinguir mayúsculas), buscando
-/// desde `start` y dando la vuelta.
-pub fn find_prefix(listing: &Listing, prefix: &str, start: usize) -> Option<usize> {
-    let needle = prefix.to_lowercase();
+/// Dónde tiene que estar el texto de la búsqueda rápida dentro del nombre.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchMode {
+    #[default]
+    Start,
+    Contains,
+    End,
+}
+
+fn name_matches(name: &str, needle: &str, mode: MatchMode) -> bool {
+    let name = name.to_lowercase();
+    match mode {
+        MatchMode::Start => name.starts_with(needle),
+        MatchMode::Contains => name.contains(needle),
+        MatchMode::End => name.ends_with(needle),
+    }
+}
+
+/// Primera entrada cuyo nombre casa con `text` según `mode` (sin distinguir mayúsculas),
+/// buscando desde `start` y dando la vuelta.
+pub fn find_match(listing: &Listing, text: &str, mode: MatchMode, start: usize) -> Option<usize> {
+    let needle = text.to_lowercase();
     let n = listing.entries.len();
     if n == 0 || needle.is_empty() {
         return None;
     }
-    (0..n).map(|i| (start + i) % n).find(|&i| listing.entries[i].display.to_lowercase().starts_with(&needle))
+    (0..n).map(|i| (start + i) % n).find(|&i| name_matches(&listing.entries[i].display, &needle, mode))
+}
+
+/// Datos de un listado filtrado; el resto (ruta, tipo) es el del listado del que sale.
+#[derive(Debug, Serialize)]
+pub struct FilteredInfo {
+    pub id: u64,
+    pub total: usize,
+    pub dirs: usize,
+    pub files: usize,
+    pub bytes: u64,
+    pub selected: Vec<u32>,
+    pub cursor: Option<u32>,
+}
+
+/// Publica un listado nuevo con las entradas de `base` que casan con `text` (todas si está
+/// vacío), en el mismo orden, y lleva a él las marcas y el cursor de `carry` por nombre.
+pub fn filter(listings: &Listings, base: &Listing, text: &str, mode: MatchMode, carry: Option<(&Listing, &Carry)>) -> FilteredInfo {
+    let needle = text.to_lowercase();
+    let entries: Vec<Entry> = base.entries.iter().filter(|e| needle.is_empty() || name_matches(&e.display, &needle, mode)).cloned().collect();
+    let dirs = entries.iter().filter(|e| e.is_dir_like()).count();
+    let bytes = entries.iter().map(|e| e.size).sum();
+    let total = entries.len();
+    let listing = Listing { dir: base.dir.clone(), entries, archive: base.archive.clone(), remote: base.remote.clone() };
+    let (selected, cursor) = carry.map(|(old, data)| carry_over(old, &listing, data)).unwrap_or_default();
+    let id = listings.insert(listing);
+    FilteredInfo { id, total, dirs, files: total - dirs, bytes, selected, cursor }
 }
 
 /// Traslada marcas y cursor de un listado a otro de la misma carpeta, por nombre.
@@ -376,9 +423,21 @@ mod tests {
         assert_eq!(rows[3].cat, "text");
 
         assert_eq!(page(&l, 2, 1).len(), 1);
-        assert_eq!(find_prefix(&l, "cam", 0), Some(3));
-        assert_eq!(find_prefix(&l, "a", 2), Some(1));
-        assert_eq!(find_prefix(&l, "nada", 0), None);
+        assert_eq!(find_match(&l, "cam", MatchMode::Start, 0), Some(3));
+        assert_eq!(find_match(&l, "a", MatchMode::Start, 2), Some(1));
+        assert_eq!(find_match(&l, "nada", MatchMode::Start, 0), None);
+        assert_eq!(find_match(&l, "MINO", MatchMode::Contains, 0), Some(3));
+        assert_eq!(find_match(&l, ".txt", MatchMode::End, 0), Some(1));
+        assert_eq!(find_match(&l, "cam", MatchMode::End, 0), None);
+
+        let txt = filter(&listings, &l, ".TXT", MatchMode::End, Some((&l, &Carry { id: info.id, selected: vec![2, 3], cursor: Some(2) })));
+        assert_eq!((txt.total, txt.files, txt.dirs, txt.bytes), (2, 2, 0, 10));
+        assert_eq!((txt.selected.clone(), txt.cursor), (vec![1], Some(1)), "b.txt sigue marcado y con el cursor");
+        let narrowed = listings.get(txt.id).unwrap();
+        let names: Vec<_> = narrowed.entries.iter().map(|e| e.display.as_str()).collect();
+        assert_eq!(names, ["a.txt", "b.txt"]);
+        let all = filter(&listings, &l, "", MatchMode::Start, Some((&narrowed, &Carry { id: txt.id, selected: vec![1], cursor: Some(0) })));
+        assert_eq!((all.total, all.selected, all.cursor), (4, vec![2], Some(1)), "al quitar el filtro vuelven todas y las marcas siguen");
         assert_eq!(index_of(&l, "b.txt"), Some(2));
         assert_eq!(summarize(&l, &[0, 1, 2, 99]), SelectionSummary { bytes: 10, files: 2, dirs: 1 });
 
@@ -448,7 +507,7 @@ mod tests {
         let rows = page(&l, 99_800, 200);
         let paged = t1.elapsed();
         let t2 = std::time::Instant::now();
-        let found = find_prefix(&l, "fichero_099999", 0);
+        let found = find_match(&l, "fichero_099999", MatchMode::Start, 0);
         let searched = t2.elapsed();
         println!("abrir+ordenar 100000: {opened:?}; pagina de 200: {paged:?}; busqueda por prefijo: {searched:?}");
         assert_eq!((info.total, rows.len(), found), (100_000, 200, Some(99_999)));

@@ -1,3 +1,4 @@
+import { useCallback, useState } from "react";
 import { ChevronRight, Folder, FolderArchive, GitBranch, Globe, HardDrive, Home, Lock, Plus, SquareTerminal, Usb, X } from "lucide-react";
 
 import { newTerminal, TermPane } from "../features/term";
@@ -15,6 +16,7 @@ import { TreeView } from "./TreeView";
 import { QuickView } from "./QuickView";
 import { FileList } from "./FileList";
 import { PanelLoading, useDelayed } from "./PanelLoading";
+import { QuickBar, QuickMenu } from "./QuickMenu";
 
 /** Icono del tipo de pestaña: carpeta, comprimido, servidor o terminal (local o SSH). */
 function TabIcon({ tab, label }: { tab: Tab; label: string }) {
@@ -41,6 +43,8 @@ export function Panel({ side }: { side: Side }) {
   const busyText = tab.busy?.text ?? (tab.loading === "nav" ? t("status.loading") : null);
   const showLoading = useDelayed(busyText != null);
   const showBar = useDelayed(tab.loading === "refresh" && !tab.busy, 300);
+  const [quickMenu, setQuickMenu] = useState<{ x: number; y: number } | null>(null);
+  const closeQuickMenu = useCallback(() => setQuickMenu(null), []);
   const gitBranch = useDecor((s) => (listing ? s.byListing[listing.id]?.git?.branch ?? null : null));
 
   return (
@@ -116,7 +120,16 @@ export function Panel({ side }: { side: Side }) {
         </div>
       )}
 
-      <div className="path-bar">
+      <div
+        className="path-bar"
+        title={tab.term ? undefined : t("quick.pathHint")}
+        onContextMenu={(e) => {
+          if (tab.term) return;
+          e.preventDefault();
+          setActiveSide(side);
+          setQuickMenu({ x: e.clientX, y: e.clientY });
+        }}
+      >
         {tab.branch && <span className="branch-badge" title={t("cmd.dux.view.branch")}>{t("panel.branch")}</span>}
         {crumbs.map((c, i) => (
           <span key={c.path} className="crumb-wrap">
@@ -149,9 +162,10 @@ export function Panel({ side }: { side: Side }) {
         ) : (
           <FileList side={side} tab={tab} active={active} />
         )}
-        {!tab.term && !quick && !tab.error && listing?.total === 0 && !showLoading && <div className="panel-message empty muted">{t("status.empty")}</div>}
+        {!tab.term && !quick && !tab.error && listing?.total === 0 && !showLoading && <div className="panel-message empty muted">{t(tab.base ? "quick.noMatch" : "status.empty")}</div>}
         {!quick && showLoading && busyText && <PanelLoading text={busyText} onCancel={tab.busy?.cancel} />}
         {!quick && !showLoading && showBar && <PanelLoading text={t("status.loading")} bar />}
+        {!tab.term && !quick && <QuickBar side={side} tab={tab} />}
       </div>
       </div>
 
@@ -159,8 +173,6 @@ export function Panel({ side }: { side: Side }) {
         <div className="status-line">
           {tab.term ? (
             <span>{t(tab.term.remote ? "term.ssh" : "term.local")} · {safeName(tab.path)}</span>
-          ) : tab.quick ? (
-            <span className="quick">{t("quick.search", { text: tab.quick })}</span>
           ) : (listing?.archive || listing?.remote) && listing.rejected > 0 ? (
             <span className="quick">{t(listing.remote ? "remote.rejected" : "archive.rejected", { count: listing.rejected })}</span>
           ) : busyText && (showLoading || !listing) ? (
@@ -180,6 +192,7 @@ export function Panel({ side }: { side: Side }) {
           {gitBranch && <span className="git-branch" title={t("git.branch", { branch: gitBranch })}><GitBranch size={12} aria-hidden /> {safeName(gitBranch)}</span>}
         </div>
       )}
+      {quickMenu && !tab.term && <QuickMenu side={side} tab={tab} at={quickMenu} onClose={closeQuickMenu} />}
     </section>
   );
 }

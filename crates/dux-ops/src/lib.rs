@@ -70,6 +70,9 @@ pub struct Progress {
     pub bytes_total: u64,
     pub bytes_done: u64,
     pub current: String,
+    /// Bytes copiados y tamaño del fichero en curso (0 y 0 si no es un fichero).
+    pub current_done: u64,
+    pub current_total: u64,
     pub skipped: u64,
     pub errors: Vec<ItemError>,
     /// Errores que no caben en `errors` (se guardan los primeros `MAX_ERRORS`).
@@ -87,6 +90,8 @@ impl Default for Progress {
             bytes_total: 0,
             bytes_done: 0,
             current: String::new(),
+            current_done: 0,
+            current_total: 0,
             skipped: 0,
             errors: Vec::new(),
             errors_dropped: 0,

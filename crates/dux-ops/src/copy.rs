@@ -251,9 +251,12 @@ pub(crate) fn copy_entry(ctx: &mut Ctx<'_>, src: &Path, dst: &Path, conflict: Co
         return Ok(());
     }
     let size = if meta.is_file() { meta.len() } else { 0 };
+    ctx.progress.current_done = 0;
+    ctx.progress.current_total = size;
     let settled = |ctx: &mut Ctx<'_>| {
         ctx.progress.files_done += 1;
         ctx.progress.bytes_done += size;
+        ctx.progress.current_done = size;
         ctx.emit();
     };
     if let Some((done_dst, stamp, overwrote)) = already_copied(ctx, src, dst, &meta) {
@@ -684,6 +687,7 @@ fn write_temp(ctx: &mut Ctx<'_>, src: &Path, tmp: &Path, meta: &Metadata, offset
             pos = offset;
         }
         ctx.progress.bytes_done += offset;
+        ctx.progress.current_done = offset;
         ctx.reused_bytes += offset;
         ctx.log(Rec::Part { src: src.to_path_buf(), bytes: offset });
     }
@@ -713,6 +717,7 @@ fn write_temp(ctx: &mut Ctx<'_>, src: &Path, tmp: &Path, meta: &Metadata, offset
         }
         pos += n as u64;
         ctx.progress.bytes_done += n as u64;
+        ctx.progress.current_done = pos;
         ctx.emit();
         since_checkpoint += n as u64;
         if ctx.journal.is_some() && since_checkpoint >= ctx.checkpoint {
