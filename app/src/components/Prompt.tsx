@@ -45,20 +45,24 @@ export function ConnPromptDialog() {
 
   return (
     <dialog {...dialog} className="dialog prompt-dialog" aria-label={t("prompt.title")}>
-      {current && current.kind === "host_key" && (
+      {current && (current.kind === "host_key" || current.kind === "tls_cert") && (
         <div className="prompt">
           <header className="settings-head">
             <ShieldAlert size={18} aria-hidden />
-            <h3>{t("prompt.hostKey.title")}</h3>
+            <h3>{t(current.kind === "tls_cert" ? "prompt.tlsCert.title" : "prompt.hostKey.title")}</h3>
           </header>
-          <p>{t("prompt.hostKey.text", { host: safeName(who) })}</p>
+          <p>{t(current.kind === "tls_cert" ? "prompt.tlsCert.text" : "prompt.hostKey.text", { host: safeName(who) })}</p>
           <dl className="prompt-key">
-            <dt>{t("prompt.hostKey.type")}</dt>
-            <dd>{safeName(current.key_type)}</dd>
+            {current.key_type && (
+              <>
+                <dt>{t("prompt.hostKey.type")}</dt>
+                <dd>{safeName(current.key_type)}</dd>
+              </>
+            )}
             <dt>{t("prompt.hostKey.fingerprint")}</dt>
             <dd><code>{safeName(current.fingerprint)}</code></dd>
           </dl>
-          <p className="muted">{t("prompt.hostKey.check")}</p>
+          <p className="muted">{t(current.kind === "tls_cert" ? "prompt.tlsCert.check" : "prompt.hostKey.check")}</p>
           <footer className="dialog-actions">
             <button type="button" className="btn" onClick={() => reply({ decision: "reject" })} autoFocus>{t("prompt.hostKey.reject")}</button>
             <span style={{ flex: 1 }} />
@@ -67,7 +71,7 @@ export function ConnPromptDialog() {
           </footer>
         </div>
       )}
-      {current && current.kind !== "host_key" && (
+      {current && current.kind !== "host_key" && current.kind !== "tls_cert" && (
         <form
           className="prompt"
           onSubmit={(e) => {

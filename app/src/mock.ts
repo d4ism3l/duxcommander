@@ -21,6 +21,10 @@ let mockSsh: import("./ipc").SshConn[] = [
   { id: "c-demo", name: "Servidor demo", host: "servidor.local", port: 22, user: "demo", auth: "password", key_path: "", initial_dir: "", group: "Pruebas" },
   { id: "c-caido", name: "Servidor caído", host: "caido.example", port: 2222, user: "root", auth: "agent", key_path: "", initial_dir: "", group: "" },
 ];
+let mockFtp: import("./ipc").FtpConn[] = [
+  { id: "ftp-demo", name: "Web corporativa", host: "ftp.demo.local", port: 21, user: "web", tls: "explicit", passive: true, initial_dir: "/public_html", pinned: "" },
+  { id: "ftp-anon", name: "Réplica pública", host: "mirror.demo.local", port: 21, user: "", tls: "none", passive: true, initial_dir: "/pub", pinned: "" },
+];
 const mockKnownHosts = new Set<string>();
 const mockRemotes = new Map<string, string>();
 const mockPrompts = new Map<number, (a: import("./ipc").PromptAnswer) => void>();
@@ -122,6 +126,7 @@ export const mockBackend: Backend = {
     if (path.includes("prohibido")) throw "permission_denied";
     const remote = /^(sftp|ftps?):\/\/[^/]+/.exec(path);
     if (remote && !mockRemotes.has(remote[0])) throw "remote_not_connected";
+    if (remote || path.endsWith("/enorme")) await new Promise((r) => setTimeout(r, remote ? 700 : 900));
     if (/secreto[^/]*\.zip/.test(path) && target.password !== "1234") throw target.password ? "bad_password" : "need_password";
     path = path.replace(/\/+$/, "") || "/";
     let entries = generate(path);
@@ -473,6 +478,7 @@ export const mockBackend: Backend = {
     if (!c) throw "catalog_not_found";
     if (c.host.includes("caido")) throw "unreachable";
     const authority = c.port === 22 ? `sftp://${c.user}@${c.host}` : `sftp://${c.user}@${c.host}:${c.port}`;
+    await new Promise((r) => setTimeout(r, c.host.includes("caido") ? 2500 : 900));
     if (!mockKnownHosts.has(c.host)) {
       const decision = await mockAsk({ kind: "host_key", host: c.host, port: c.port, key_type: "ssh-ed25519", fingerprint: "SHA256:q9Xb3kG0fVdemoKEYdemoKEYdemoKEY1234567890" });
       if (!decision || decision.cancel || decision.decision === "reject" || !decision.decision) throw "host_key_rejected";
@@ -485,6 +491,38 @@ export const mockBackend: Backend = {
     }
     mockRemotes.set(authority, c.name);
     return { authority, label: c.name, home: `${authority}${c.initial_dir || `/home/${c.user}`}`, closed: false };
+  },
+  async ftpCatalog() {
+    return mockFtp.map((c) => ({ ...c }));
+  },
+  async ftpSave(conn) {
+    if (!conn.host.trim()) throw "invalid_profile:host";
+    if (conn.id) mockFtp = mockFtp.map((c) => (c.id === conn.id ? { ...conn, pinned: c.host === conn.host && c.port === conn.port && c.tls === conn.tls ? conn.pinned : "" } : c));
+    else mockFtp.push({ ...conn, id: `ftp-${++nextId}` });
+    return this.ftpCatalog();
+  },
+  async ftpDelete(id) {
+    mockFtp = mockFtp.filter((c) => c.id !== id);
+    return this.ftpCatalog();
+  },
+  async ftpConnect(id) {
+    const c = mockFtp.find((x) => x.id === id);
+    if (!c) throw "catalog_not_found";
+    await new Promise((r) => setTimeout(r, 900));
+    const scheme = c.tls === "none" ? "ftp" : "ftps";
+    const authority = `${scheme}://${c.user ? `${c.user}@` : ""}${c.host}${c.port === (c.tls === "implicit" ? 990 : 21) ? "" : `:${c.port}`}`;
+    if (c.tls !== "none" && !c.pinned) {
+      const a = await mockAsk({ kind: "tls_cert", host: c.host, port: c.port, fingerprint: "3f9a".repeat(16) });
+      if (!a || a.cancel || !a.decision || a.decision === "reject") throw "tls_rejected";
+      if (a.decision === "save") c.pinned = "3f9a".repeat(16);
+    }
+    if (c.user) {
+      const a = await mockAsk({ kind: "password", host: c.host, port: c.port, user: c.user });
+      if (!a || a.cancel) throw "password_unavailable";
+      if (a.secrets?.[0] !== "demo") throw "auth_failed";
+    }
+    mockRemotes.set(authority, c.name);
+    return { authority, label: c.name, home: `${authority}${c.initial_dir || "/"}`, closed: false };
   },
   async sshCancel() {
     for (const r of mockPrompts.values()) r({ cancel: true });

@@ -1,65 +1,111 @@
-import { useEffect, useState } from "react";
-import { Download, Pencil, Plug, PlugZap, Plus, Server, Trash2, Unplug } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, Download, Globe, Pencil, PlugZap, Plus, Server, Settings2, Trash2, Unplug } from "lucide-react";
 
 import { errorText } from "../errors";
 import { safeName } from "../format";
-import { api, type RemoteInfo, type SshConn } from "../ipc";
-import { goTo, usePanels } from "../store/panels";
-import { useT } from "../store/settings";
+import { api, type FtpConn, type RemoteInfo, type SshConn } from "../ipc";
+import { goTo, setBusy, usePanels, type Side } from "../store/panels";
+import type { Translate } from "../i18n";
+import { useSettings, useT } from "../store/settings";
+import { keysOf } from "../commands";
 import { toast, useUi } from "../store/ui";
 import { useDialog } from "./Chrome";
 
-const EMPTY: SshConn = { id: "", name: "", host: "", port: 22, user: "", auth: "agent", key_path: "", initial_dir: "", group: "" };
+type Kind = "ssh" | "ftp";
+type Conn = SshConn | FtpConn;
 
-/** Catálogo de conexiones SSH: elegir, crear, editar, importar y conectar en el panel activo. */
+const EMPTY_SSH: SshConn = { id: "", name: "", host: "", port: 22, user: "", auth: "agent", key_path: "", initial_dir: "", group: "" };
+const EMPTY_FTP: FtpConn = { id: "", name: "", host: "", port: 21, user: "", tls: "explicit", passive: true, initial_dir: "", pinned: "" };
+const FTP_PORT = { explicit: 21, implicit: 990, none: 21 } as const;
+
+/**
+ * Conecta y abre la carpeta inicial en el panel `side`. Mientras tanto la pestaña muestra
+ * «Conectando a…» con su esqueleto y un botón para cancelar; los errores salen como aviso.
+ */
+export async function connectInPanel(side: Side, kind: Kind, conn: { id: string; name: string }, t: Translate): Promise<void> {
+  let cancelled = false;
+  setBusy(side, {
+    text: t("remote.connecting", { name: safeName(conn.name) }),
+    cancel: () => {
+      cancelled = true;
+      setBusy(side, null);
+      void api.sshCancel(conn.id);
+    },
+  });
+  try {
+    const info = kind === "ssh" ? await api.sshConnect(conn.id) : await api.ftpConnect(conn.id);
+    if (cancelled) return;
+    setBusy(side, null);
+    await goTo(side, info.home);
+  } catch (e) {
+    if (cancelled) return;
+    setBusy(side, null);
+    toast(errorText(t, e), "error");
+  }
+}
+
+/** Conexiones SSH/SFTP y FTP/FTPS: elegir, crear, editar y conectar en el panel activo. */
 export function RemoteDialog() {
   const t = useT();
   const open = useUi((s) => s.remoteOpen);
   const close = () => useUi.setState({ remoteOpen: false });
-  const dialog = useDialog(open, close);
+  const dialog = useDialog(open !== false, close);
   const side = usePanels((s) => s.activeSide);
-  const [list, setList] = useState<SshConn[]>([]);
+  const [kind, setKind] = useState<Kind>("ssh");
+  const [ssh, setSsh] = useState<SshConn[]>([]);
+  const [ftp, setFtp] = useState<FtpConn[]>([]);
   const [active, setActive] = useState<RemoteInfo[]>([]);
-  const [edit, setEdit] = useState<SshConn | null>(null);
-  const [connecting, setConnecting] = useState<string | null>(null);
+  const [edit, setEdit] = useState<Conn | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const reload = () => {
-    api.sshCatalog().then(setList).catch((e) => setError(errorText(t, e)));
+    api.sshCatalog().then(setSsh).catch((e) => setError(errorText(t, e)));
+    api.ftpCatalog().then(setFtp).catch((e) => setError(errorText(t, e)));
     api.remoteList().then(setActive).catch(() => undefined);
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (open === false) return;
+    setKind(open);
     setEdit(null);
     setError(null);
     reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  const connect = async (c: SshConn) => {
-    setConnecting(c.id);
+  const switchKind = (k: Kind) => {
+    setKind(k);
+    setEdit(null);
     setError(null);
-    try {
-      const info = await api.sshConnect(c.id);
-      close();
-      await goTo(side, info.home);
-    } catch (e) {
-      setError(errorText(t, e));
-    } finally {
-      setConnecting(null);
-    }
+  };
+
+  const connect = (c: Conn) => {
+    close();
+    void connectInPanel(side, kind, c, t);
   };
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!edit) return;
     try {
-      setList(await api.sshSave({ ...edit, port: Number(edit.port) || 22 }));
+      if (kind === "ssh") setSsh(await api.sshSave({ ...(edit as SshConn), port: Number(edit.port) || 22 }));
+      else {
+        const f = edit as FtpConn;
+        setFtp(await api.ftpSave({ ...f, port: Number(f.port) || FTP_PORT[f.tls] }));
+      }
       setEdit(null);
       setError(null);
     } catch (err) {
       setError(errorText(t, err));
+    }
+  };
+
+  const remove = async (c: Conn) => {
+    try {
+      if (kind === "ssh") setSsh(await api.sshDelete(c.id));
+      else setFtp(await api.ftpDelete(c.id));
+    } catch (e) {
+      setError(errorText(t, e));
     }
   };
 
@@ -73,47 +119,106 @@ export function RemoteDialog() {
     }
   };
 
-  const groups = [...new Set(list.map((c) => c.group))].sort((a, b) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b)));
-  const field = (key: keyof SshConn, label: string, extra: React.InputHTMLAttributes<HTMLInputElement> = {}) =>
+  const field = (key: string, label: string, extra: React.InputHTMLAttributes<HTMLInputElement> = {}) =>
     edit && (
       <label className="field">
         <span>{label}</span>
-        <input value={String(edit[key])} onChange={(e) => setEdit({ ...edit, [key]: e.target.value })} {...extra} />
+        <input value={String((edit as unknown as Record<string, unknown>)[key] ?? "")} onChange={(e) => setEdit({ ...edit, [key]: e.target.value } as Conn)} {...extra} />
       </label>
     );
 
+  const sshForm = (c: SshConn) => (
+    <>
+      {field("name", t("ssh.f.name"), { required: true, maxLength: 200, autoFocus: true })}
+      {field("host", t("ssh.f.host"), { required: true, maxLength: 253, spellCheck: false })}
+      {field("port", t("ssh.f.port"), { type: "number", min: 1, max: 65535 })}
+      {field("user", t("ssh.f.user"), { required: true, maxLength: 128, spellCheck: false })}
+      <label className="field">
+        <span>{t("ssh.f.auth")}</span>
+        <select value={c.auth} onChange={(e) => setEdit({ ...c, auth: e.target.value as SshConn["auth"] })}>
+          {(["agent", "key_file", "password", "keyboard_interactive"] as const).map((a) => (
+            <option key={a} value={a}>{t(`ssh.auth.${a}`)}</option>
+          ))}
+        </select>
+      </label>
+      {c.auth === "key_file" && field("key_path", t("ssh.f.key"), { required: true, maxLength: 4096, placeholder: "~/.ssh/id_ed25519", spellCheck: false })}
+      {field("initial_dir", t("ssh.f.dir"), { maxLength: 4096, placeholder: t("ssh.f.dir.hint"), spellCheck: false })}
+      {field("group", t("ssh.f.group"), { maxLength: 64 })}
+    </>
+  );
+
+  const ftpForm = (c: FtpConn) => (
+    <>
+      {field("name", t("ssh.f.name"), { required: true, maxLength: 128, autoFocus: true })}
+      {field("host", t("ssh.f.host"), { required: true, maxLength: 253, spellCheck: false })}
+      <label className="field">
+        <span>{t("ftp.f.tls")}</span>
+        <select
+          value={c.tls}
+          onChange={(e) => {
+            const tls = e.target.value as FtpConn["tls"];
+            setEdit({ ...c, tls, port: Number(c.port) === FTP_PORT[c.tls] ? FTP_PORT[tls] : c.port });
+          }}
+        >
+          {(["explicit", "implicit", "none"] as const).map((m) => (
+            <option key={m} value={m}>{t(`ftp.tls.${m}`)}</option>
+          ))}
+        </select>
+      </label>
+      {field("port", t("ssh.f.port"), { type: "number", min: 1, max: 65535 })}
+      {field("user", t("ssh.f.user"), { maxLength: 255, spellCheck: false, placeholder: t("ftp.f.anonymous") })}
+      {field("initial_dir", t("ssh.f.dir"), { maxLength: 4096, placeholder: t("ftp.f.dir.hint"), spellCheck: false, pattern: "/.*" })}
+      <label className="remote-check">
+        <input type="checkbox" checked={c.passive} onChange={(e) => setEdit({ ...c, passive: e.target.checked })} />
+        <span>{t("ftp.f.passive")}</span>
+      </label>
+      {c.pinned && (
+        <div className="field remote-pin">
+          <span>{t("ftp.f.pinned")}</span>
+          <code>{safeName(c.pinned)}</code>
+          <button type="button" className="btn ghost" onClick={() => setEdit({ ...c, pinned: "" })}>{t("ftp.f.unpin")}</button>
+        </div>
+      )}
+      {c.tls === "none" && <p className="field-error remote-note" role="alert">{t("ftp.plainWarning")}</p>}
+    </>
+  );
+
+  const list: Conn[] = kind === "ssh" ? ssh : ftp;
+  const groupOf = (c: Conn) => ("group" in c ? c.group : "");
+  const groups = [...new Set(list.map(groupOf))].sort((a, b) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b)));
+  const scheme = kind === "ssh" ? "sftp://" : "ftp";
+  const describe = (c: Conn) =>
+    "auth" in c
+      ? `${c.user}@${c.host}${c.port === 22 ? "" : `:${c.port}`} · ${t(`ssh.auth.${c.auth}`)}`
+      : `${c.user ? `${c.user}@` : ""}${c.host}${c.port === FTP_PORT[c.tls] ? "" : `:${c.port}`} · ${t(`ftp.tls.${c.tls}`)}`;
+
   return (
-    <dialog {...dialog} className="dialog remote-dialog" aria-label={t("ssh.title")}>
-      {open && (
+    <dialog {...dialog} className="dialog remote-dialog" aria-label={t("remote.title")}>
+      {open !== false && (
         <div className="remote">
-          <header className="settings-head">
-            <h3>{t("ssh.title")}</h3>
+          <header className="settings-head remote-head">
+            <h3>{t("remote.title")}</h3>
             <span style={{ flex: 1 }} />
-            <button type="button" className="btn" onClick={() => void importConfig()} title={t("ssh.import.hint")}>
-              <Download size={14} aria-hidden /> {t("ssh.import")}
-            </button>
-            <button type="button" className="btn" onClick={() => setEdit({ ...EMPTY })} autoFocus>
+            {kind === "ssh" && (
+              <button type="button" className="btn" onClick={() => void importConfig()} title={t("ssh.import.hint")}>
+                <Download size={14} aria-hidden /> {t("ssh.import")}
+              </button>
+            )}
+            <button type="button" className="btn" onClick={() => setEdit(kind === "ssh" ? { ...EMPTY_SSH } : { ...EMPTY_FTP })} autoFocus>
               <Plus size={14} aria-hidden /> {t("ssh.new")}
             </button>
           </header>
+          <div className="seg remote-tabs" role="tablist">
+            {(["ssh", "ftp"] as const).map((k) => (
+              <button key={k} type="button" role="tab" aria-selected={kind === k} data-on={kind === k || undefined} onClick={() => switchKind(k)}>
+                {t(`remote.tab.${k}`)}
+              </button>
+            ))}
+          </div>
           {error && <p className="field-error" role="alert">{error}</p>}
           {edit ? (
             <form className="remote-form" onSubmit={save}>
-              {field("name", t("ssh.f.name"), { required: true, maxLength: 200, autoFocus: true })}
-              {field("host", t("ssh.f.host"), { required: true, maxLength: 253, spellCheck: false })}
-              {field("port", t("ssh.f.port"), { type: "number", min: 1, max: 65535 })}
-              {field("user", t("ssh.f.user"), { required: true, maxLength: 128, spellCheck: false })}
-              <label className="field">
-                <span>{t("ssh.f.auth")}</span>
-                <select value={edit.auth} onChange={(e) => setEdit({ ...edit, auth: e.target.value as SshConn["auth"] })}>
-                  {(["agent", "key_file", "password", "keyboard_interactive"] as const).map((a) => (
-                    <option key={a} value={a}>{t(`ssh.auth.${a}`)}</option>
-                  ))}
-                </select>
-              </label>
-              {edit.auth === "key_file" && field("key_path", t("ssh.f.key"), { required: true, maxLength: 4096, placeholder: "~/.ssh/id_ed25519", spellCheck: false })}
-              {field("initial_dir", t("ssh.f.dir"), { maxLength: 4096, placeholder: t("ssh.f.dir.hint"), spellCheck: false })}
-              {field("group", t("ssh.f.group"), { maxLength: 64 })}
+              {"auth" in edit ? sshForm(edit) : ftpForm(edit)}
               <p className="muted remote-note">{t("ssh.noSecrets")}</p>
               <footer className="dialog-actions">
                 <button type="button" className="btn" onClick={() => setEdit(null)}>{t("common.cancel")}</button>
@@ -122,19 +227,23 @@ export function RemoteDialog() {
             </form>
           ) : (
             <div className="remote-list">
-              {active.length > 0 && (
+              {active.some((r) => r.authority.startsWith(scheme)) && (
                 <section>
                   <h4>{t("ssh.active")}</h4>
-                  {active.map((r) => (
-                    <div key={r.authority} className="fav-row">
-                      <button type="button" className="fav-go" onClick={() => { close(); void goTo(side, r.home); }}>
-                        <PlugZap size={16} aria-hidden />
-                        <span>{safeName(r.label)}</span>
-                        <span className="palette-id">{safeName(r.authority)}</span>
+                  {active.filter((r) => r.authority.startsWith(scheme)).map((r) => (
+                    <div key={r.authority} className="remote-row" data-live>
+                      <button type="button" className="remote-go" onClick={() => { close(); void goTo(side, r.home); }}>
+                        <PlugZap size={18} aria-hidden />
+                        <span className="remote-text">
+                          <span className="remote-name">{safeName(r.label)}</span>
+                          <span className="remote-sub">{safeName(r.authority)}</span>
+                        </span>
                       </button>
-                      <button type="button" className="btn ghost" title={t("cmd.dux.remote.disconnect")} aria-label={t("cmd.dux.remote.disconnect")} onClick={() => api.remoteDisconnect(r.authority).then(reload)}>
-                        <Unplug size={14} aria-hidden />
-                      </button>
+                      <span className="remote-actions">
+                        <button type="button" className="btn ghost icon" title={t("cmd.dux.remote.disconnect")} aria-label={t("cmd.dux.remote.disconnect")} onClick={() => api.remoteDisconnect(r.authority).then(reload)}>
+                          <Unplug size={15} aria-hidden />
+                        </button>
+                      </span>
                     </div>
                   ))}
                 </section>
@@ -143,25 +252,23 @@ export function RemoteDialog() {
               {groups.map((g) => (
                 <section key={g || "_"}>
                   {groups.length > 1 && <h4>{g ? safeName(g) : t("ssh.noGroup")}</h4>}
-                  {list.filter((c) => c.group === g).map((c) => (
-                    <div key={c.id} className="fav-row">
-                      <button type="button" className="fav-go" disabled={connecting != null} onClick={() => void connect(c)}>
-                        {connecting === c.id ? <Plug size={16} aria-hidden className="pulse" /> : <Server size={16} aria-hidden />}
-                        <span>{safeName(c.name)}</span>
-                        <span className="palette-id">{safeName(`${c.user}@${c.host}${c.port === 22 ? "" : `:${c.port}`}`)} · {t(`ssh.auth.${c.auth}`)}</span>
+                  {list.filter((c) => groupOf(c) === g).map((c) => (
+                    <div key={c.id} className="remote-row">
+                      <button type="button" className="remote-go" title={t("remote.connect")} onClick={() => connect(c)}>
+                        <Server size={18} aria-hidden />
+                        <span className="remote-text">
+                          <span className="remote-name">{safeName(c.name)}</span>
+                          <span className="remote-sub">{safeName(describe(c))}</span>
+                        </span>
                       </button>
-                      {connecting === c.id ? (
-                        <button type="button" className="btn" onClick={() => api.sshCancel(c.id)}>{t("common.cancel")}</button>
-                      ) : (
-                        <>
-                          <button type="button" className="btn ghost" title={t("ssh.edit")} aria-label={t("ssh.edit")} onClick={() => setEdit({ ...c })}>
-                            <Pencil size={14} aria-hidden />
-                          </button>
-                          <button type="button" className="btn ghost" title={t("ssh.delete")} aria-label={t("ssh.delete")} onClick={() => api.sshDelete(c.id).then(setList).catch((e) => setError(errorText(t, e)))}>
-                            <Trash2 size={14} aria-hidden />
-                          </button>
-                        </>
-                      )}
+                      <span className="remote-actions">
+                        <button type="button" className="btn ghost icon" title={t("ssh.edit")} aria-label={t("ssh.edit")} onClick={() => setEdit({ ...c })}>
+                          <Pencil size={15} aria-hidden />
+                        </button>
+                        <button type="button" className="btn ghost icon danger" title={t("ssh.delete")} aria-label={t("ssh.delete")} onClick={() => void remove(c)}>
+                          <Trash2 size={15} aria-hidden />
+                        </button>
+                      </span>
                     </div>
                   ))}
                 </section>
@@ -171,5 +278,124 @@ export function RemoteDialog() {
         </div>
       )}
     </dialog>
+  );
+}
+
+/**
+ * Botón de la barra de herramientas: conectar con un servidor guardado, ir a uno conectado o
+ * desconectarlo, y abrir el catálogo de SSH o de FTP.
+ */
+export function RemoteMenu() {
+  const t = useT();
+  const open = useUi((s) => s.openMenu === "remote");
+  const side = usePanels((s) => s.activeSide);
+  const ref = useRef<HTMLDivElement>(null);
+  const [ssh, setSsh] = useState<SshConn[]>([]);
+  const [ftp, setFtp] = useState<FtpConn[]>([]);
+  const [active, setActive] = useState<RemoteInfo[]>([]);
+  const close = () => useUi.setState({ openMenu: null });
+
+  useEffect(() => {
+    if (!open) return;
+    api.sshCatalog().then(setSsh).catch(() => setSsh([]));
+    api.ftpCatalog().then(setFtp).catch(() => setFtp([]));
+    api.remoteList().then(setActive).catch(() => setActive([]));
+    const outside = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) close();
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("mousedown", outside);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("mousedown", outside);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+
+  const connect = (kind: Kind, conn: Conn) => {
+    close();
+    void connectInPanel(side, kind, conn, t);
+  };
+
+  const item = (key: string, label: React.ReactNode, sub: string, onClick: () => void, extra?: React.ReactNode) => (
+    <div key={key} className="remote-menu-row">
+      <button type="button" role="menuitem" className="menu-item" onClick={onClick}>
+        <span className="remote-text">
+          <span className="remote-name">{label}</span>
+          {sub && <span className="remote-sub">{sub}</span>}
+        </span>
+      </button>
+      {extra}
+    </div>
+  );
+
+  const key = keysOf("dux.remote.menu", useSettings.getState().settings.keys)[0];
+  const title = `${t("cmd.dux.remote.menu")}${key ? ` (${key})` : ""}`;
+  return (
+    <div className="menu remote-menu" ref={ref}>
+      <button
+        type="button"
+        className="tool tool-wide"
+        title={title}
+        aria-label={title}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        data-on={open || undefined}
+        onClick={() => useUi.setState({ openMenu: open ? null : "remote" })}
+      >
+        <Globe size={17} strokeWidth={1.75} aria-hidden />
+        <ChevronDown size={12} aria-hidden />
+      </button>
+      {open && (
+        <div className="menu-popup remote-popup" role="menu" aria-label={title}>
+          {active.length > 0 && (
+            <>
+              <div className="menu-group">{t("ssh.active")}</div>
+              {active.map((r) =>
+                item(
+                  r.authority,
+                  <><PlugZap size={14} aria-hidden /> {safeName(r.label)}</>,
+                  safeName(r.authority),
+                  () => {
+                    close();
+                    void goTo(side, r.home);
+                  },
+                  <button
+                    type="button"
+                    className="btn ghost icon"
+                    title={t("cmd.dux.remote.disconnect")}
+                    aria-label={`${t("cmd.dux.remote.disconnect")} ${safeName(r.label)}`}
+                    onClick={() => api.remoteDisconnect(r.authority).then(() => api.remoteList().then(setActive))}
+                  >
+                    <Unplug size={14} aria-hidden />
+                  </button>,
+                ),
+              )}
+              <div className="menu-sep" role="separator" />
+            </>
+          )}
+          {(["ssh", "ftp"] as const).map((k) => {
+            const list: Conn[] = k === "ssh" ? ssh : ftp;
+            return (
+              <div key={k}>
+                <div className="menu-group">{t(`remote.tab.${k}`)}</div>
+                {list.length === 0 && <div className="menu-empty">{t("ssh.empty")}</div>}
+                {list.map((c) => item(`${k}-${c.id}`, safeName(c.name), safeName(`${c.user ? `${c.user}@` : ""}${c.host}`), () => connect(k, c)))}
+              </div>
+            );
+          })}
+          <div className="menu-sep" role="separator" />
+          <button type="button" role="menuitem" className="menu-item" onClick={() => useUi.setState({ openMenu: null, remoteOpen: "ssh" })}>
+            <span><Settings2 size={14} aria-hidden /> {t("remote.manage.ssh")}</span>
+          </button>
+          <button type="button" role="menuitem" className="menu-item" onClick={() => useUi.setState({ openMenu: null, remoteOpen: "ftp" })}>
+            <span><Settings2 size={14} aria-hidden /> {t("remote.manage.ftp")}</span>
+            <span className="menu-key">Ctrl+F</span>
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

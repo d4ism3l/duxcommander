@@ -10,6 +10,7 @@ import { errorText } from "../errors";
 import { activeTab, goTo, usePanels } from "../store/panels";
 import { isDark, useSettings, useT } from "../store/settings";
 import { toast, useUi } from "../store/ui";
+import { RemoteMenu } from "./Remote";
 
 export function MenuBar() {
   const t = useT();
@@ -18,7 +19,7 @@ export function MenuBar() {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !MENUS.some((m) => m.id === open)) return;
     const close = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) useUi.setState({ openMenu: null });
     };
@@ -164,6 +165,7 @@ export function Toolbar() {
       <span className="tool-sep" />
       <ToolButton id="dux.search.files" icon={Search} />
       <ToolButton id="dux.term.new" icon={SquareTerminal} />
+      <RemoteMenu />
       <span className="tool-spacer" />
       <ToolButton id="dux.app.palette" icon={CommandIcon} />
       <ToolButton id="dux.theme.nextPalette" icon={Palette} />

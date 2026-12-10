@@ -13,7 +13,10 @@ export interface Tab {
   key: number;
   path: string;
   listing: ListingInfo | null;
-  loading: boolean;
+  /** `nav` al abrir otra carpeta, `refresh` al releer la misma. */
+  loading: false | "nav" | "refresh";
+  /** Trabajo previo a la carga (conectar con un servidor) con su texto y cómo cancelarlo. */
+  busy: { text: string; cancel?: () => void } | null;
   error: string | null;
   /** Fila con el cursor, contando la fila «..» si se muestra. */
   cursor: number;
@@ -54,7 +57,7 @@ const pending = new Set<string>();
 function newTab(path: string): Tab {
   const p = useSettings.getState().settings.panels;
   return {
-    key: nextTabKey++, path, listing: null, loading: false, error: null, cursor: 0,
+    key: nextTabKey++, path, listing: null, loading: false, busy: null, error: null, cursor: 0,
     selected: new Set(), summary: EMPTY_SUMMARY, sort: p.sort, descending: p.descending,
     history: [], historyPos: -1, pagesVersion: 0, quick: "", view: "full", locked: false, branch: false,
   };
@@ -162,7 +165,8 @@ export async function navigate(side: Side, tabKey: number, target: OpenTarget, o
   }
   const token = (seq.get(tabKey) ?? 0) + 1;
   seq.set(tabKey, token);
-  patchTab(side, tabKey, { loading: true, error: null, quick: "" });
+  const sameDir = target.path != null && target.path === tab.path && tab.listing != null;
+  patchTab(side, tabKey, { loading: opts.keepCursor && sameDir ? "refresh" : "nav", error: null, quick: "" });
   try {
     const old = tab.listing?.id;
     const offsetBefore = hasParentRow(tab) ? 1 : 0;
@@ -315,6 +319,11 @@ export async function restoreSelection(side: Side): Promise<number> {
 
 export function goTo(side: Side, path: string): Promise<boolean> {
   return navigate(side, activeTab(side).key, { path });
+}
+
+/** Marca la pestaña activa como ocupada (p. ej. conectando) o la libera con `null`. */
+export function setBusy(side: Side, busy: Tab["busy"]): void {
+  patchTab(side, activeTab(side).key, { busy, ...(busy ? { error: null } : {}) });
 }
 
 export function refresh(side: Side): Promise<boolean> {

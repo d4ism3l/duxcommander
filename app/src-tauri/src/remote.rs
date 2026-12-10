@@ -33,12 +33,29 @@ pub struct RemoteConn {
     pub label: String,
     pub home: PathBuf,
     pub vfs: Arc<dyn Vfs>,
-    session: Option<Session>,
+    link: Link,
+}
+
+/// Lo que mantiene viva la conexión y sabe cerrarla.
+enum Link {
+    Ssh(Session),
+    /// El proveedor FTP repone solo las conexiones caídas; se guarda para cerrarlas.
+    Ftp(Arc<dux_ftp::FtpVfs>),
 }
 
 impl RemoteConn {
     pub fn is_closed(&self) -> bool {
-        self.session.as_ref().is_some_and(Session::is_closed)
+        match &self.link {
+            Link::Ssh(session) => session.is_closed(),
+            Link::Ftp(_) => false,
+        }
+    }
+
+    fn close(&self) {
+        match &self.link {
+            Link::Ssh(session) => session.close(),
+            Link::Ftp(ftp) => ftp.disconnect(),
+        }
     }
 
     /// Ruta virtual de una ruta del servidor.
@@ -125,9 +142,7 @@ impl Remotes {
     pub fn disconnect(&self, authority: &str) -> bool {
         match self.conns.lock().unwrap().remove(authority) {
             Some(conn) => {
-                if let Some(s) = &conn.session {
-                    s.close();
-                }
+                conn.close();
                 true
             }
             None => false,
@@ -170,7 +185,42 @@ impl Remotes {
             Some(dir) => sftp.resolve_dir(Path::new(dir)).or_else(|_| sftp.home_dir()).map_err(|e| e.code())?,
             None => sftp.home_dir().unwrap_or_else(|_| PathBuf::from("/")),
         };
-        let remote = Arc::new(RemoteConn { authority: authority.clone(), label: conn.name.clone(), home, vfs: Arc::new(sftp), session: Some(session) });
+        let remote = Arc::new(RemoteConn { authority: authority.clone(), label: conn.name.clone(), home, vfs: Arc::new(sftp), link: Link::Ssh(session) });
+        let info = ConnInfo { authority: authority.clone(), label: remote.label.clone(), home: remote.virtual_path(&remote.home), closed: false };
+        self.conns.lock().unwrap().insert(authority, remote);
+        Ok(info)
+    }
+
+    /// Conecta por FTP o FTPS con el perfil `id`. Si el certificado no valida, pregunta si se
+    /// confía en su huella (solo esta vez o fijándola en el perfil); una huella fijada que no
+    /// coincide nunca se pregunta: es un error.
+    pub fn connect_ftp(self: &Arc<Self>, app: &AppHandle, catalog: &FtpCatalog, id: &str) -> Result<ConnInfo, String> {
+        let mut profile = catalog.store.lock().unwrap().get(id).cloned().ok_or("catalog_not_found")?;
+        let authority = ftp_authority(&profile);
+        if let Ok(existing) = self.get(&authority) {
+            return Ok(ConnInfo { authority, label: existing.label.clone(), home: existing.virtual_path(&existing.home), closed: false });
+        }
+        let password: Arc<dyn dux_ftp::PasswordSource> = Arc::new(UiPassword { app: app.clone(), remotes: self.clone(), cached: Mutex::new(None) });
+        let vfs = loop {
+            match dux_ftp::FtpVfs::connect(profile.clone(), dux_ftp::FtpOptions::default(), password.clone()) {
+                Ok(vfs) => break vfs,
+                Err(dux_ftp::FtpError::TlsUntrusted { fingerprint }) if profile.pinned_fingerprint.is_none() => {
+                    let request = PromptRequest { kind: "tls_cert", host: profile.host.clone(), port: profile.port, fingerprint: fingerprint.clone(), ..PromptRequest::default() };
+                    match self.ask(app, request).and_then(|a| a.decision).as_deref() {
+                        Some("save") => {
+                            profile.pinned_fingerprint = Some(fingerprint);
+                            catalog.pin(id, profile.pinned_fingerprint.clone())?;
+                        }
+                        Some("once") => profile.pinned_fingerprint = Some(fingerprint),
+                        _ => return Err("tls_rejected".to_owned()),
+                    }
+                }
+                Err(e) => return Err(e.code()),
+            }
+        };
+        let home = vfs.initial_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        let ftp = Arc::new(vfs);
+        let remote = Arc::new(RemoteConn { authority: authority.clone(), label: profile.name.clone(), home, vfs: ftp.clone(), link: Link::Ftp(ftp) });
         let info = ConnInfo { authority: authority.clone(), label: remote.label.clone(), home: remote.virtual_path(&remote.home), closed: false };
         self.conns.lock().unwrap().insert(authority, remote);
         Ok(info)
@@ -232,6 +282,158 @@ pub struct PromptAnswer {
     pub decision: Option<String>,
     #[serde(default)]
     pub secrets: Vec<String>,
+}
+
+/// La contraseña de una conexión FTP: se pide una vez y se guarda solo en memoria mientras dura
+/// la conexión, para las reconexiones automáticas.
+struct UiPassword {
+    app: AppHandle,
+    remotes: Arc<Remotes>,
+    cached: Mutex<Option<zeroize::Zeroizing<String>>>,
+}
+
+impl dux_ftp::PasswordSource for UiPassword {
+    fn password(&self, profile: &dux_ftp::Profile) -> Option<dux_ftp::Secret> {
+        let mut cached = self.cached.lock().unwrap();
+        if cached.is_none() {
+            let request = PromptRequest { kind: "password", host: profile.host.clone(), port: profile.port, user: profile.user.clone().unwrap_or_default(), attempt: 1, ..PromptRequest::default() };
+            let mut answer = self.remotes.ask(&self.app, request)?;
+            let first = answer.secrets.first_mut()?;
+            *cached = Some(zeroize::Zeroizing::new(std::mem::take(first)));
+        }
+        cached.as_ref().map(|s| dux_ftp::Secret::new(s.to_string()))
+    }
+}
+
+fn ftp_authority(p: &dux_ftp::Profile) -> String {
+    let scheme = if p.tls == dux_ftp::TlsMode::None { "ftp://" } else { "ftps://" };
+    let user = p.user.as_deref().map(|u| format!("{u}@")).unwrap_or_default();
+    if p.port == p.tls.default_port() { format!("{scheme}{user}{}", p.host) } else { format!("{scheme}{user}{}:{}", p.host, p.port) }
+}
+
+/// Perfiles FTP guardados en la carpeta de datos (sin contraseñas).
+pub struct FtpCatalog {
+    file: Option<PathBuf>,
+    store: Mutex<dux_ftp::ProfileStore>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FtpDto {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    /// Vacío para acceso anónimo.
+    #[serde(default)]
+    pub user: String,
+    /// `explicit`, `implicit` o `none` (sin cifrar).
+    pub tls: String,
+    #[serde(default)]
+    pub passive: bool,
+    #[serde(default)]
+    pub initial_dir: String,
+    /// Huella del certificado fijada; vacía si no hay.
+    #[serde(default)]
+    pub pinned: String,
+}
+
+impl From<&dux_ftp::Profile> for FtpDto {
+    fn from(p: &dux_ftp::Profile) -> Self {
+        FtpDto {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            host: p.host.clone(),
+            port: p.port,
+            user: p.user.clone().unwrap_or_default(),
+            tls: match p.tls {
+                dux_ftp::TlsMode::Explicit => "explicit",
+                dux_ftp::TlsMode::Implicit => "implicit",
+                dux_ftp::TlsMode::None => "none",
+            }
+            .to_owned(),
+            passive: p.data_mode == dux_ftp::DataMode::Passive,
+            initial_dir: p.initial_dir.clone(),
+            pinned: p.pinned_fingerprint.clone().unwrap_or_default(),
+        }
+    }
+}
+
+impl FtpCatalog {
+    pub fn load(data_dir: Option<PathBuf>) -> Self {
+        let file = data_dir.map(|d| d.join("ftp-connections.toml"));
+        let store = file.as_ref().filter(|f| f.exists()).and_then(|f| dux_ftp::ProfileStore::load(f).ok()).unwrap_or_default();
+        Self { file, store: Mutex::new(store) }
+    }
+
+    fn save(&self, store: &dux_ftp::ProfileStore) -> Result<(), String> {
+        let Some(file) = &self.file else { return Ok(()) };
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| crate::attrs::code(&e))?;
+        }
+        store.save(file).map_err(|e| e.code())
+    }
+
+    pub fn list(&self) -> Vec<FtpDto> {
+        self.store.lock().unwrap().profiles().iter().map(FtpDto::from).collect()
+    }
+
+    /// Crea (sin id) o actualiza un perfil. Elegir «sin cifrar» es la autorización expresa para
+    /// conectar en claro; cambiar de servidor o de puerto borra la huella fijada.
+    pub fn upsert(&self, dto: FtpDto) -> Result<Vec<FtpDto>, String> {
+        let mut store = self.store.lock().unwrap();
+        let id = if dto.id.is_empty() { new_profile_id(&store) } else { dto.id.clone() };
+        let tls = match dto.tls.as_str() {
+            "implicit" => dux_ftp::TlsMode::Implicit,
+            "none" => dux_ftp::TlsMode::None,
+            _ => dux_ftp::TlsMode::Explicit,
+        };
+        let mut p = store.get(&id).cloned().unwrap_or_else(|| dux_ftp::Profile::new(&id, &dto.name, &dto.host));
+        let moved = p.host != dto.host.trim() || p.port != dto.port || p.tls != tls;
+        p.name = dto.name.trim().to_owned();
+        p.host = dto.host.trim().to_owned();
+        p.port = if dto.port == 0 { tls.default_port() } else { dto.port };
+        p.user = Some(dto.user.trim().to_owned()).filter(|u| !u.is_empty());
+        p.tls = tls;
+        p.allow_plaintext = tls == dux_ftp::TlsMode::None;
+        p.data_mode = if dto.passive { dux_ftp::DataMode::Passive } else { dux_ftp::DataMode::Active };
+        p.initial_dir = dto.initial_dir.trim().to_owned();
+        if moved || dto.pinned.is_empty() {
+            p.pinned_fingerprint = None;
+        }
+        store.upsert(p).map_err(|e| e.code())?;
+        self.save(&store)?;
+        Ok(store.profiles().iter().map(FtpDto::from).collect())
+    }
+
+    pub fn remove(&self, id: &str) -> Result<Vec<FtpDto>, String> {
+        let mut store = self.store.lock().unwrap();
+        if !store.remove(id) {
+            return Err("catalog_not_found".to_owned());
+        }
+        self.save(&store)?;
+        Ok(store.profiles().iter().map(FtpDto::from).collect())
+    }
+
+    fn pin(&self, id: &str, fingerprint: Option<String>) -> Result<(), String> {
+        let mut store = self.store.lock().unwrap();
+        let mut p = store.get(id).cloned().ok_or("catalog_not_found")?;
+        p.pinned_fingerprint = fingerprint;
+        store.upsert(p).map_err(|e| e.code())?;
+        self.save(&store)
+    }
+}
+
+fn new_profile_id(store: &dux_ftp::ProfileStore) -> String {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let mut n = 0u32;
+    loop {
+        let id = format!("ftp-{stamp:x}-{n}");
+        if store.get(&id).is_none() {
+            return id;
+        }
+        n += 1;
+    }
 }
 
 struct UiPrompter {
@@ -574,6 +776,29 @@ mod tests {
         assert_eq!(parent(Path::new("/home/ana")), Some(PathBuf::from("/home")));
         assert_eq!(parent(Path::new("/home")), Some(PathBuf::from("/")));
         assert_eq!(parent(Path::new("/")), None);
+    }
+
+    #[test]
+    fn ftp_catalog_keeps_no_secrets_and_drops_the_pin_when_the_server_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = FtpCatalog::load(Some(tmp.path().to_path_buf()));
+        let dto = FtpDto { id: String::new(), name: "Web".into(), host: "ftp.example".into(), port: 21, user: "ana".into(), tls: "explicit".into(), passive: true, initial_dir: String::new(), pinned: String::new() };
+        let saved = catalog.upsert(dto).unwrap();
+        let id = saved[0].id.clone();
+        catalog.pin(&id, Some("ab".repeat(32))).unwrap();
+        assert_eq!(catalog.list()[0].pinned, "ab".repeat(32));
+        let mut same = catalog.list()[0].clone();
+        same.name = "Web 2".into();
+        assert_eq!(catalog.upsert(same).unwrap()[0].pinned, "ab".repeat(32), "renombrar conserva la huella");
+        let mut moved = catalog.list()[0].clone();
+        moved.host = "otro.example".into();
+        assert!(catalog.upsert(moved).unwrap()[0].pinned.is_empty(), "otro servidor no hereda la huella");
+        let text = std::fs::read_to_string(tmp.path().join("ftp-connections.toml")).unwrap();
+        assert!(!text.contains("password"), "{text}");
+        assert_eq!(ftp_authority(catalog.store.lock().unwrap().get(&id).unwrap()), "ftps://ana@otro.example");
+        let reopened = FtpCatalog::load(Some(tmp.path().to_path_buf()));
+        assert_eq!(reopened.list().len(), 1);
+        assert!(reopened.remove(&id).unwrap().is_empty());
     }
 
     #[test]

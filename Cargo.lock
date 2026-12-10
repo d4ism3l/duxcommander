@@ -1743,6 +1743,7 @@ dependencies = [
  "dux-archive",
  "dux-core",
  "dux-extras",
+ "dux-ftp",
  "dux-ops",
  "dux-search",
  "dux-ssh",
@@ -1759,6 +1760,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "zeroize",
 ]
 
 [[package]]

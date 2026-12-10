@@ -406,6 +406,27 @@ async fn dux_ssh_connect(app: AppHandle, id: String) -> Result<remote::ConnInfo,
 }
 
 #[tauri::command]
+fn dux_ftp_catalog(catalog: State<'_, remote::FtpCatalog>) -> Vec<remote::FtpDto> {
+    catalog.list()
+}
+
+#[tauri::command]
+fn dux_ftp_save(catalog: State<'_, remote::FtpCatalog>, conn: remote::FtpDto) -> Result<Vec<remote::FtpDto>, String> {
+    catalog.upsert(conn)
+}
+
+#[tauri::command]
+fn dux_ftp_delete(catalog: State<'_, remote::FtpCatalog>, id: String) -> Result<Vec<remote::FtpDto>, String> {
+    catalog.remove(&id)
+}
+
+/// Conecta con el perfil FTP `id`. Contraseña y certificado se preguntan con `dux://prompt`.
+#[tauri::command]
+async fn dux_ftp_connect(app: AppHandle, id: String) -> Result<remote::ConnInfo, String> {
+    blocking(move || app.state::<Arc<remote::Remotes>>().connect_ftp(&app, &app.state::<remote::FtpCatalog>(), &id)).await
+}
+
+#[tauri::command]
 fn dux_ssh_cancel(remotes: State<'_, Arc<remote::Remotes>>, id: String) {
     remotes.cancel_connect(&id);
 }
@@ -871,6 +892,7 @@ pub fn run() {
             let own = [dirs::config_dir(app.handle()).ok(), dirs::data_dir(app.handle()), dirs::cache_dir(app.handle()).ok()].into_iter().flatten().collect();
             app.manage(organize::Organizer::load(dirs::data_dir(app.handle()), own));
             app.manage(remote::SshCatalog::load(dirs::data_dir(app.handle())));
+            app.manage(remote::FtpCatalog::load(dirs::data_dir(app.handle())));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -931,6 +953,10 @@ pub fn run() {
             dux_ssh_import,
             dux_ssh_connect,
             dux_ssh_cancel,
+            dux_ftp_catalog,
+            dux_ftp_save,
+            dux_ftp_delete,
+            dux_ftp_connect,
             dux_prompt_answer,
             dux_remote_list,
             dux_remote_disconnect,

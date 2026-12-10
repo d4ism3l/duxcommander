@@ -26,7 +26,8 @@ interface UiState {
   places: "shelf" | "recent" | null;
   usageRoot: string | null;
   organizeRoot: string | null;
-  remoteOpen: boolean;
+  /** Diálogo de conexiones abierto en la pestaña indicada. */
+  remoteOpen: false | "ssh" | "ftp";
   searchOpen: boolean;
   viewer: { listingId: number; index: number } | null;
   pack: "pack" | "unpack" | null;

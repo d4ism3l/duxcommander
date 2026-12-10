@@ -416,9 +416,10 @@ export const COMMANDS: Command[] = [
   { id: "dux.archive.pack", keys: ["Alt+F5"], run: () => useUi.setState({ pack: "pack", openMenu: null }) },
   { id: "dux.archive.unpack", keys: ["Alt+F9"], run: () => useUi.setState({ pack: "unpack", openMenu: null }) },
   { id: "dux.link.send", phase: "F8" },
-  { id: "dux.ftp.connect", keys: ["Ctrl+F"], phase: "F7" },
-  { id: "dux.ssh.connect", run: () => useUi.setState({ remoteOpen: true, openMenu: null }) },
-  { id: "dux.ssh.catalog", run: () => useUi.setState({ remoteOpen: true, openMenu: null }) },
+  { id: "dux.ftp.connect", keys: ["Ctrl+F"], run: () => useUi.setState({ remoteOpen: "ftp", openMenu: null }) },
+  { id: "dux.remote.menu", keys: ["Ctrl+N"], run: () => useUi.setState({ openMenu: "remote" }) },
+  { id: "dux.ssh.connect", run: () => useUi.setState({ remoteOpen: "ssh", openMenu: null }) },
+  { id: "dux.ssh.catalog", run: () => useUi.setState({ remoteOpen: "ssh", openMenu: null }) },
   { id: "dux.term.new", phase: "F13" },
 ];
 
@@ -484,7 +485,7 @@ export const MENUS: MenuDef[] = [
     id: "commands", title: "menu.commands",
     items: ["dux.search.files", "dux.tools.multiRename", "dux.tools.syncDirs", "dux.tools.compareDirs", null, "dux.tools.checksumCreate", "dux.tools.checksumVerify", "dux.tools.split", "dux.tools.join", "dux.tools.diskUsage", "dux.tools.organize", null, "dux.nav.back", "dux.nav.forward", "dux.nav.parent", "dux.nav.home", "dux.nav.root", "dux.nav.editPath", "dux.nav.favorites", "dux.nav.recent", "dux.shelf.show", null, "dux.view.swapPanels", "dux.view.targetEqualsSource", "dux.app.palette"],
   },
-  { id: "net", title: "menu.net", items: ["dux.ssh.connect", "dux.ssh.catalog", "dux.term.new", null, "dux.ftp.connect", null, "dux.link.send"] },
+  { id: "net", title: "menu.net", items: ["dux.remote.menu", null, "dux.ssh.connect", "dux.ssh.catalog", "dux.term.new", null, "dux.ftp.connect", null, "dux.link.send"] },
   {
     id: "view", title: "menu.view",
     items: ["dux.view.brief", "dux.view.full", "dux.view.tree", "dux.view.branch", "dux.view.quick", null, "dux.sort.name", "dux.sort.ext", "dux.sort.date", "dux.sort.size", null, "dux.view.refresh", "dux.view.toggleHidden", "dux.view.toggleLayout", null, "dux.tab.new", "dux.tab.close", "dux.tab.next", "dux.tab.prev", "dux.tab.lock", "dux.tab.moveLeft", "dux.tab.moveRight"],

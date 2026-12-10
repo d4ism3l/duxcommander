@@ -12,6 +12,7 @@ import { BriefList } from "./BriefList";
 import { TreeView } from "./TreeView";
 import { QuickView } from "./QuickView";
 import { FileList } from "./FileList";
+import { PanelLoading, useDelayed } from "./PanelLoading";
 
 export function Panel({ side }: { side: Side }) {
   const t = useT();
@@ -26,6 +27,9 @@ export function Panel({ side }: { side: Side }) {
   const crumbs = pathCrumbs(tab.path);
   const showTree = useUi((s) => s.tree[side]);
   const quick = useUi((s) => s.quickView === side);
+  const busyText = tab.busy?.text ?? (tab.loading === "nav" ? t("status.loading") : null);
+  const showLoading = useDelayed(busyText != null);
+  const showBar = useDelayed(tab.loading === "refresh" && !tab.busy, 300);
   const gitBranch = useDecor((s) => (listing ? s.byListing[listing.id]?.git?.branch ?? null : null));
 
   return (
@@ -69,6 +73,7 @@ export function Panel({ side }: { side: Side }) {
               }}
             >
               {tb.locked && <Lock className="tab-lock" size={11} aria-label={t("tab.locked")} />}
+              {(tb.busy || tb.loading) && <span className="spinner tab-spinner" aria-label={t("status.loading")} />}
               <span className="tab-label">{safeName(baseName(tb.path) || tb.path) || "…"}</span>
               {panel.tabs.length > 1 && (
                 <button
@@ -119,7 +124,9 @@ export function Panel({ side }: { side: Side }) {
         ) : (
           <FileList side={side} tab={tab} active={active} />
         )}
-        {!quick && !tab.error && listing?.total === 0 && <div className="panel-message empty muted">{t("status.empty")}</div>}
+        {!quick && !tab.error && listing?.total === 0 && !showLoading && <div className="panel-message empty muted">{t("status.empty")}</div>}
+        {!quick && showLoading && busyText && <PanelLoading text={busyText} onCancel={tab.busy?.cancel} />}
+        {!quick && !showLoading && showBar && <PanelLoading text={t("status.loading")} bar />}
       </div>
       </div>
 
@@ -129,8 +136,8 @@ export function Panel({ side }: { side: Side }) {
             <span className="quick">{t("quick.search", { text: tab.quick })}</span>
           ) : (listing?.archive || listing?.remote) && listing.rejected > 0 ? (
             <span className="quick">{t(listing.remote ? "remote.rejected" : "archive.rejected", { count: listing.rejected })}</span>
-          ) : tab.loading && !listing ? (
-            t("status.loading")
+          ) : busyText && (showLoading || !listing) ? (
+            busyText
           ) : listing ? (
             t("status.summary", {
               selBytes: formatSize(tab.summary.bytes, "short", locale),

@@ -173,6 +173,20 @@ export interface SshConn {
   group: string;
 }
 
+export interface FtpConn {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  /** Vacío para acceso anónimo. */
+  user: string;
+  tls: "explicit" | "implicit" | "none";
+  passive: boolean;
+  initial_dir: string;
+  /** Huella SHA-256 del certificado fijada; vacía si no hay. */
+  pinned: string;
+}
+
 export interface RemoteInfo {
   authority: string;
   label: string;
@@ -182,7 +196,7 @@ export interface RemoteInfo {
 
 export interface PromptRequest {
   id: number;
-  kind: "host_key" | "password" | "passphrase" | "interactive";
+  kind: "host_key" | "tls_cert" | "password" | "passphrase" | "interactive";
   host: string;
   port: number;
   user: string;
@@ -488,6 +502,10 @@ export interface Backend {
   sshImport(): Promise<number>;
   sshConnect(id: string): Promise<RemoteInfo>;
   sshCancel(id: string): Promise<void>;
+  ftpCatalog(): Promise<FtpConn[]>;
+  ftpSave(conn: FtpConn): Promise<FtpConn[]>;
+  ftpDelete(id: string): Promise<FtpConn[]>;
+  ftpConnect(id: string): Promise<RemoteInfo>;
   promptAnswer(id: number, answer: PromptAnswer): Promise<void>;
   onPrompt(handler: (p: PromptRequest) => void): Promise<() => void>;
   remoteList(): Promise<RemoteInfo[]>;
@@ -602,6 +620,10 @@ const tauriBackend: Backend = {
   sshImport: () => invoke("dux_ssh_import"),
   sshConnect: (id) => invoke("dux_ssh_connect", { id }),
   sshCancel: (id) => invoke("dux_ssh_cancel", { id }),
+  ftpCatalog: () => invoke("dux_ftp_catalog"),
+  ftpSave: (conn) => invoke("dux_ftp_save", { conn }),
+  ftpDelete: (id) => invoke("dux_ftp_delete", { id }),
+  ftpConnect: (id) => invoke("dux_ftp_connect", { id }),
   promptAnswer: (id, answer) => invoke("dux_prompt_answer", { id, answer }),
   onPrompt: async (handler) => (await import("@tauri-apps/api/event")).listen<PromptRequest>("dux://prompt", (e) => handler(e.payload)),
   remoteList: () => invoke("dux_remote_list"),
@@ -684,6 +706,10 @@ export const api: Backend = {
   sshImport: () => backend.sshImport(),
   sshConnect: (...a) => backend.sshConnect(...a),
   sshCancel: (...a) => backend.sshCancel(...a),
+  ftpCatalog: () => backend.ftpCatalog(),
+  ftpSave: (...a) => backend.ftpSave(...a),
+  ftpDelete: (...a) => backend.ftpDelete(...a),
+  ftpConnect: (...a) => backend.ftpConnect(...a),
   promptAnswer: (...a) => backend.promptAnswer(...a),
   onPrompt: (...a) => backend.onPrompt(...a),
   remoteList: () => backend.remoteList(),
