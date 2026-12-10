@@ -153,6 +153,18 @@ async fn dux_list_match(app: AppHandle, id: u64, mask: String, include_dirs: boo
     blocking(move || listing::match_mask(&*app.state::<Listings>().get(id)?, &mask, include_dirs)).await
 }
 
+/// Guarda en el fichero `path` los nombres de las entradas marcadas, uno por línea.
+#[tauri::command]
+async fn dux_selection_save(app: AppHandle, id: u64, indices: Vec<u32>, path: String, overwrite: bool) -> Result<usize, String> {
+    blocking(move || listing::save_selection(&*app.state::<Listings>().get(id)?, &indices, Path::new(&path), overwrite)).await
+}
+
+/// Índices de las entradas cuyos nombres están en el fichero `path`.
+#[tauri::command]
+async fn dux_selection_load(app: AppHandle, id: u64, path: String) -> Result<Vec<u32>, String> {
+    blocking(move || listing::load_selection(&*app.state::<Listings>().get(id)?, Path::new(&path))).await
+}
+
 /// Copia al portapapeles los nombres (`full = false`) o las rutas completas de las entradas, una por línea.
 #[tauri::command]
 async fn dux_clipboard_copy(app: AppHandle, id: u64, indices: Vec<u32>, full: bool) -> Result<usize, String> {
@@ -917,6 +929,8 @@ pub fn run() {
             dux_list_close,
             dux_list_find,
             dux_list_filter,
+            dux_selection_save,
+            dux_selection_load,
             dux_list_index_of,
             dux_list_sum,
             dux_list_match,

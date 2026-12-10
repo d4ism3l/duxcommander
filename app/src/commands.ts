@@ -5,7 +5,7 @@ import { api, isTauri } from "./ipc";
 import { openOpDialog, startJob, startUndo, targetsOf, useOps } from "./store/ops";
 import { PALETTES } from "./palettes";
 import {
-  activateTab, activeTab, addTab, closeTab, entryIndexOfRow, getEntry, goHistory, goParent, goTo, makeDir, moveCursor, moveCursorColumn, setView, selectSameExt, saveSelection, restoreSelection, toggleTabLock, moveTab, toggleBranch, openRow, other,
+  activateTab, activeTab, addTab, closeTab, entryIndexOfRow, getEntry, goHistory, goParent, goTo, makeDir, moveCursor, moveCursorColumn, setView, selectSameExt, saveSelection, restoreSelection, saveSelectionFile, loadSelectionFile, selectionFileDir, toggleTabLock, moveTab, toggleBranch, openRow, other,
   navigate, refresh, rowCount, selectAll, selectByMask, setActiveSide, setCursor, setSort, swapPanels, targetEqualsSource,
   toggleSelectRow, usePanels,
 } from "./store/panels";
@@ -143,6 +143,67 @@ function promptMask(add: boolean): void {
         try {
           await selectByMask(s, value, add);
           lastMask = value;
+          return null;
+        } catch (e) {
+          return String(e);
+        }
+      },
+    },
+  });
+}
+
+function inDir(dir: string, name: string): string {
+  const sep = dir.includes("\\") && !dir.includes("/") ? "\\" : "/";
+  return dir.endsWith(sep) ? dir + name : `${dir}${sep}${name}`;
+}
+
+/** Guardar los nombres marcados en un fichero de texto; si ya existe, Aceptar otra vez lo reemplaza. */
+function promptSaveSelectionFile(): void {
+  const t = currentT();
+  const s = side();
+  if (!activeTab(s).selected.size) {
+    toast(errorText(t, "nothing_selected"), "error");
+    return;
+  }
+  let confirmed: string | null = null;
+  useUi.setState({
+    prompt: {
+      title: t("cmd.dux.select.saveFile"),
+      label: t("prompt.selfile.label"),
+      initial: inDir(selectionFileDir(s), t("selfile.default")),
+      submit: async (value) => {
+        const path = value.trim();
+        try {
+          const count = await saveSelectionFile(s, path, confirmed === path);
+          toast(t("toast.selFileSaved", { count }));
+          return null;
+        } catch (e) {
+          if (String(e) === "selfile_exists") confirmed = path;
+          return String(e);
+        }
+      },
+    },
+  });
+}
+
+/** Marcar los nombres que lista un fichero; propone el fichero bajo el cursor si es de texto. */
+function promptLoadSelectionFile(): void {
+  const t = currentT();
+  const s = side();
+  const tab = activeTab(s);
+  const index = entryIndexOfRow(tab, tab.cursor);
+  const entry = index >= 0 && tab.listing ? getEntry(tab.listing.id, index) : undefined;
+  const local = tab.listing && !tab.listing.archive && !tab.listing.remote;
+  const underCursor = local && entry && !entry.dir && ["txt", "lst"].includes(entry.ext.toLowerCase()) ? `${entry.name}.${entry.ext}` : null;
+  useUi.setState({
+    prompt: {
+      title: t("cmd.dux.select.loadFile"),
+      label: t("prompt.selfile.label"),
+      initial: inDir(selectionFileDir(s), underCursor ?? t("selfile.default")),
+      submit: async (value) => {
+        try {
+          const count = await loadSelectionFile(s, value.trim());
+          toast(t("toast.selFileLoaded", { count }));
           return null;
         } catch (e) {
           return String(e);
@@ -381,6 +442,8 @@ export const COMMANDS: Command[] = [
       toast(currentT()("toast.selRestored", { count: await restoreSelection(side()) }));
     },
   },
+  { id: "dux.select.saveFile", run: promptSaveSelectionFile },
+  { id: "dux.select.loadFile", run: promptLoadSelectionFile },
 
   { id: "dux.view.brief", keys: ["Ctrl+F1"], run: () => setView(side(), "brief") },
   { id: "dux.view.full", keys: ["Ctrl+F2"], run: () => setView(side(), "full") },
@@ -479,7 +542,7 @@ export const MENUS: MenuDef[] = [
     id: "files", title: "menu.files",
     items: ["dux.entry.open", "dux.entry.view", "dux.entry.edit", null, "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.mkdir", "dux.ops.delete", "dux.ops.deletePermanent", null, "dux.ops.attrs", "dux.ops.symlink", "dux.ops.hardlink", null, "dux.ops.undo", "dux.ops.redo", null, "dux.archive.pack", "dux.archive.unpack", null, "dux.app.quit"],
   },
-  { id: "mark", title: "menu.mark", items: ["dux.select.toggle", "dux.select.mask", "dux.select.unmask", "dux.select.all", "dux.select.none", "dux.select.invert", "dux.select.sameExt", "dux.select.unsameExt", null, "dux.select.save", "dux.select.restore", null, "dux.shelf.add", "dux.tag.1", "dux.tag.2", "dux.tag.3", "dux.tag.4", "dux.tag.5", "dux.tag.6", "dux.tag.7", null, "dux.clip.copyNames", "dux.clip.copyPaths", null, "dux.tools.compareDirs"] },
+  { id: "mark", title: "menu.mark", items: ["dux.select.toggle", "dux.select.mask", "dux.select.unmask", "dux.select.all", "dux.select.none", "dux.select.invert", "dux.select.sameExt", "dux.select.unsameExt", null, "dux.select.save", "dux.select.restore", "dux.select.saveFile", "dux.select.loadFile", null, "dux.shelf.add", "dux.tag.1", "dux.tag.2", "dux.tag.3", "dux.tag.4", "dux.tag.5", "dux.tag.6", "dux.tag.7", null, "dux.clip.copyNames", "dux.clip.copyPaths", null, "dux.tools.compareDirs"] },
   {
     id: "commands", title: "menu.commands",
     items: ["dux.search.files", "dux.tools.multiRename", "dux.tools.syncDirs", "dux.tools.compareDirs", null, "dux.tools.checksumCreate", "dux.tools.checksumVerify", "dux.tools.split", "dux.tools.join", "dux.tools.diskUsage", "dux.tools.organize", null, "dux.nav.back", "dux.nav.forward", "dux.nav.parent", "dux.nav.home", "dux.nav.root", "dux.nav.editPath", "dux.nav.favorites", "dux.nav.recent", "dux.shelf.show", null, "dux.view.swapPanels", "dux.view.targetEqualsSource", "dux.app.palette"],

@@ -15,6 +15,7 @@ interface MockListing {
 }
 
 const listings = new Map<number, MockListing>();
+const mockSelFiles = new Map<string, string[]>();
 const mockTags = new Map<string, number[]>();
 const mockUsageRoot = new Map<number, string>();
 let mockSsh: import("./ipc").SshConn[] = [
@@ -288,6 +289,21 @@ export const mockBackend: Backend = {
   },
   async viewClose() {},
   async watchSet() {},
+  async selectionSave(id, indices, path, overwrite) {
+    const { entries } = need(id);
+    const names = indices.map((i) => entries[i]).filter(Boolean).map(fullName);
+    if (!names.length) throw "nothing_selected";
+    if (!path.startsWith("/")) throw "path_not_absolute";
+    if (mockSelFiles.has(path) && !overwrite) throw "selfile_exists";
+    mockSelFiles.set(path, names);
+    return names.length;
+  },
+  async selectionLoad(id, path) {
+    const names = mockSelFiles.get(path);
+    if (!names) throw "not_found";
+    const wanted = new Set(names);
+    return need(id).entries.flatMap((e, i) => (wanted.has(fullName(e)) ? [i] : []));
+  },
   async clipboardCopy(_id, indices) {
     return indices.length;
   },

@@ -332,6 +332,30 @@ export function saveSelection(side: Side): number {
   return savedSelection.length;
 }
 
+/** Carpeta propuesta para el fichero de selección: la del panel si es local; si no, la personal. */
+export function selectionFileDir(side: Side): string {
+  const listing = activeTab(side).listing;
+  return listing && !listing.archive && !listing.remote ? listing.path : usePanels.getState().roots?.home ?? "";
+}
+
+/** Guarda en `path` los nombres marcados del panel. */
+export async function saveSelectionFile(side: Side, path: string, overwrite: boolean): Promise<number> {
+  const tab = activeTab(side);
+  if (!tab.listing) throw "listing_gone";
+  return api.selectionSave(tab.listing.id, [...tab.selected].sort((a, b) => a - b), path, overwrite);
+}
+
+/** Marca, además de lo ya marcado, las entradas cuyos nombres están en el fichero `path`. */
+export async function loadSelectionFile(side: Side, path: string): Promise<number> {
+  const tab = activeTab(side);
+  if (!tab.listing) throw "listing_gone";
+  const found = await api.selectionLoad(tab.listing.id, path);
+  const now = activeTab(side);
+  if (now.listing?.id !== tab.listing.id) return 0;
+  setSelection(side, now, new Set([...now.selected, ...found]));
+  return found.length;
+}
+
 export async function restoreSelection(side: Side): Promise<number> {
   const tab = activeTab(side);
   if (!tab.listing || savedSelection.length === 0) return 0;

@@ -492,6 +492,8 @@ export interface Backend {
   listMatch(id: number, mask: string, includeDirs: boolean): Promise<number[]>;
   watchSet(paths: string[]): Promise<void>;
   clipboardCopy(id: number, indices: number[], full: boolean): Promise<number>;
+  selectionSave(id: number, indices: number[], path: string, overwrite: boolean): Promise<number>;
+  selectionLoad(id: number, path: string): Promise<number[]>;
   searchStart(query: SearchQuery, onBatch: (b: SearchBatch) => void): Promise<number>;
   searchCancel(id: number): Promise<void>;
   viewOpen(id: number, index: number, encoding?: string): Promise<ViewInfo>;
@@ -576,6 +578,8 @@ const tauriBackend: Backend = {
   listMatch: (id, mask, includeDirs) => invoke("dux_list_match", { id, mask, includeDirs }),
   watchSet: (paths) => invoke("dux_watch_set", { paths }),
   clipboardCopy: (id, indices, full) => invoke("dux_clipboard_copy", { id, indices, full }),
+  selectionSave: (id, indices, path, overwrite) => invoke("dux_selection_save", { id, indices, path, overwrite }),
+  selectionLoad: (id, path) => invoke("dux_selection_load", { id, path }),
   searchStart: (query, onBatch) => {
     const channel = new Channel<SearchBatch>();
     channel.onmessage = onBatch;
@@ -698,6 +702,8 @@ export const api: Backend = {
   listMatch: (...a) => backend.listMatch(...a),
   watchSet: (...a) => backend.watchSet(...a),
   clipboardCopy: (...a) => backend.clipboardCopy(...a),
+  selectionSave: (...a) => backend.selectionSave(...a),
+  selectionLoad: (...a) => backend.selectionLoad(...a),
   searchStart: (...a) => backend.searchStart(...a),
   searchCancel: (...a) => backend.searchCancel(...a),
   viewOpen: (...a) => backend.viewOpen(...a),

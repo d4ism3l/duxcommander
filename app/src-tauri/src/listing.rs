@@ -363,6 +363,68 @@ pub fn match_mask(listing: &Listing, mask: &str, include_dirs: bool) -> Result<V
         .collect())
 }
 
+/// Tope del fichero de selección que se lee.
+pub const SELECTION_FILE_MAX: u64 = 4 * 1024 * 1024;
+
+/// Escribe en `path` los nombres de las entradas `indices`, uno por línea (UTF-8). Los nombres
+/// con salto de línea no caben en el formato y se omiten. Sin `overwrite` no pisa un fichero que
+/// ya exista. Devuelve cuántos nombres escribió.
+pub fn save_selection(listing: &Listing, indices: &[u32], path: &Path, overwrite: bool) -> Result<usize, String> {
+    if !path.is_absolute() {
+        return Err("path_not_absolute".into());
+    }
+    if !overwrite && path.symlink_metadata().is_ok() {
+        return Err("selfile_exists".into());
+    }
+    if path.is_dir() {
+        return Err("type_mismatch".into());
+    }
+    let names: Vec<&str> = indices
+        .iter()
+        .filter_map(|&i| listing.entries.get(i as usize))
+        .map(|e| e.display.as_str())
+        .filter(|n| !n.contains(['\n', '\r']))
+        .collect();
+    if names.is_empty() {
+        return Err("nothing_selected".into());
+    }
+    let mut text = names.join("\n");
+    text.push('\n');
+    let name = path.file_name().ok_or("path_not_absolute")?.to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.duxtmp-{}", std::process::id()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()).and_then(|_| f.sync_all()))
+        .and_then(|_| std::fs::rename(&tmp, path));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(VfsError::from(e).code());
+    }
+    Ok(names.len())
+}
+
+/// Índices de las entradas cuyo nombre aparece en el fichero `path` (un nombre o una ruta por
+/// línea; de una ruta cuenta el último componente).
+pub fn load_selection(listing: &Listing, path: &Path) -> Result<Vec<u32>, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| VfsError::from(e).code())?;
+    if file.metadata().map_err(|e| VfsError::from(e).code())?.len() > SELECTION_FILE_MAX {
+        return Err("selfile_too_big".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(SELECTION_FILE_MAX + 1).read_to_end(&mut bytes).map_err(|e| VfsError::from(e).code())?;
+    let text = String::from_utf8_lossy(&bytes);
+    let wanted: std::collections::HashSet<&str> = text
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .map(|l| l.rsplit(['/', '\\']).next().unwrap_or(l))
+        .filter(|l| !l.is_empty())
+        .collect();
+    Ok(listing.entries.iter().enumerate().filter(|(_, e)| wanted.contains(e.display.as_str())).map(|(i, _)| i as u32).collect())
+}
+
 pub fn index_of(listing: &Listing, name: &str) -> Option<usize> {
     listing.entries.iter().position(|e| e.display == name)
 }
@@ -408,6 +470,29 @@ mod tests {
 
     const OPTS: ListOptions =
         ListOptions { sort: SortKeyDto::Name, descending: false, dirs_first: true, show_hidden: false, branch: false };
+
+    #[test]
+    fn guardar_y_cargar_la_seleccion_en_un_fichero() {
+        let tmp = tempfile::tempdir().unwrap();
+        for n in ["a.txt", "b.txt", "c.md"] {
+            fs::write(tmp.path().join(n), b"x").unwrap();
+        }
+        let listings = Listings::default();
+        let info = open(&listings, tmp.path(), OPTS).unwrap();
+        let l = listings.get(info.id).unwrap();
+        let out = tmp.path().join("sel.lst");
+        assert_eq!(save_selection(&l, &[0, 2, 99], &out, false), Ok(2));
+        assert_eq!(fs::read_to_string(&out).unwrap(), "a.txt\nc.md\n");
+        assert_eq!(save_selection(&l, &[1], &out, false), Err("selfile_exists".into()));
+        assert_eq!(save_selection(&l, &[1], &out, true), Ok(1));
+        assert_eq!(save_selection(&l, &[], &out, true), Err("nothing_selected".into()));
+        assert_eq!(save_selection(&l, &[1], Path::new("rel.txt"), true), Err("path_not_absolute".into()));
+
+        fs::write(&out, "c.md\r\n/otra/carpeta/a.txt\nno-existe\n\n").unwrap();
+        assert_eq!(load_selection(&l, &out), Ok(vec![0, 2]));
+        let names: Vec<_> = fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(!names.iter().any(|n| n.contains("duxtmp")), "no quedan temporales: {names:?}");
+    }
 
     #[test]
     fn abre_ordena_pagina_y_busca() {
