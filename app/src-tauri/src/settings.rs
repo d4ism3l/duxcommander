@@ -30,7 +30,48 @@ pub struct Settings {
     pub buttons: Vec<UserItem>,
     /// Menú «Usuario» de la barra de menús.
     pub user_menu: Vec<UserItem>,
+    /// Configuraciones guardadas del renombrado múltiple.
+    pub rename_presets: Vec<RenamePreset>,
     pub session: Session,
+}
+
+/// Configuración con nombre del renombrado múltiple (todo menos los nombres editados a mano).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RenamePreset {
+    pub name: String,
+    pub name_template: String,
+    pub ext_template: String,
+    pub search: String,
+    pub replace: String,
+    pub regex: bool,
+    pub case_sensitive: bool,
+    pub only_first: bool,
+    pub include_ext: bool,
+    pub counter_start: i64,
+    pub counter_step: i64,
+    pub counter_digits: u32,
+    pub case: String,
+}
+
+impl Default for RenamePreset {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            name_template: "[N]".into(),
+            ext_template: "[E]".into(),
+            search: String::new(),
+            replace: String::new(),
+            regex: false,
+            case_sensitive: false,
+            only_first: false,
+            include_ext: true,
+            counter_start: 1,
+            counter_step: 1,
+            counter_digits: 1,
+            case: "unchanged".into(),
+        }
+    }
 }
 
 /// Botón o entrada del menú de usuario: un comando `dux.*` o un programa externo con sus
@@ -242,6 +283,7 @@ impl Default for Settings {
             view_modes: Vec::new(),
             buttons: Vec::new(),
             user_menu: Vec::new(),
+            rename_presets: Vec::new(),
             session: Session::default(),
         }
     }
@@ -410,6 +452,19 @@ impl Settings {
         });
         normalize_user_items(&mut self.buttons);
         normalize_user_items(&mut self.user_menu);
+        self.rename_presets.truncate(100);
+        let mut names = std::collections::HashSet::new();
+        self.rename_presets.retain_mut(|r| {
+            r.name = r.name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+            for text in [&mut r.name_template, &mut r.ext_template, &mut r.search, &mut r.replace] {
+                if text.len() > 1000 || text.chars().any(char::is_control) {
+                    text.clear();
+                }
+            }
+            one_of(&mut r.case, &["unchanged", "lower", "upper", "first_of_each_word", "first_letter"], "unchanged");
+            r.counter_digits = r.counter_digits.clamp(1, 20);
+            !r.name.is_empty() && names.insert(r.name.to_lowercase())
+        });
         for tabs in [&mut self.session.left, &mut self.session.right] {
             tabs.truncate(32);
             tabs.retain(|t| !t.is_empty() && t.len() <= 4096);
@@ -540,6 +595,15 @@ program = "rm"
 title = "nada"
 command = "rm -rf"
 
+[[rename_presets]]
+name = "Fotos"
+name_template = "[YMD]_[C]"
+counter_digits = 99
+case = "raro"
+
+[[rename_presets]]
+name = "fotos"
+
 [[user_menu]]
 title = "malo"
 program = "a\nb"
@@ -564,6 +628,8 @@ program = "a\nb"
         assert!(s.buttons[1].is_separator());
         assert_eq!((s.buttons[2].command.as_str(), s.buttons[2].program.as_str()), ("dux.ops.copy", ""));
         assert!(s.user_menu.is_empty(), "un programa con caracteres de control se descarta");
+        assert_eq!(s.rename_presets.len(), 1, "nombre repetido sin distinguir mayúsculas");
+        assert_eq!((s.rename_presets[0].counter_digits, s.rename_presets[0].case.as_str(), s.rename_presets[0].ext_template.as_str()), (20, "unchanged", "[E]"));
         assert!(s.keys.contains_key("dux.tab.new"));
         assert!(s.interface.menu_bar);
         assert_eq!(s.syncs.len(), 1, "sin las dos carpetas no se guarda");

@@ -324,6 +324,7 @@ export interface Settings {
   view_modes: ViewModeRule[];
   buttons: UserItem[];
   user_menu: UserItem[];
+  rename_presets: RenamePreset[];
   session: {
     left: string[];
     right: string[];
@@ -352,6 +353,23 @@ export interface UserItem {
   args: string;
   dir: string;
   icon: string;
+}
+
+/** Configuración guardada del renombrado múltiple. */
+export interface RenamePreset {
+  name: string;
+  name_template: string;
+  ext_template: string;
+  search: string;
+  replace: string;
+  regex: boolean;
+  case_sensitive: boolean;
+  only_first: boolean;
+  include_ext: boolean;
+  counter_start: number;
+  counter_step: number;
+  counter_digits: number;
+  case: string;
 }
 
 export interface UserRunRequest {

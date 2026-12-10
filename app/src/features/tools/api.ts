@@ -16,6 +16,12 @@ export interface RenameRules {
   counter_step: number;
   counter_digits: number;
   case: CaseMode;
+  /** Solo la primera aparición de lo buscado. */
+  only_first: boolean;
+  /** Buscar y reemplazar también en la extensión. */
+  include_ext: boolean;
+  /** Nombres editados a mano, en el orden de los elementos; vacío = sin editar. */
+  manual_names: string[];
   /** `new Date().getTimezoneOffset()`: lo usa Rust para los marcadores de fecha. */
   tz_offset_min: number;
 }
@@ -244,14 +250,18 @@ function mockPreview(id: number, indices: number[], rules: RenameRules): RenameP
   if (/\[[^\]]*$/.test(rules.name_template)) throw "invalid_template";
   const rows: RenameRow[] = indices.map((index, i) => {
     const from = nameOf(id, index);
+    const manual = rules.manual_names[i]?.trim();
+    if (manual) return { from, to: manual, status: manual === from ? "unchanged" : /[/\\]/.test(manual) ? "invalid" : "ok", reason: /[/\\]/.test(manual) ? "separator" : null };
     const dot = from.lastIndexOf(".");
     const [n, e] = dot > 0 ? [from.slice(0, dot), from.slice(dot + 1)] : [from, ""];
     const counter = String(rules.counter_start + i * rules.counter_step).padStart(rules.counter_digits, "0");
     const fill = (t: string) => t.replaceAll("[N]", n).replaceAll("[E]", e).replaceAll("[C]", counter).replaceAll("[Y]", "2026");
     const ext = fill(rules.ext_template);
     let to = fill(rules.name_template) + (ext ? `.${ext}` : "");
-    if (pattern) to = to.replace(pattern, rules.replace);
-    else if (rules.search) to = to.split(rules.search).join(rules.replace);
+    const fillCase = (s: string) => s.replace(/\[U\](.*)$/, (_, r: string) => r.toUpperCase()).replace(/\[L\](.*)$/, (_, r: string) => r.toLowerCase()).replace(/\[[Fn]\]/g, "");
+    to = fillCase(to);
+    if (pattern) to = rules.only_first ? to.replace(new RegExp(pattern.source, pattern.flags.replace("g", "")), rules.replace) : to.replace(pattern, rules.replace);
+    else if (rules.search) to = rules.only_first ? to.replace(rules.search, rules.replace) : to.split(rules.search).join(rules.replace);
     if (rules.case === "lower") to = to.toLowerCase();
     if (rules.case === "upper") to = to.toUpperCase();
     const invalid = !to || /[/\\]/.test(to);

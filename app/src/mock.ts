@@ -720,6 +720,7 @@ export const mockBackend: Backend = {
           view_modes: saved.view_modes ?? [],
           buttons: saved.buttons ?? [],
           user_menu: saved.user_menu ?? [],
+          rename_presets: saved.rename_presets ?? [],
           session: { ...base.session, ...saved.session },
         };
       }

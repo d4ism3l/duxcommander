@@ -28,6 +28,9 @@ fn rules() -> RulesDto {
         counter_step: 1,
         counter_digits: 1,
         case: CaseMode::Unchanged,
+        only_first: false,
+        include_ext: true,
+        manual_names: Vec::new(),
         tz_offset_min: 0,
     }
 }
@@ -113,7 +116,7 @@ fn las_reglas_de_la_interfaz_se_traducen_a_las_de_la_herramienta() {
     let translated = rules_from(&dto);
     assert_eq!(translated.name_template, "[N]-[C]");
     assert_eq!(translated.counter, Counter { start: 5, step: 2, digits: 20 });
-    assert_eq!(translated.search_replace, Some(SearchReplace { search: "a".into(), replace: "b".into(), regex: true, case_sensitive: true }));
+    assert_eq!(translated.search_replace, Some(SearchReplace { search: "a".into(), replace: "b".into(), regex: true, case_sensitive: true, ..Default::default() }));
     assert_eq!(translated.case, CaseMode::Upper);
     assert_eq!(translated.utc_offset_secs, 7200);
 

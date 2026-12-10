@@ -71,5 +71,6 @@ export const DEFAULT_SETTINGS: Settings = {
   view_modes: [],
   buttons: [],
   user_menu: [],
+  rename_presets: [],
   session: { left: [], right: [], left_active: 0, right_active: 0 },
 };

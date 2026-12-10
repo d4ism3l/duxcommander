@@ -77,12 +77,35 @@ impl Default for Counter {
 /// Buscar y reemplazar. En modo literal, `search` y `replace` admiten varias parejas separadas
 /// por `|` que se aplican una tras otra; si `replace` trae un solo texto vale para todas. En
 /// modo regex `|` es alternancia y `replace` admite `$0`…`$9`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchReplace {
     pub search: String,
     pub replace: String,
     pub regex: bool,
     pub case_sensitive: bool,
+    /// Solo la primera aparición (de cada texto buscado, en modo literal).
+    #[serde(default)]
+    pub only_first: bool,
+    /// También en la extensión; si no, solo en el nombre sin extensión (como la casilla «[E]» de TC).
+    #[serde(default = "yes")]
+    pub include_ext: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for SearchReplace {
+    fn default() -> Self {
+        Self {
+            search: String::new(),
+            replace: String::new(),
+            regex: false,
+            case_sensitive: false,
+            only_first: false,
+            include_ext: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +120,10 @@ pub struct RenameRules {
     pub utc_offset_secs: i32,
     /// Dos nombres que solo difieren en mayúsculas chocan (Windows, macOS).
     pub case_insensitive_fs: bool,
+    /// Nombres escritos a mano («Editar nombres»), en el orden del lote. Uno vacío o que falte
+    /// deja el calculado; uno presente sustituye a plantilla, buscar y reemplazar y mayúsculas.
+    #[serde(default)]
+    pub manual_names: Vec<String>,
 }
 
 impl Default for RenameRules {
@@ -109,6 +136,7 @@ impl Default for RenameRules {
             case: CaseMode::Unchanged,
             utc_offset_secs: 0,
             case_insensitive_fs: cfg!(any(windows, target_os = "macos")),
+            manual_names: Vec::new(),
         }
     }
 }
@@ -169,6 +197,16 @@ enum Field {
     Name,
     Ext,
     Parent,
+    Grandparent,
+}
+
+/// Mayúsculas dentro de la plantilla: afectan a lo que viene detrás hasta el siguiente marcador.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineCase {
+    Keep,
+    Upper,
+    Lower,
+    Words,
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +219,7 @@ enum Token {
         digits: Option<u32>,
     },
     Date(Vec<char>),
+    Case(InlineCase),
 }
 
 fn leading_digits(s: &str) -> (&str, &str) {
@@ -275,7 +314,12 @@ fn parse_marker(body: &str) -> Option<Token> {
         'N' => parse_range(rest).map(|r| Token::Text(Field::Name, r)),
         'E' => parse_range(rest).map(|r| Token::Text(Field::Ext, r)),
         'P' => parse_range(rest).map(|r| Token::Text(Field::Parent, r)),
+        'G' => parse_range(rest).map(|r| Token::Text(Field::Grandparent, r)),
         'C' => parse_counter(rest),
+        'U' if rest.is_empty() => Some(Token::Case(InlineCase::Upper)),
+        'L' if rest.is_empty() => Some(Token::Case(InlineCase::Lower)),
+        'F' if rest.is_empty() => Some(Token::Case(InlineCase::Words)),
+        'n' if rest.is_empty() => Some(Token::Case(InlineCase::Keep)),
         _ if body.chars().all(|c| "YyMDhms".contains(c)) => {
             Some(Token::Date(body.chars().collect()))
         }
@@ -401,22 +445,48 @@ struct Source<'a> {
     name: &'a str,
     ext: &'a str,
     parent: &'a str,
+    grandparent: &'a str,
     modified: Option<SystemTime>,
     index: usize,
 }
 
+fn push_cased(out: &mut String, text: &str, case: InlineCase) {
+    match case {
+        InlineCase::Keep => out.push_str(text),
+        InlineCase::Upper => out.push_str(&text.to_uppercase()),
+        InlineCase::Lower => out.push_str(&text.to_lowercase()),
+        InlineCase::Words => {
+            let mut at_start = out.chars().last().is_none_or(|c| !c.is_alphanumeric());
+            for c in text.chars() {
+                if !c.is_alphanumeric() {
+                    out.push(c);
+                    at_start = true;
+                } else if at_start {
+                    out.extend(c.to_uppercase());
+                    at_start = false;
+                } else {
+                    out.extend(c.to_lowercase());
+                }
+            }
+        }
+    }
+}
+
 fn render(tokens: &[Token], src: &Source<'_>, rules: &RenameRules) -> String {
     let mut out = String::new();
+    let mut case = InlineCase::Keep;
     for token in tokens {
         match token {
-            Token::Literal(text) => out.push_str(text),
+            Token::Case(c) => case = *c,
+            Token::Literal(text) => push_cased(&mut out, text, case),
             Token::Text(field, range) => {
                 let text = match field {
                     Field::Name => src.name,
                     Field::Ext => src.ext,
                     Field::Parent => src.parent,
+                    Field::Grandparent => src.grandparent,
                 };
-                out.push_str(&slice_chars(text, *range));
+                push_cased(&mut out, &slice_chars(text, *range), case);
             }
             Token::Counter {
                 start,
@@ -633,6 +703,7 @@ pub fn plan_with(
         Some(sr) => build_replacers(sr)?,
         None => Vec::new(),
     };
+    let (limit, include_ext) = rules.search_replace.as_ref().map_or((0, true), |sr| (usize::from(sr.only_first), sr.include_ext));
     let ci = rules.case_insensitive_fs;
 
     let mut items = Vec::with_capacity(entries.len());
@@ -663,30 +734,54 @@ pub fn plan_with(
             .file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
+        let grandparent = dir
+            .parent()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
         let src = Source {
             name,
             ext,
             parent: &parent,
+            grandparent: &grandparent,
             modified: entry.modified,
             index,
         };
-        let mut new_name = render(&name_tokens, &src, rules);
-        let new_ext = render(&ext_tokens, &src, rules);
-        if !new_ext.is_empty() {
-            new_name.push('.');
-            new_name.push_str(&new_ext);
-        }
-        for replacer in &replacers {
-            new_name = match replacer {
-                Replacer::Literal(regex, text) => {
-                    regex.replace_all(&new_name, NoExpand(text)).into_owned()
+        let manual = rules
+            .manual_names
+            .get(index)
+            .map(|n| n.trim())
+            .filter(|n| !n.is_empty());
+        let new_name = match manual {
+            Some(name) => name.to_string(),
+            None => {
+                let mut new_name = render(&name_tokens, &src, rules);
+                let new_ext = render(&ext_tokens, &src, rules);
+                if !new_ext.is_empty() {
+                    new_name.push('.');
+                    new_name.push_str(&new_ext);
                 }
-                Replacer::Pattern(regex, text) => {
-                    regex.replace_all(&new_name, text.as_str()).into_owned()
+                let (mut target, tail) = if include_ext {
+                    (new_name, String::new())
+                } else {
+                    let (stem, ext) = split_name(&new_name, entry.is_dir);
+                    let tail = if stem.len() == new_name.len() { String::new() } else { format!(".{ext}") };
+                    (stem.to_string(), tail)
+                };
+                for replacer in &replacers {
+                    target = match replacer {
+                        Replacer::Literal(regex, text) => {
+                            regex.replacen(&target, limit, NoExpand(text)).into_owned()
+                        }
+                        Replacer::Pattern(regex, text) => {
+                            regex.replacen(&target, limit, text.as_str()).into_owned()
+                        }
+                    };
                 }
-            };
-        }
-        let new_name = apply_case(&new_name, entry.is_dir, rules.case);
+                target.push_str(&tail);
+                apply_case(&target, entry.is_dir, rules.case)
+            }
+        };
         let (to, status) = match validate_name(&new_name) {
             Err(reason) => (entry.path.clone(), PlanStatus::Invalid(reason)),
             Ok(()) if new_name == old => (entry.path.clone(), PlanStatus::Unchanged),

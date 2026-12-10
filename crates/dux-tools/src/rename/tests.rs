@@ -237,6 +237,7 @@ fn replaced(path: &str, search: &str, replace: &str, regex: bool, case_sensitive
         replace: replace.into(),
         regex,
         case_sensitive,
+        ..Default::default()
     });
     new_names(&[path], &r).remove(0)
 }
@@ -301,6 +302,7 @@ fn una_regex_invalida_se_rechaza() {
         replace: String::new(),
         regex: true,
         case_sensitive: true,
+        ..Default::default()
     });
     assert_eq!(
         plan_with(&[file("/d/a.txt")], &r, &|_| false),
@@ -391,6 +393,7 @@ fn un_resultado_choca_con_un_fichero_ajeno_al_lote() {
         replace: "x|y".into(),
         regex: false,
         case_sensitive: true,
+        ..Default::default()
     });
     let items = plan_with(&[file("/d/a.txt"), file("/d/b.txt")], &r, &taken).unwrap();
     assert_eq!(
@@ -407,6 +410,7 @@ fn el_nombre_que_libera_otro_elemento_del_lote_no_es_colision() {
         replace: "$1$1".into(),
         regex: true,
         case_sensitive: true,
+        ..Default::default()
     });
     let items = plan_with(&[file("/d/a.txt"), file("/d/aa.txt")], &r, &|_| true).unwrap();
     assert_eq!(items[0].to, Path::new("/d/aa.txt"));
@@ -441,6 +445,7 @@ fn el_nombre_de_un_elemento_que_no_se_mueve_sigue_ocupado() {
         replace: "b.txt".into(),
         regex: true,
         case_sensitive: true,
+        ..Default::default()
     });
     let blocked = plan_with(&[file("/d/c.txt"), file("/d/b.txt")], &r, &|_| true).unwrap();
     assert_eq!(
@@ -592,6 +597,7 @@ fn el_plan_de_un_intercambio_sale_correcto_de_la_vista_previa() {
         replace: "$2$1$4$3".into(),
         regex: true,
         case_sensitive: true,
+        ..Default::default()
     });
     let items = plan(&entries, &r).unwrap();
     assert_eq!(statuses(&items), [PlanStatus::Ok, PlanStatus::Ok]);
@@ -796,4 +802,37 @@ fn la_fecha_de_un_fichero_real_entra_en_el_nombre() {
     )
     .unwrap();
     assert_eq!(items[0].new_name, "a_20231114.txt");
+}
+
+#[test]
+fn el_abuelo_y_las_mayusculas_dentro_de_la_plantilla() {
+    assert_eq!(one("/fotos/2024/Verano/img.jpg", "[G]-[P]-[N]", "[E]"), "2024-Verano-img.jpg");
+    assert_eq!(one("/d/mi foto.JPG", "[U][N1-2][L][N3-]", "[L][E]"), "MI foto.jpg");
+    assert_eq!(one("/d/hola MUNDO cruel.txt", "[F][N]", "[E]"), "Hola Mundo Cruel.txt");
+    assert_eq!(one("/d/abc.txt", "[F]x[n][N]", "[E]"), "Xabc.txt");
+    assert_eq!(one("/d/abc.txt", "[F]x-[N]", "[E]"), "X-Abc.txt");
+    let bad = rules("[Ux]", "[E]");
+    assert!(plan_with(&[file("/d/a.txt")], &bad, &|_| false).is_err());
+}
+
+#[test]
+fn buscar_solo_la_primera_vez_y_sin_tocar_la_extension() {
+    let mut r = rules("[N]", "[E]");
+    r.search_replace = Some(SearchReplace { search: "a".into(), replace: "o".into(), only_first: true, ..Default::default() });
+    assert_eq!(new_names(&["/d/banana.txt"], &r), vec!["bonana.txt"]);
+    r.search_replace = Some(SearchReplace { search: "t".into(), replace: "T".into(), case_sensitive: true, include_ext: false, ..Default::default() });
+    assert_eq!(new_names(&["/d/tito.txt", "/d/sinext"], &r), vec!["TiTo.txt", "sinexT"]);
+    r.search_replace = Some(SearchReplace { search: r"(\d)".into(), replace: "#$1".into(), regex: true, only_first: true, ..Default::default() });
+    assert_eq!(new_names(&["/d/a1b2.mp3"], &r), vec!["a#1b2.mp3"]);
+}
+
+#[test]
+fn los_nombres_editados_a_mano_mandan() {
+    let mut r = rules("[N]-[C]", "[E]");
+    r.case = CaseMode::Upper;
+    r.manual_names = vec!["  propio.txt ".into(), String::new()];
+    let items = preview(&[file("/d/a.txt"), file("/d/b.txt"), file("/d/c.txt")], &r);
+    assert_eq!(items.iter().map(|i| i.new_name.as_str()).collect::<Vec<_>>(), vec!["propio.txt", "B-2.TXT", "C-3.TXT"]);
+    r.manual_names = vec!["x/y".into()];
+    assert_eq!(statuses(&preview(&[file("/d/a.txt")], &r)), vec![PlanStatus::Invalid(InvalidReason::Separator)]);
 }

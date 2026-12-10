@@ -147,9 +147,20 @@ pub struct RulesDto {
     pub counter_step: i64,
     pub counter_digits: u32,
     pub case: CaseMode,
+    #[serde(default)]
+    pub only_first: bool,
+    #[serde(default = "default_true")]
+    pub include_ext: bool,
+    /// Nombres editados a mano, en el orden de `indices` (como mucho uno por entrada).
+    #[serde(default)]
+    pub manual_names: Vec<String>,
     /// `Date.getTimezoneOffset()` del navegador: minutos que hay que sumar a la hora local para
     /// obtener UTC (positivo al oeste de Greenwich).
     pub tz_offset_min: i32,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Traduce las reglas de la interfaz. Un desfase horario imposible se ignora.
@@ -164,9 +175,12 @@ pub fn rules_from(dto: &RulesDto) -> RenameRules {
             replace: dto.replace.clone(),
             regex: dto.regex,
             case_sensitive: dto.case_sensitive,
+            only_first: dto.only_first,
+            include_ext: dto.include_ext,
         }),
         case: dto.case,
         utc_offset_secs: offset,
+        manual_names: dto.manual_names.iter().take(1_000_000).cloned().collect(),
         ..RenameRules::default()
     }
 }
