@@ -2,6 +2,9 @@ import * as extras from "./extras";
 import * as ftp from "./ftp";
 import * as link from "./link";
 import * as ssh from "./ssh";
+import * as term from "./term";
+
+export { TermPane } from "./term";
 import * as tools from "./tools";
 
 /** Cada función vive en su carpeta y aporta comandos, textos y una raíz de interfaz. */
@@ -10,6 +13,7 @@ export function FeatureRoots() {
     <>
       <tools.Root />
       <ssh.Root />
+      <term.Root />
       <ftp.Root />
       <link.Root />
       <extras.Root />

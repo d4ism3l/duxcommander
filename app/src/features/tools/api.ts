@@ -1,7 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 import { isTauri, type OpProgress } from "../../ipc";
-import { getEntry } from "../../store/panels";
+import { activeTab, getEntry } from "../../store/panels";
 
 export type CaseMode = "unchanged" | "lower" | "upper" | "first_of_each_word" | "first_letter";
 
@@ -270,7 +270,7 @@ function mockPlan(options: SyncOptions): SyncPlan {
     };
   });
   const id = mockId++;
-  const plan: SyncPlan = { id, left_root: "/home/demo/izquierda", right_root: "/home/demo/derecha", mode: options.mode, items, errors: [], totals: totalsOf(items) };
+  const plan: SyncPlan = { id, left_root: activeTab("left").listing?.path ?? "/home/demo/izquierda", right_root: activeTab("right").listing?.path ?? "/home/demo/derecha", mode: options.mode, items, errors: [], totals: totalsOf(items) };
   mockPlans.set(id, plan);
   return plan;
 }

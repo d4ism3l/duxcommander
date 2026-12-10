@@ -9,6 +9,13 @@ export type Side = "left" | "right";
 export type ViewMode = "full" | "brief";
 export const PAGE_SIZE = 200;
 
+/** Pestaña de terminal: no tiene listado; su shell vive en `features/term`. */
+export interface TermMeta {
+  title: string;
+  remote: boolean;
+  state: "starting" | "running" | "closed";
+}
+
 export interface Tab {
   key: number;
   path: string;
@@ -34,6 +41,8 @@ export interface Tab {
   locked: boolean;
   /** Vista de rama: ficheros de todas las subcarpetas. Se apaga al cambiar de carpeta. */
   branch: boolean;
+  /** Si no es `null`, la pestaña es una terminal abierta en `path`. */
+  term: TermMeta | null;
 }
 
 interface PanelState {
@@ -59,7 +68,7 @@ function newTab(path: string): Tab {
   return {
     key: nextTabKey++, path, listing: null, loading: false, busy: null, error: null, cursor: 0,
     selected: new Set(), summary: EMPTY_SUMMARY, sort: p.sort, descending: p.descending,
-    history: [], historyPos: -1, pagesVersion: 0, quick: "", view: "full", locked: false, branch: false,
+    history: [], historyPos: -1, pagesVersion: 0, quick: "", view: "full", locked: false, branch: false, term: null,
   };
 }
 
@@ -134,9 +143,11 @@ function listOptions(tab: Tab, branch = tab.branch): ListOptions {
 
 function saveSession(): void {
   const { panels } = usePanels.getState();
-  const paths = (side: Side) => panels[side].tabs.map((t) => t.path).filter(Boolean);
+  const files = (side: Side) => panels[side].tabs.filter((t) => !t.term && t.path);
+  const paths = (side: Side) => files(side).map((t) => t.path);
+  const activeOf = (side: Side) => Math.max(0, files(side).indexOf(panels[side].tabs[panels[side].active]));
   updateSettings((d) => {
-    d.session = { left: paths("left"), right: paths("right"), left_active: panels.left.active, right_active: panels.right.active };
+    d.session = { left: paths("left"), right: paths("right"), left_active: activeOf("left"), right_active: activeOf("right") };
   });
 }
 
@@ -153,7 +164,8 @@ export async function navigate(side: Side, tabKey: number, target: OpenTarget, o
   const tab = usePanels.getState().panels[side].tabs.find((t) => t.key === tabKey);
   if (!tab) return false;
   const leaving = target.fromId != null || (target.path != null && target.path !== tab.path);
-  if (tab.locked && tab.listing && leaving) {
+  if (tab.term && !leaving) return false;
+  if ((tab.locked && tab.listing && leaving) || (tab.term && leaving)) {
     const fresh = newTab("");
     usePanels.setState((s) => {
       const panel = s.panels[side];
@@ -518,8 +530,14 @@ export function moveTab(side: Side, delta: number): void {
 export function closeTab(side: Side, index?: number): void {
   const panel = usePanels.getState().panels[side];
   const i = index ?? panel.active;
-  if (panel.tabs.length <= 1) return;
   const closing = panel.tabs[i];
+  if (panel.tabs.length <= 1) {
+    if (!closing?.term) return;
+    const files = newTab(closing.path);
+    usePanels.setState((s) => ({ panels: { ...s.panels, [side]: { ...panel, tabs: [files], active: 0 } } }));
+    void navigate(side, files.key, { path: files.path });
+    return;
+  }
   if (closing.listing) {
     pages.delete(closing.listing.id);
     api.listClose(closing.listing.id).catch(() => undefined);
@@ -531,13 +549,34 @@ export function closeTab(side: Side, index?: number): void {
   activateTab(side, active);
 }
 
+/** Abre una pestaña de terminal en `path` junto a la activa y devuelve su clave. */
+export function addTerminalTab(side: Side, path: string, meta: TermMeta): number {
+  const tab = { ...newTab(path), term: meta };
+  usePanels.setState((s) => {
+    const panel = s.panels[side];
+    const tabs = [...panel.tabs.slice(0, panel.active + 1), tab, ...panel.tabs.slice(panel.active + 1)];
+    return { activeSide: side, panels: { ...s.panels, [side]: { ...panel, tabs, active: panel.active + 1 } } };
+  });
+  syncWatch();
+  return tab.key;
+}
+
+/** Actualiza los datos de una pestaña de terminal, esté en el panel que esté. */
+export function patchTerm(key: number, patch: Partial<TermMeta>): void {
+  for (const side of ["left", "right"] as Side[]) {
+    if (usePanels.getState().panels[side].tabs.some((t) => t.key === key && t.term)) {
+      patchTab(side, key, (t) => ({ term: t.term ? { ...t.term, ...patch } : null }));
+    }
+  }
+}
+
 export function activateTab(side: Side, index: number): void {
   const panel = usePanels.getState().panels[side];
   const n = panel.tabs.length;
   const active = ((index % n) + n) % n;
   usePanels.setState((s) => ({ panels: { ...s.panels, [side]: { ...s.panels[side], active } } }));
   const tab = panel.tabs[active];
-  if (!tab.listing && !tab.loading) void navigate(side, tab.key, { path: tab.path }, { history: "push" });
+  if (!tab.term && !tab.listing && !tab.loading) void navigate(side, tab.key, { path: tab.path }, { history: "push" });
   saveSession();
   syncWatch();
 }

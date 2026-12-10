@@ -420,7 +420,6 @@ export const COMMANDS: Command[] = [
   { id: "dux.remote.menu", keys: ["Ctrl+N"], run: () => useUi.setState({ openMenu: "remote" }) },
   { id: "dux.ssh.connect", run: () => useUi.setState({ remoteOpen: "ssh", openMenu: null }) },
   { id: "dux.ssh.catalog", run: () => useUi.setState({ remoteOpen: "ssh", openMenu: null }) },
-  { id: "dux.term.new", phase: "F13" },
 ];
 
 /** Los comandos de las funciones de `features/` sustituyen a los anunciados con el mismo id. */
@@ -485,7 +484,7 @@ export const MENUS: MenuDef[] = [
     id: "commands", title: "menu.commands",
     items: ["dux.search.files", "dux.tools.multiRename", "dux.tools.syncDirs", "dux.tools.compareDirs", null, "dux.tools.checksumCreate", "dux.tools.checksumVerify", "dux.tools.split", "dux.tools.join", "dux.tools.diskUsage", "dux.tools.organize", null, "dux.nav.back", "dux.nav.forward", "dux.nav.parent", "dux.nav.home", "dux.nav.root", "dux.nav.editPath", "dux.nav.favorites", "dux.nav.recent", "dux.shelf.show", null, "dux.view.swapPanels", "dux.view.targetEqualsSource", "dux.app.palette"],
   },
-  { id: "net", title: "menu.net", items: ["dux.remote.menu", null, "dux.ssh.connect", "dux.ssh.catalog", "dux.term.new", null, "dux.ftp.connect", null, "dux.link.send"] },
+  { id: "net", title: "menu.net", items: ["dux.remote.menu", null, "dux.ssh.connect", "dux.ssh.catalog", "dux.ssh.keys", "dux.ssh.authorized", null, "dux.term.new", "dux.term.toggle", "dux.term.close", null, "dux.ftp.connect", null, "dux.link.send"] },
   {
     id: "view", title: "menu.view",
     items: ["dux.view.brief", "dux.view.full", "dux.view.tree", "dux.view.branch", "dux.view.quick", null, "dux.sort.name", "dux.sort.ext", "dux.sort.date", "dux.sort.size", null, "dux.view.refresh", "dux.view.toggleHidden", "dux.view.toggleLayout", null, "dux.tab.new", "dux.tab.close", "dux.tab.next", "dux.tab.prev", "dux.tab.lock", "dux.tab.moveLeft", "dux.tab.moveRight"],

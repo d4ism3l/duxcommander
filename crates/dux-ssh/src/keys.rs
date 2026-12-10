@@ -15,7 +15,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use dux_core::names::validate_component;
 use dux_vfs::{Vfs, VfsError};
-use russh::keys::ssh_key::LineEnding;
+use russh::keys::ssh_key::private::{KeypairData, RsaKeypair};
+use russh::keys::ssh_key::{EcdsaCurve, LineEnding};
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 
 use crate::fsutil;
@@ -36,6 +37,9 @@ pub enum KeyError {
     Invalid,
     #[error("key_invalid_name")]
     InvalidName,
+    /// Tamaño no admitido para ese tipo de clave.
+    #[error("key_invalid_size")]
+    InvalidSize,
     /// Ya existe un fichero con ese nombre: no se pisa.
     #[error("key_exists")]
     Exists,
@@ -170,9 +174,48 @@ pub fn list_keys(dir: &Path) -> Result<Vec<LocalKey>, KeyError> {
     Ok(keys)
 }
 
+/// Tipo y tamaño de una clave nueva.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyKind {
+    Ed25519,
+    /// Curva NIST de 256, 384 o 521 bits.
+    Ecdsa(u16),
+    /// RSA de 2048 a 8192 bits, múltiplo de 1024.
+    Rsa(u16),
+}
+
+impl KeyKind {
+    fn private_key<R: russh::keys::ssh_key::rand_core::CryptoRng + ?Sized>(self, rng: &mut R) -> Result<PrivateKey, KeyError> {
+        match self {
+            KeyKind::Ed25519 => PrivateKey::random(rng, Algorithm::Ed25519).map_err(|_| KeyError::Invalid),
+            KeyKind::Ecdsa(bits) => {
+                let curve = match bits {
+                    256 => EcdsaCurve::NistP256,
+                    384 => EcdsaCurve::NistP384,
+                    521 => EcdsaCurve::NistP521,
+                    _ => return Err(KeyError::InvalidSize),
+                };
+                PrivateKey::random(rng, Algorithm::Ecdsa { curve }).map_err(|_| KeyError::Invalid)
+            }
+            KeyKind::Rsa(bits) => {
+                if !(2048..=8192).contains(&bits) || bits % 1024 != 0 {
+                    return Err(KeyError::InvalidSize);
+                }
+                let pair = RsaKeypair::random(rng, usize::from(bits)).map_err(|_| KeyError::Invalid)?;
+                PrivateKey::new(KeypairData::from(pair), "").map_err(|_| KeyError::Invalid)
+            }
+        }
+    }
+}
+
 /// Genera un par ed25519 en `dir/<name>` y `dir/<name>.pub`. Con `passphrase` no vacía, la
 /// privada se cifra. Falla con `key_exists` si cualquiera de los dos ficheros ya está.
 pub fn generate_ed25519(dir: &Path, name: &str, comment: &str, passphrase: Option<&Secret>) -> Result<LocalKey, KeyError> {
+    generate_key(dir, name, comment, passphrase, KeyKind::Ed25519)
+}
+
+/// Genera un par del tipo `kind` con las mismas reglas que [`generate_ed25519`].
+pub fn generate_key(dir: &Path, name: &str, comment: &str, passphrase: Option<&Secret>, kind: KeyKind) -> Result<LocalKey, KeyError> {
     let bad_name = validate_component(name).is_err() || name.starts_with('-') || name.starts_with('.') || name.ends_with(".pub");
     if bad_name || comment.chars().any(char::is_control) || comment.len() > 256 {
         return Err(KeyError::InvalidName);
@@ -184,7 +227,7 @@ pub fn generate_ed25519(dir: &Path, name: &str, comment: &str, passphrase: Optio
     }
 
     let mut rng = russh::keys::key::safe_rng();
-    let mut key = PrivateKey::random(&mut rng, Algorithm::Ed25519).map_err(|_| KeyError::Invalid)?;
+    let mut key = kind.private_key(&mut rng)?;
     key.set_comment(comment);
     let public = public_line(key.public_key())?;
     if let Some(passphrase) = passphrase.filter(|p| !p.is_empty()) {
@@ -430,6 +473,24 @@ mod tests {
         assert!(private.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
         let loaded = russh::keys::decode_secret_key(&private, None).unwrap();
         assert_eq!(fingerprint(loaded.public_key()), key.fingerprint);
+    }
+
+    #[test]
+    fn generar_ecdsa_y_rsa_con_su_tamano_y_rechazar_tamanos_raros() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".ssh");
+        for (name, kind, algorithm) in [("ec256", KeyKind::Ecdsa(256), "ecdsa-sha2-nistp256"), ("ec521", KeyKind::Ecdsa(521), "ecdsa-sha2-nistp521"), ("rsa", KeyKind::Rsa(2048), "ssh-rsa")] {
+            let key = generate_key(&dir, name, "c", Some(&Secret::new("frase")), kind).unwrap();
+            assert_eq!(key.algorithm, algorithm);
+            assert_eq!((key.comment.as_str(), key.private_encrypted), ("c", Some(true)));
+            let private = fs::read_to_string(dir.join(name)).unwrap();
+            let loaded = russh::keys::decode_secret_key(&private, Some("frase")).unwrap();
+            assert_eq!(fingerprint(loaded.public_key()), key.fingerprint);
+        }
+        for kind in [KeyKind::Ecdsa(255), KeyKind::Rsa(1024), KeyKind::Rsa(3000), KeyKind::Rsa(16384)] {
+            assert_eq!(generate_key(&dir, "mala", "", None, kind), Err(KeyError::InvalidSize));
+        }
+        assert!(!dir.join("mala").exists());
     }
 
     #[cfg(unix)]

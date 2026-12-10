@@ -13,6 +13,8 @@ mod tree;
 mod usage;
 mod organize;
 mod remote;
+mod sshkeys;
+mod term;
 mod view;
 
 use std::path::{Path, PathBuf};
@@ -886,6 +888,7 @@ pub fn run() {
         .manage(Arc::new(tools::Tools::default()))
         .manage(Arc::new(usage::Usage::default()))
         .manage(Arc::new(remote::Remotes::default()))
+        .manage(Arc::new(term::Terms::default()))
         .setup(|app| {
             app.manage(watch::Watcher::new(app.handle().clone()));
             app.manage(extras::Extras::load(dirs::data_dir(app.handle())));
@@ -965,6 +968,17 @@ pub fn run() {
             tools::dux_tools_rename_undo,
             tools::dux_tools_rename_can_undo,
             tools::dux_tools_compare_panels,
+            term::dux_term_open,
+            term::dux_term_write,
+            term::dux_term_resize,
+            term::dux_term_close,
+            sshkeys::dux_keys_list,
+            sshkeys::dux_keys_generate,
+            sshkeys::dux_known_list,
+            sshkeys::dux_known_remove,
+            sshkeys::dux_authorized_list,
+            sshkeys::dux_authorized_add,
+            sshkeys::dux_authorized_remove,
             tools::dux_tools_sync_compare,
             tools::dux_tools_sync_set_action,
             tools::dux_tools_sync_set_mode,
@@ -981,6 +995,11 @@ pub fn run() {
             dux_settings_load,
             dux_settings_save,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<Arc<term::Terms>>().close_all();
+            }
+        });
 }

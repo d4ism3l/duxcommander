@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Download, Globe, Pencil, PlugZap, Plus, Server, Settings2, Trash2, Unplug } from "lucide-react";
+import { ChevronDown, Download, Globe, KeyRound, Pencil, PlugZap, Plus, Server, Settings2, Trash2, Unplug } from "lucide-react";
 
 import { errorText } from "../errors";
 import { safeName } from "../format";
@@ -7,7 +7,7 @@ import { api, type FtpConn, type RemoteInfo, type SshConn } from "../ipc";
 import { goTo, setBusy, usePanels, type Side } from "../store/panels";
 import type { Translate } from "../i18n";
 import { useSettings, useT } from "../store/settings";
-import { keysOf } from "../commands";
+import { keysOf, runCommand } from "../commands";
 import { toast, useUi } from "../store/ui";
 import { useDialog } from "./Chrome";
 
@@ -199,6 +199,11 @@ export function RemoteDialog() {
           <header className="settings-head remote-head">
             <h3>{t("remote.title")}</h3>
             <span style={{ flex: 1 }} />
+            {kind === "ssh" && (
+              <button type="button" className="btn" onClick={() => { close(); runCommand("dux.ssh.keys"); }}>
+                <KeyRound size={14} aria-hidden /> {t("ssh.keys.title")}
+              </button>
+            )}
             {kind === "ssh" && (
               <button type="button" className="btn" onClick={() => void importConfig()} title={t("ssh.import.hint")}>
                 <Download size={14} aria-hidden /> {t("ssh.import")}

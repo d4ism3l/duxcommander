@@ -221,7 +221,7 @@ const es = {
   "cmd.dux.link.send": "Enviar con DuxLink…",
   "cmd.dux.ssh.connect": "Conexión SSH…",
   "cmd.dux.ssh.catalog": "Catálogo de conexiones…",
-  "cmd.dux.term.new": "Pestaña de terminal",
+  "cmd.dux.term.new": "Nueva terminal aquí",
   "cmd.dux.ftp.connect": "Conexión FTP…",
   "cmd.dux.app.about": "Acerca de DuxCommander",
 
@@ -681,7 +681,7 @@ const en: Partial<Record<Key, string>> = {
   "cmd.dux.tools.syncDirs": "Synchronize folders…", "cmd.dux.tools.compareDirs": "Compare folders",
   "cmd.dux.archive.pack": "Pack…", "cmd.dux.archive.unpack": "Unpack…", "cmd.dux.link.send": "Send with DuxLink…",
   "cmd.dux.ssh.connect": "SSH connection…", "cmd.dux.ssh.catalog": "Connection catalog…",
-  "cmd.dux.term.new": "Terminal tab", "cmd.dux.ftp.connect": "FTP connection…",
+  "cmd.dux.term.new": "New terminal here", "cmd.dux.ftp.connect": "FTP connection…",
   "cmd.dux.app.about": "About DuxCommander",
   "phase.pending": "phase {phase}", "toast.pending": "“{title}” arrives in phase {phase} of the plan.",
   "toast.opened": "Opened with the system application", "toast.created": "Folder “{name}” created",

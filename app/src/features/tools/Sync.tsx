@@ -3,7 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 
 import { useDialog } from "../../components/Chrome";
 import { errorText } from "../../errors";
-import { formatDate, formatSize } from "../../format";
+import { formatDate, formatSize, isRemotePath } from "../../format";
 import type { OpProgress } from "../../ipc";
 import { refresh } from "../../store/panels";
 import { localeOf, useSettings, useT } from "../../store/settings";
@@ -81,6 +81,9 @@ export function SyncDialog() {
   const busy = job.busy || running != null;
   const totals = plan?.totals;
   const deletes = totals ? totals.delete_left.files + totals.delete_left.dirs + totals.delete_right.files + totals.delete_right.dirs : 0;
+  const remoteDeletes = totals && plan
+    ? (isRemotePath(plan.left_root) ? totals.delete_left.files + totals.delete_left.dirs : 0) + (isRemotePath(plan.right_root) ? totals.delete_right.files + totals.delete_right.dirs : 0)
+    : 0;
   const acting = totals ? totals.copy_to_left.files + totals.copy_to_left.dirs + totals.copy_to_right.files + totals.copy_to_right.dirs + deletes : 0;
 
   const compare = (e: React.FormEvent) => {
@@ -259,7 +262,7 @@ export function SyncDialog() {
         )}
         {plan && deletes > 0 && (
           <label className="field-error tools-confirm">
-            <input type="checkbox" checked={confirm} disabled={busy} onChange={(e) => setConfirm(e.target.checked)} /> {t("tools.sync.confirmDelete", { count: deletes })}
+            <input type="checkbox" checked={confirm} disabled={busy} onChange={(e) => setConfirm(e.target.checked)} /> {t(remoteDeletes > 0 ? "tools.sync.confirmDeleteRemote" : "tools.sync.confirmDelete", { count: deletes, remote: remoteDeletes })}
           </label>
         )}
         <div className="search-foot">

@@ -31,9 +31,10 @@ interface ToolsState {
 
 export const useTools = create<ToolsState>(() => ({ open: null, ctx: null }));
 
-/** Las herramientas trabajan sobre el disco: dentro de un comprimido se avisa y no se abre nada. */
-export function localPanels(sides: Side[]): boolean {
-  if (sides.every((s) => !activeTab(s).listing?.archive && !activeTab(s).listing?.remote)) return true;
+/** Las herramientas trabajan sobre el disco: dentro de un comprimido se avisa y no se abre nada.
+ *  Comparar y sincronizar (`remoteOk`) también valen con paneles SFTP o FTP. */
+export function localPanels(sides: Side[], remoteOk = false): boolean {
+  if (sides.every((s) => !activeTab(s).listing?.archive && (remoteOk || !activeTab(s).listing?.remote))) return true;
   toast(errorText(currentT(), "tools_local_only"), "error");
   return false;
 }
@@ -42,7 +43,7 @@ export function openTool(kind: ToolKind): boolean {
   const side = usePanels.getState().activeSide;
   const [left, right, mine, theirs] = [activeTab("left"), activeTab("right"), activeTab(side), activeTab(other(side))];
   const twoPanels = kind === "sync" || kind === "split" || kind === "join";
-  if (!localPanels(kind === "sync" ? ["left", "right"] : twoPanels ? [side, other(side)] : [side])) return false;
+  if (!localPanels(kind === "sync" ? ["left", "right"] : twoPanels ? [side, other(side)] : [side], kind === "sync")) return false;
   const targets = targetsOf(side);
   if (kind !== "sync" && !targets) {
     toast(errorText(currentT(), "nothing_selected"), "error");

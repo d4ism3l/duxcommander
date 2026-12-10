@@ -87,6 +87,7 @@ export const es: Record<string, string> = {
   "tools.sync.contentSkipped": "Demasiado grande para comparar el contenido: clasificado por tamaño y fecha.",
   "tools.sync.contentSkippedShort": "sin comparar contenido",
   "tools.sync.confirmDelete": "Confirmo que se enviarán {count} elementos a la papelera.",
+  "tools.sync.confirmDeleteRemote": "Confirmo que se borrarán {count} elementos; {remote} están en el servidor y se borran definitivamente, sin papelera.",
   "tools.sync.keys": "↑↓ mover · Espacio o Intro: cambiar la acción",
   "tools.sync.run": "Sincronizar",
 
@@ -253,6 +254,7 @@ export const en: Record<string, string> = {
   "tools.sync.contentSkipped": "Too large to compare by content: classified by size and date.",
   "tools.sync.contentSkippedShort": "content not compared",
   "tools.sync.confirmDelete": "I confirm that {count} items will be sent to the trash.",
+  "tools.sync.confirmDeleteRemote": "I confirm that {count} items will be deleted; {remote} are on the server and are deleted permanently, with no trash.",
   "tools.sync.keys": "↑↓ move · Space or Enter: change the action",
   "tools.sync.run": "Synchronize",
 

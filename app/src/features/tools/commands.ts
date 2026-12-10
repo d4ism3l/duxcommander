@@ -11,7 +11,7 @@ import { localPanels, openTool } from "./store";
 export async function compareDirs(): Promise<void> {
   const t = currentT();
   const [left, right] = [activeTab("left").listing, activeTab("right").listing];
-  if (!left || !right || !localPanels(["left", "right"])) return;
+  if (!left || !right || !localPanels(["left", "right"], true)) return;
   try {
     const marks = await toolsApi.comparePanels(left.id, right.id);
     if (activeTab("left").listing?.id !== left.id || activeTab("right").listing?.id !== right.id) return;

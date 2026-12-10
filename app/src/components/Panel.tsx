@@ -1,9 +1,11 @@
-import { ChevronRight, GitBranch, HardDrive, Home, Lock, Plus, Usb, X } from "lucide-react";
+import { ChevronRight, Folder, FolderArchive, GitBranch, Globe, HardDrive, Home, Lock, Plus, SquareTerminal, Usb, X } from "lucide-react";
+
+import { newTerminal, TermPane } from "../features/term";
 
 import { errorText } from "../errors";
-import { formatSize, baseName, pathCrumbs, safeName } from "../format";
+import { formatSize, baseName, isRemotePath, pathCrumbs, safeName } from "../format";
 import {
-  activateTab, addTab, closeTab, goTo, refresh, setActiveSide, usePanels, type Side,
+  activateTab, addTab, closeTab, goTo, refresh, setActiveSide, usePanels, type Side, type Tab,
 } from "../store/panels";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
@@ -13,6 +15,15 @@ import { TreeView } from "./TreeView";
 import { QuickView } from "./QuickView";
 import { FileList } from "./FileList";
 import { PanelLoading, useDelayed } from "./PanelLoading";
+
+/** Icono del tipo de pestaña: carpeta, comprimido, servidor o terminal (local o SSH). */
+function TabIcon({ tab, label }: { tab: Tab; label: string }) {
+  if (tab.busy || tab.loading || tab.term?.state === "starting") return <span className="spinner tab-spinner" aria-label={label} />;
+  if (tab.term) return <SquareTerminal className="tab-icon" data-kind={tab.term.remote ? "ssh" : "term"} size={14} aria-hidden />;
+  if (tab.listing?.archive) return <FolderArchive className="tab-icon" data-kind="archive" size={14} aria-hidden />;
+  if (tab.listing?.remote || isRemotePath(tab.path)) return <Globe className="tab-icon" data-kind="remote" size={14} aria-hidden />;
+  return <Folder className="tab-icon" size={14} aria-hidden />;
+}
 
 export function Panel({ side }: { side: Side }) {
   const t = useT();
@@ -67,14 +78,15 @@ export function Panel({ side }: { side: Side }) {
               className="tab"
               data-on={i === panel.active || undefined}
               title={safeName(tb.path)}
+              data-ended={tb.term?.state === "closed" || undefined}
               onMouseDown={(e) => {
                 if (e.button === 1) closeTab(side, i);
                 else activateTab(side, i);
               }}
             >
+              <TabIcon tab={tb} label={t("status.loading")} />
+              <span className="tab-label">{safeName(tb.term?.title ?? (baseName(tb.path) || tb.path)) || "…"}</span>
               {tb.locked && <Lock className="tab-lock" size={11} aria-label={t("tab.locked")} />}
-              {(tb.busy || tb.loading) && <span className="spinner tab-spinner" aria-label={t("status.loading")} />}
-              <span className="tab-label">{safeName(baseName(tb.path) || tb.path) || "…"}</span>
               {panel.tabs.length > 1 && (
                 <button
                   className="tab-close"
@@ -89,6 +101,17 @@ export function Panel({ side }: { side: Side }) {
           ))}
           <button className="tab-add" aria-label={t("cmd.dux.tab.new")} title={t("cmd.dux.tab.new")} onClick={() => addTab(side)}>
             <Plus size={14} aria-hidden />
+          </button>
+          <button
+            className="tab-add"
+            aria-label={t("cmd.dux.term.new")}
+            title={`${t("cmd.dux.term.new")} (Ctrl+Shift+T)`}
+            onClick={() => {
+              setActiveSide(side);
+              newTerminal();
+            }}
+          >
+            <SquareTerminal size={14} aria-hidden />
           </button>
         </div>
       )}
@@ -108,7 +131,9 @@ export function Panel({ side }: { side: Side }) {
       <div className="panel-main">
       {showTree && <TreeView side={side} path={tab.path} />}
       <div className="panel-body">
-        {quick ? (
+        {tab.term ? (
+          <TermPane side={side} tab={tab} focused={active} />
+        ) : quick ? (
           <QuickView source={side === "left" ? "right" : "left"} />
         ) : tab.error ? (
           <div className="panel-message" role="alert">
@@ -124,7 +149,7 @@ export function Panel({ side }: { side: Side }) {
         ) : (
           <FileList side={side} tab={tab} active={active} />
         )}
-        {!quick && !tab.error && listing?.total === 0 && !showLoading && <div className="panel-message empty muted">{t("status.empty")}</div>}
+        {!tab.term && !quick && !tab.error && listing?.total === 0 && !showLoading && <div className="panel-message empty muted">{t("status.empty")}</div>}
         {!quick && showLoading && busyText && <PanelLoading text={busyText} onCancel={tab.busy?.cancel} />}
         {!quick && !showLoading && showBar && <PanelLoading text={t("status.loading")} bar />}
       </div>
@@ -132,7 +157,9 @@ export function Panel({ side }: { side: Side }) {
 
       {ui.status_line && (
         <div className="status-line">
-          {tab.quick ? (
+          {tab.term ? (
+            <span>{t(tab.term.remote ? "term.ssh" : "term.local")} · {safeName(tab.path)}</span>
+          ) : tab.quick ? (
             <span className="quick">{t("quick.search", { text: tab.quick })}</span>
           ) : (listing?.archive || listing?.remote) && listing.rejected > 0 ? (
             <span className="quick">{t(listing.remote ? "remote.rejected" : "archive.rejected", { count: listing.rejected })}</span>

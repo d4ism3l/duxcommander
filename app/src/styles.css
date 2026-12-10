@@ -306,21 +306,56 @@ button {
 
 .tab-strip {
   gap: 2px;
-  padding: 3px 6px 0;
+  padding: 4px 6px 0;
   background: var(--dux-bar);
   overflow-x: auto;
   scrollbar-width: none;
 }
 
 .tab {
+  position: relative;
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 4px;
-  max-width: 190px;
-  height: 25px;
-  padding: 0 6px 0 10px;
+  gap: 7px;
+  min-width: 110px;
+  max-width: 220px;
+  height: 30px;
+  padding: 0 6px 0 11px;
   border-radius: var(--dux-radius) var(--dux-radius) 0 0;
   color: var(--dux-text2);
+  cursor: default;
+  user-select: none;
+  transition: background-color 120ms var(--dux-ease), color 120ms var(--dux-ease);
+}
+
+.tab:not([data-on]) + .tab:not([data-on])::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--dux-divider);
+}
+
+.tab-icon {
+  flex: none;
+  color: var(--dux-text3);
+}
+
+.tab[data-on] .tab-icon {
+  color: var(--dux-accent);
+}
+
+.tab-icon[data-kind="ssh"],
+.tab-icon[data-kind="remote"] {
+  color: color-mix(in srgb, var(--dux-accent) 70%, var(--dux-text3));
+}
+
+.tab-lock {
+  flex: none;
+  color: var(--dux-text3);
 }
 
 .tab:hover {
@@ -334,6 +369,8 @@ button {
 }
 
 .tab-label {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -350,9 +387,21 @@ button {
   color: var(--dux-text3);
 }
 
+.tab-close {
+  opacity: 0;
+  transition: opacity 120ms var(--dux-ease);
+}
+
+.tab:hover .tab-close,
+.tab[data-on] .tab-close,
+.tab-close:focus-visible {
+  opacity: 1;
+}
+
 .tab-add {
-  width: 24px;
-  height: 22px;
+  width: 28px;
+  height: 26px;
+  margin-top: -2px;
 }
 
 .tab-close:hover,

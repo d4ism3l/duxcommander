@@ -24,8 +24,12 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
+use dux_ssh::transfer::{self, ConflictPolicy, TransferOptions};
+use dux_vfs::{LocalVfs, Vfs};
+
 use crate::listing::{self, Listing, Listings};
 use crate::ops::{ErrorDto, JobOptions, Jobs, ProgressDto};
+use crate::remote::{self, RemoteConn};
 
 const EMIT_EVERY: Duration = Duration::from_millis(80);
 /// Tope de elementos de un plan: todos viajan a la interfaz en un mensaje.
@@ -36,10 +40,58 @@ const MAX_WALK_DEPTH: usize = 64;
 const MAX_ERRORS: usize = 200;
 const MAX_UTC_OFFSET_MIN: i32 = 18 * 60;
 
+/// Carpeta de un lado de una comparación: del disco o de una conexión remota (SFTP o FTP).
+#[derive(Clone)]
+pub struct Root {
+    pub path: PathBuf,
+    pub remote: Option<Arc<RemoteConn>>,
+}
+
+impl Root {
+    pub fn local(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into(), remote: None }
+    }
+
+    fn vfs(&self) -> Arc<dyn Vfs> {
+        match &self.remote {
+            Some(conn) => conn.vfs.clone(),
+            None => Arc::new(LocalVfs),
+        }
+    }
+
+    fn show(&self, path: &Path) -> String {
+        match &self.remote {
+            Some(conn) => conn.virtual_path(path),
+            None => text(path),
+        }
+    }
+
+    /// Ruta de `rel` (relativa y ya comprobada con `safe_rel`) dentro de esta raíz.
+    fn child(&self, rel: &Path) -> PathBuf {
+        match &self.remote {
+            None => self.path.join(rel),
+            Some(_) => rel.components().fold(self.path.clone(), |dir, c| remote::join(&dir, c.as_os_str())),
+        }
+    }
+
+    fn of(listing: &Listing) -> Result<Self, String> {
+        if let Some(dir) = &listing.remote {
+            if dir.conn.is_closed() {
+                return Err("connection_lost".to_owned());
+            }
+            return Ok(Self { path: dir.inner.clone(), remote: Some(dir.conn.clone()) });
+        }
+        if !listing.is_local() {
+            return Err("tools_local_only".to_owned());
+        }
+        Ok(Self::local(listing.dir.clone()))
+    }
+}
+
 /// Comparación guardada de la que sale un plan, con las raíces de cada lado.
 pub struct StoredPlan {
-    pub left_root: PathBuf,
-    pub right_root: PathBuf,
+    pub left: Root,
+    pub right: Root,
     pub result: CompareResult,
     pub plan: SyncPlan,
 }
@@ -243,12 +295,11 @@ pub struct MarksDto {
     pub errors: usize,
 }
 
-/// Compara las carpetas de dos listados, sin subcarpetas y por tamaño y fecha, y devuelve qué
-/// entradas marcar en cada uno. `left_vfs`/`right_vfs` no existen todavía: los dos lados son
-/// locales, y el punto donde enchufar un proveedor remoto es `compare_roots`.
+/// Compara las carpetas de dos listados (del disco o remotas), sin subcarpetas y por tamaño y
+/// fecha, y devuelve qué entradas marcar en cada uno.
 pub fn compare_marks(left: &Listing, right: &Listing) -> Result<MarksDto, String> {
     let options = CompareOptions { recursive: false, method: CompareMethod::SizeAndTime, ..CompareOptions::default() };
-    let result = compare_roots(&left.dir, &right.dir, &options, &AtomicBool::new(false), &mut |_| {}).map_err(code)?;
+    let result = compare_roots(&Root::of(left)?, &Root::of(right)?, &options, &AtomicBool::new(false), &mut |_| {}).map_err(code)?;
     let index_of = |listing: &Listing| -> HashMap<std::ffi::OsString, u32> {
         listing.entries.iter().enumerate().map(|(i, e)| (e.name.clone(), i as u32)).collect()
     };
@@ -279,16 +330,19 @@ pub fn compare_marks(left: &Listing, right: &Listing) -> Result<MarksDto, String
     Ok(marks)
 }
 
-/// Único punto por el que se comparan dos raíces. Hoy las dos son del disco; cuando haya paneles
-/// remotos aquí se elegirá el `Vfs` de cada lado y se llamará a `compare::compare_vfs`.
+/// Único punto por el que se comparan dos raíces: entre carpetas del disco, `compare_dirs`;
+/// si algún lado es remoto, `compare_vfs` con el proveedor de cada lado.
 fn compare_roots(
-    left: &Path,
-    right: &Path,
+    left: &Root,
+    right: &Root,
     options: &CompareOptions,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&Progress),
 ) -> Result<CompareResult, ToolError> {
-    compare::compare_dirs(left, right, options, cancel, progress)
+    if left.remote.is_none() && right.remote.is_none() {
+        return compare::compare_dirs(&left.path, &right.path, options, cancel, progress);
+    }
+    compare::compare_vfs(&*left.vfs(), &left.path, &*right.vfs(), &right.path, options, cancel, progress)
 }
 
 // ---------------------------------------------------------------- sincronizar carpetas
@@ -396,8 +450,8 @@ pub fn plan_dto(id: u64, stored: &StoredPlan) -> PlanDto {
         .collect();
     PlanDto {
         id,
-        left_root: text(&stored.left_root),
-        right_root: text(&stored.right_root),
+        left_root: stored.left.show(&stored.left.path),
+        right_root: stored.right.show(&stored.right.path),
         mode: ModeDto::of(stored.plan.mode),
         items,
         errors: stored.result.errors.iter().cloned().map(item_error).collect(),
@@ -411,6 +465,7 @@ fn is_dir_item(item: &compare::CompareItem) -> bool {
 
 /// Compara dos carpetas y propone un plan. Sin subcarpetas, las carpetas quedan fuera del plan:
 /// su contenido no se ha mirado y no se puede decidir nada sobre ellas.
+#[cfg(test)]
 pub fn build_plan(
     left: &Path,
     right: &Path,
@@ -418,12 +473,23 @@ pub fn build_plan(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&Progress),
 ) -> Result<StoredPlan, String> {
-    let mut result = compare_roots(left, right, &compare_options(options), cancel, progress).map_err(code)?;
+    build_plan_on(Root::local(left), Root::local(right), options, cancel, progress)
+}
+
+/// Igual que `build_plan`, con raíces que pueden ser remotas.
+pub fn build_plan_on(
+    left: Root,
+    right: Root,
+    options: &SyncOptionsDto,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&Progress),
+) -> Result<StoredPlan, String> {
+    let mut result = compare_roots(&left, &right, &compare_options(options), cancel, progress).map_err(code)?;
     if !options.recursive {
         result.items.retain(|item| !is_dir_item(item));
     }
     let plan = sync::plan(&result, options.mode.mode());
-    Ok(StoredPlan { left_root: left.to_path_buf(), right_root: right.to_path_buf(), result, plan })
+    Ok(StoredPlan { left, right, result, plan })
 }
 
 fn is_delete(action: Action) -> bool {
@@ -674,6 +740,176 @@ pub fn execute_plan(exec: &SyncExec<'_>, report: &mut dyn FnMut(&ProgressDto)) -
     Ok(SyncOutcome { progress: run.state, undo })
 }
 
+/// Plan con algún lado remoto. Las copias van una a una por el motor de transferencias (SFTP o
+/// FTP) pisando el destino y conservando la fecha; los borrados del lado local van a la papelera
+/// con `delete`, y los del lado remoto son definitivos: el servidor no tiene papelera.
+pub struct VfsExec<'a> {
+    pub left: &'a Root,
+    pub right: &'a Root,
+    pub plan: &'a SyncPlan,
+    pub confirm_delete: bool,
+    pub cancel: &'a AtomicBool,
+    pub delete: &'a DeleteFn<'a>,
+}
+
+/// Crea, si faltan, las carpetas de `rel` dentro de `root`, una a una desde la raíz.
+fn ensure_dirs(vfs: &dyn Vfs, root: &Root, rel: &Path) -> Result<(), String> {
+    let mut dir = root.path.clone();
+    for part in rel.components() {
+        let name = part.as_os_str();
+        let next = if root.remote.is_some() { remote::join(&dir, name) } else { dir.join(name) };
+        match vfs.stat(&next) {
+            Ok(entry) if entry.kind == dux_core::EntryKind::Dir => {}
+            Ok(_) => return Err("not_a_directory".to_owned()),
+            Err(_) => {
+                let name = name.to_str().ok_or("unsafe_name")?;
+                vfs.make_dir(&dir, name).map_err(|e| e.code())?;
+            }
+        }
+        dir = next;
+    }
+    Ok(())
+}
+
+/// Borra en el servidor un fichero, un enlace o una carpeta vacía.
+fn remove_remote(vfs: &dyn Vfs, path: &Path) -> Result<(), String> {
+    let entry = vfs.stat(path).map_err(|e| e.code())?;
+    if entry.kind != dux_core::EntryKind::Dir {
+        return vfs.remove_file(path).map_err(|e| e.code());
+    }
+    if !vfs.list(path).map_err(|e| e.code())?.is_empty() {
+        return Err("not_empty".to_owned());
+    }
+    vfs.remove_dir(path).map_err(|e| e.code())
+}
+
+/// Ejecuta un plan con algún lado remoto, en el mismo orden que `execute_plan`: primero las
+/// copias (las carpetas antes que su contenido, como las devuelve la comparación) y después los
+/// borrados en orden inverso.
+pub fn execute_vfs_plan(exec: &VfsExec<'_>, report: &mut dyn FnMut(&ProgressDto)) -> Result<SyncOutcome, String> {
+    let items = &exec.plan.items;
+    if !exec.confirm_delete && items.iter().any(|i| is_delete(i.action)) {
+        return Err("delete_not_confirmed".to_owned());
+    }
+    let acting = |a: Action| !matches!(a, Action::Skip | Action::Conflict);
+    let copying = |a: Action| matches!(a, Action::CopyToLeft | Action::CopyToRight);
+    let mut run = Running {
+        state: ProgressDto {
+            phase: "running",
+            files_total: items.iter().filter(|i| acting(i.action)).count() as u64,
+            files_done: 0,
+            bytes_total: items.iter().filter(|i| copying(i.action)).map(sync::SyncItem::bytes).sum(),
+            bytes_done: 0,
+            current: String::new(),
+            skipped: items.iter().filter(|i| !acting(i.action)).count() as u64,
+            errors: Vec::new(),
+            errors_total: 0,
+            ask: None,
+        },
+        report,
+    };
+    run.emit();
+    let (left_vfs, right_vfs) = (exec.left.vfs(), exec.right.vfs());
+    let options = TransferOptions { conflict: ConflictPolicy::Overwrite, resume: false, preserve_mtime: true };
+    let mut undo = Vec::new();
+    let mut cancelled = false;
+
+    for item in items {
+        let (from, to, src, dst, src_vfs, dst_vfs) = match item.action {
+            Action::CopyToRight => (&item.left, &item.right, exec.left, exec.right, &left_vfs, &right_vfs),
+            Action::CopyToLeft => (&item.right, &item.left, exec.right, exec.left, &right_vfs, &left_vfs),
+            _ => continue,
+        };
+        if exec.cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        let Some(from) = from else { continue };
+        let dest_rel = to.as_ref().map_or(&from.rel, |t| &t.rel);
+        let src_path = src.child(&from.rel);
+        if !safe_rel(&from.rel) || !safe_rel(dest_rel) {
+            run.fail(Path::new(&src.show(&src_path)), "unsafe_path");
+            run.state.files_done += 1;
+            continue;
+        }
+        let dest_path = dst.child(dest_rel);
+        run.state.current = src.show(&src_path);
+        run.emit();
+        if from.kind == EntryKind::Dir {
+            if let Err(e) = ensure_dirs(&**dst_vfs, dst, dest_rel) {
+                run.fail(Path::new(&dst.show(&dest_path)), e);
+            }
+        } else {
+            let parent = dest_rel.parent().unwrap_or(Path::new(""));
+            let bytes_before = run.state.bytes_done;
+            let outcome = ensure_dirs(&**dst_vfs, dst, parent).and_then(|()| {
+                transfer::transfer(&**src_vfs, &src_path, &**dst_vfs, &dest_path, &options, exec.cancel, &mut |p| {
+                    run.state.bytes_done = bytes_before + p.bytes_done;
+                    run.emit();
+                })
+                .map_err(|e| e.code())
+            });
+            match outcome {
+                Ok(summary) => {
+                    run.state.bytes_done = bytes_before + summary.bytes_done;
+                    for e in summary.errors {
+                        run.fail(Path::new(&e.path), e.code);
+                    }
+                    run.state.errors_total += summary.errors_dropped;
+                    if matches!(summary.phase, transfer::Phase::Cancelled) {
+                        cancelled = true;
+                        break;
+                    }
+                }
+                Err(_) if exec.cancel.load(Ordering::Relaxed) => {
+                    cancelled = true;
+                    break;
+                }
+                Err(e) => run.fail(Path::new(&src.show(&src_path)), e),
+            }
+        }
+        run.state.files_done += 1;
+        run.emit();
+    }
+
+    for item in items.iter().rev() {
+        let (side, root, vfs) = match item.action {
+            Action::DeleteLeft => (&item.left, exec.left, &left_vfs),
+            Action::DeleteRight => (&item.right, exec.right, &right_vfs),
+            _ => continue,
+        };
+        if cancelled || exec.cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        let Some(side) = side else { continue };
+        let path = root.child(&side.rel);
+        let shown = root.show(&path);
+        run.state.current.clone_from(&shown);
+        let outcome = if !safe_rel(&side.rel) {
+            Err("unsafe_path".to_owned())
+        } else if root.remote.is_some() {
+            remove_remote(&**vfs, &path).map(|()| None)
+        } else {
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() && std::fs::read_dir(&path).map(|mut d| d.next().is_some()).unwrap_or(true) => Err("not_empty".to_owned()),
+                Ok(_) => (exec.delete)(&path),
+                Err(e) => Err(code(e.into())),
+            }
+        };
+        match outcome {
+            Ok(record) => undo.extend(record),
+            Err(e) => run.fail(Path::new(&shown), e),
+        }
+        run.state.files_done += 1;
+        run.emit();
+    }
+
+    run.state.phase = if cancelled { "cancelled" } else { "done" };
+    run.state.current.clear();
+    Ok(SyncOutcome { progress: run.state, undo })
+}
+
 // ---------------------------------------------------------------- trabajos con progreso
 
 #[derive(Debug, Clone, Serialize)]
@@ -776,25 +1012,31 @@ impl Tools {
         let (id, cancel) = self.register(Some(control.clone()));
         let tools = self.clone();
         std::thread::spawn(move || {
-            let exec = SyncExec {
-                left_root: &stored.left_root,
-                right_root: &stored.right_root,
-                plan: &stored.plan,
-                confirm_delete,
-                options: &options,
-                control: &control,
-                cancel: &cancel,
-                delete: &*delete,
-            };
             let mut last = Instant::now() - EMIT_EVERY;
-            let outcome = execute_plan(&exec, &mut |p| {
+            let mut report = |p: &ProgressDto| {
                 if last.elapsed() >= EMIT_EVERY {
                     last = Instant::now();
                     let mut dto = p.clone();
                     dto.errors.clear();
                     let _ = on_progress.send(dto);
                 }
-            });
+            };
+            let outcome = if stored.left.remote.is_none() && stored.right.remote.is_none() {
+                let exec = SyncExec {
+                    left_root: &stored.left.path,
+                    right_root: &stored.right.path,
+                    plan: &stored.plan,
+                    confirm_delete,
+                    options: &options,
+                    control: &control,
+                    cancel: &cancel,
+                    delete: &*delete,
+                };
+                execute_plan(&exec, &mut report)
+            } else {
+                let exec = VfsExec { left: &stored.left, right: &stored.right, plan: &stored.plan, confirm_delete, cancel: &cancel, delete: &*delete };
+                execute_vfs_plan(&exec, &mut report)
+            };
             tools.running.lock().unwrap().remove(&id);
             if let Ok(outcome) = outcome {
                 if let Some(jobs) = &jobs {
@@ -944,7 +1186,7 @@ pub fn dux_tools_rename_can_undo(tools: ToolsState<'_>) -> bool {
 pub async fn dux_tools_compare_panels(app: AppHandle, left_id: u64, right_id: u64) -> Result<MarksDto, String> {
     crate::blocking(move || {
         let listings = app.state::<Listings>();
-        compare_marks(&*local_listing(&listings, left_id)?, &*local_listing(&listings, right_id)?)
+        compare_marks(&*listings.get(left_id)?, &*listings.get(right_id)?)
     })
     .await
 }
@@ -958,10 +1200,10 @@ pub fn dux_tools_sync_compare(
     options: SyncOptionsDto,
     on_progress: Channel<ToolMsg>,
 ) -> Result<u64, String> {
-    let (left, right) = (local_listing(&listings, left_id)?.dir.clone(), local_listing(&listings, right_id)?.dir.clone());
+    let (left, right) = (Root::of(&*listings.get(left_id)?)?, Root::of(&*listings.get(right_id)?)?);
     let store = tools.inner().clone();
     Ok(tools.start(on_progress, move |cancel, progress| {
-        let stored = build_plan(&left, &right, &options, cancel, progress)?;
+        let stored = build_plan_on(left, right, &options, cancel, progress)?;
         let dto = plan_dto(0, &stored);
         Ok(ToolResult::Plan(PlanDto { id: store.store_plan(stored), ..dto }))
     }))

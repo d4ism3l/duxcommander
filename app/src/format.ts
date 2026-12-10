@@ -57,6 +57,11 @@ export function baseName(path: string): string {
   return i < 0 ? trimmed : trimmed.slice(i + 1);
 }
 
+/** `true` si la ruta es de un servidor conectado (`sftp://`, `ftp://` o `ftps://`). */
+export function isRemotePath(path: string): boolean {
+  return /^(?:sftp|ftps?):\/\//.test(path);
+}
+
 /** Trozos de una ruta para las migas: cada uno con su etiqueta y la ruta acumulada. */
 export function pathCrumbs(path: string): { label: string; path: string }[] {
   const remote = /^((?:sftp|ftps?):\/\/[^/]+)(\/.*)?$/.exec(path);

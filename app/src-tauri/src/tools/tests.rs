@@ -78,8 +78,8 @@ fn plan_of(left: &Path, right: &Path, mode: ModeDto) -> StoredPlan {
 
 fn run_plan(stored: &StoredPlan, confirm_delete: bool, delete: &DeleteFn<'_>) -> Result<SyncOutcome, String> {
     let exec = SyncExec {
-        left_root: &stored.left_root,
-        right_root: &stored.right_root,
+        left_root: &stored.left.path,
+        right_root: &stored.right.path,
         plan: &stored.plan,
         confirm_delete,
         options: &JobOptions::default(),
@@ -582,4 +582,53 @@ fn un_listado_de_dentro_de_un_comprimido_no_sirve_para_las_herramientas() {
     let id = listings.insert(listing(tmp.path()));
     assert!(local_listing(&listings, id).is_ok());
     assert_eq!(local_listing(&listings, id + 1).err(), Some("listing_gone".to_owned()));
+}
+
+#[test]
+fn el_ejecutor_por_proveedores_espeja_carpetas_conserva_fechas_y_deja_igual_al_recomparar() {
+    let (_tmp, left, right) = pair();
+    write(&left.join("a.txt"), b"izq", T0);
+    write(&left.join("sub/hondo/b.txt"), b"dentro", T0 + 10);
+    fs::create_dir_all(left.join("vacia")).unwrap();
+    write(&left.join("pisa.txt"), b"nuevo!", T0 + 500);
+    write(&right.join("pisa.txt"), b"viejo", T0);
+    write(&right.join("sobra/x.txt"), b"x", T0);
+
+    let stored = plan_of(&left, &right, ModeDto::MirrorToRight);
+    let (l, r) = (Root::local(&left), Root::local(&right));
+    let deleted = Mutex::new(Vec::<PathBuf>::new());
+    let delete = |p: &Path| {
+        deleted.lock().unwrap().push(p.to_path_buf());
+        remove_for_real(p)
+    };
+    let mut exec = VfsExec { left: &l, right: &r, plan: &stored.plan, confirm_delete: false, cancel: &AtomicBool::new(false), delete: &delete };
+    assert_eq!(execute_vfs_plan(&exec, &mut |_| {}).err(), Some("delete_not_confirmed".to_owned()));
+
+    exec.confirm_delete = true;
+    let outcome = execute_vfs_plan(&exec, &mut |_| {}).unwrap();
+    assert_eq!(outcome.progress.phase, "done");
+    assert_eq!(outcome.progress.errors_total, 0, "{:?}", outcome.progress.errors);
+    assert_eq!(fs::read(right.join("a.txt")).unwrap(), b"izq");
+    assert_eq!(fs::read(right.join("sub/hondo/b.txt")).unwrap(), b"dentro");
+    assert_eq!(fs::read(right.join("pisa.txt")).unwrap(), b"nuevo!");
+    assert!(right.join("vacia").is_dir());
+    assert!(!right.join("sobra").exists());
+    assert_eq!(deleted.lock().unwrap().len(), 2);
+
+    let again = plan_of(&left, &right, ModeDto::MirrorToRight);
+    assert!(again.plan.items.iter().all(|i| i.action == Action::Skip), "{:?}", again.plan.items.iter().map(|i| (&i.rel, i.action)).collect::<Vec<_>>());
+}
+
+#[test]
+fn borrar_en_el_servidor_no_vacia_carpetas_con_contenido() {
+    let (_tmp, left, _right) = pair();
+    write(&left.join("llena/f.txt"), b"f", T0);
+    fs::create_dir_all(left.join("vacia")).unwrap();
+    assert_eq!(remove_remote(&LocalVfs, &left.join("llena")).err(), Some("not_empty".to_owned()));
+    remove_remote(&LocalVfs, &left.join("llena/f.txt")).unwrap();
+    remove_remote(&LocalVfs, &left.join("vacia")).unwrap();
+    remove_remote(&LocalVfs, &left.join("llena")).unwrap();
+    assert!(fs::read_dir(&left).unwrap().next().is_none());
+    assert!(ensure_dirs(&LocalVfs, &Root::local(&left), Path::new("x/y/z")).is_ok());
+    assert!(left.join("x/y/z").is_dir());
 }

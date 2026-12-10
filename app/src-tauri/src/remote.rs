@@ -13,6 +13,7 @@ use std::time::Duration;
 use dux_ssh::catalog::{AuthMethod, Catalog, Connection};
 use dux_ssh::client::{ConnectOptions, HostKeyDecision, HostKeyPrompt, Hop, InteractivePrompt, Prompter, Session, Target};
 use dux_ssh::secrets::Secret;
+use dux_ssh::sftp::SftpVfs;
 use dux_ssh::transfer::{self, ConflictPolicy, Phase, TransferOptions, TransferProgress};
 use dux_core::EntryKind;
 use dux_vfs::{LocalVfs, Vfs};
@@ -38,7 +39,8 @@ pub struct RemoteConn {
 
 /// Lo que mantiene viva la conexión y sabe cerrarla.
 enum Link {
-    Ssh(Session),
+    /// La sesión y su proveedor SFTP, que hace falta para las claves autorizadas del servidor.
+    Ssh(Session, Arc<SftpVfs>),
     /// El proveedor FTP repone solo las conexiones caídas; se guarda para cerrarlas.
     Ftp(Arc<dux_ftp::FtpVfs>),
 }
@@ -46,15 +48,31 @@ enum Link {
 impl RemoteConn {
     pub fn is_closed(&self) -> bool {
         match &self.link {
-            Link::Ssh(session) => session.is_closed(),
+            Link::Ssh(session, _) => session.is_closed(),
             Link::Ftp(_) => false,
         }
     }
 
     fn close(&self) {
         match &self.link {
-            Link::Ssh(session) => session.close(),
+            Link::Ssh(session, _) => session.close(),
             Link::Ftp(ftp) => ftp.disconnect(),
+        }
+    }
+
+    /// Sesión SSH de la conexión; `None` si es FTP.
+    pub fn ssh_session(&self) -> Option<&Session> {
+        match &self.link {
+            Link::Ssh(session, _) => Some(session),
+            Link::Ftp(_) => None,
+        }
+    }
+
+    /// Proveedor SFTP de la conexión; `None` si es FTP.
+    pub fn sftp(&self) -> Option<&SftpVfs> {
+        match &self.link {
+            Link::Ssh(_, sftp) => Some(sftp),
+            Link::Ftp(_) => None,
         }
     }
 
@@ -185,7 +203,8 @@ impl Remotes {
             Some(dir) => sftp.resolve_dir(Path::new(dir)).or_else(|_| sftp.home_dir()).map_err(|e| e.code())?,
             None => sftp.home_dir().unwrap_or_else(|_| PathBuf::from("/")),
         };
-        let remote = Arc::new(RemoteConn { authority: authority.clone(), label: conn.name.clone(), home, vfs: Arc::new(sftp), link: Link::Ssh(session) });
+        let sftp = Arc::new(sftp);
+        let remote = Arc::new(RemoteConn { authority: authority.clone(), label: conn.name.clone(), home, vfs: sftp.clone(), link: Link::Ssh(session, sftp) });
         let info = ConnInfo { authority: authority.clone(), label: remote.label.clone(), home: remote.virtual_path(&remote.home), closed: false };
         self.conns.lock().unwrap().insert(authority, remote);
         Ok(info)

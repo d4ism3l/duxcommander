@@ -16,6 +16,7 @@ import { SearchDialog } from "./components/Search";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ViewerDialog } from "./components/Viewer";
 import { FeatureRoots } from "./features";
+import { TERM_PASS } from "./features/term/sessions";
 import { comboFromEvent } from "./format";
 import { clearQuick, quickSearch, refreshAll, usePanels } from "./store/panels";
 import { useSettings } from "./store/settings";
@@ -39,6 +40,15 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || modalOpen() || useUi.getState().contextMenu) return;
+      if ((e.target as HTMLElement | null)?.closest?.(".term-pane")) {
+        const combo = comboFromEvent(e);
+        const id = combo && TERM_PASS.has(combo) ? keymap.get(combo) : undefined;
+        if (id) {
+          e.preventDefault();
+          runCommand(id, combo!);
+        }
+        return;
+      }
       if (e.key === "Escape") {
         if (useUi.getState().openMenu) useUi.setState({ openMenu: null });
         else clearQuick(usePanels.getState().activeSide);
