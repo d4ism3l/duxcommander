@@ -1,5 +1,5 @@
 //! Herramientas de un gestor de doble panel: renombrado múltiple, comparación y sincronización
-//! de carpetas, sumas de verificación y partir/unir ficheros.
+//! de carpetas, sumas de verificación, partir/unir y codificar/decodificar ficheros.
 //!
 //! Lógica pura, sin interfaz ni estado global. Reglas comunes a todos los módulos: nunca se
 //! siguen enlaces simbólicos al recorrer, nada se sobrescribe salvo que se pida de forma
@@ -7,6 +7,7 @@
 //! se puede cancelar con un `AtomicBool` y los errores salen como códigos estables.
 
 pub mod checksum;
+pub mod codec;
 pub mod compare;
 pub mod rename;
 pub mod split;

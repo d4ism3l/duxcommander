@@ -33,4 +33,6 @@ export const commands: Command[] = [
   { id: "dux.tools.checksumVerify", run: () => void openTool("checksumVerify") },
   { id: "dux.tools.split", run: () => void openTool("split") },
   { id: "dux.tools.join", run: () => void openTool("join") },
+  { id: "dux.tools.encode", run: () => void openTool("encode") },
+  { id: "dux.tools.decode", run: () => void openTool("decode") },
 ];

@@ -96,7 +96,7 @@ fn part_path(dir: &Path, stem: &OsString, number: u64) -> PathBuf {
     with_suffix(dir, stem, &format!("{number:03}"))
 }
 
-fn same_location(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_location(a: &Path, b: &Path) -> bool {
     let canonical = |p: &Path| {
         p.parent()
             .and_then(|d| fs::canonicalize(d).ok())

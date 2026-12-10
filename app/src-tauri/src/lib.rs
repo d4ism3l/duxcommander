@@ -1018,6 +1018,8 @@ pub fn run() {
             tools::dux_tools_checksum_verify,
             tools::dux_tools_split,
             tools::dux_tools_join,
+            tools::dux_tools_encode,
+            tools::dux_tools_decode,
             dux_attrs_set,
             dux_link_create,
             dux_settings_load,

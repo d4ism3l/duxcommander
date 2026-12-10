@@ -6,7 +6,7 @@ import { activeTab, other, usePanels, type Side } from "../../store/panels";
 import { currentT } from "../../store/settings";
 import { toast } from "../../store/ui";
 
-export type ToolKind = "rename" | "sync" | "checksumCreate" | "checksumVerify" | "split" | "join";
+export type ToolKind = "rename" | "sync" | "checksumCreate" | "checksumVerify" | "split" | "join" | "encode" | "decode";
 
 /** Sobre qué actúa la herramienta abierta, capturado en el momento de abrirla. */
 export interface ToolContext {
@@ -42,14 +42,14 @@ export function localPanels(sides: Side[], remoteOk = false): boolean {
 export function openTool(kind: ToolKind): boolean {
   const side = usePanels.getState().activeSide;
   const [left, right, mine, theirs] = [activeTab("left"), activeTab("right"), activeTab(side), activeTab(other(side))];
-  const twoPanels = kind === "sync" || kind === "split" || kind === "join";
+  const twoPanels = kind === "sync" || kind === "split" || kind === "join" || kind === "encode" || kind === "decode";
   if (!localPanels(kind === "sync" ? ["left", "right"] : twoPanels ? [side, other(side)] : [side], kind === "sync")) return false;
   const targets = targetsOf(side);
   if (kind !== "sync" && !targets) {
     toast(errorText(currentT(), "nothing_selected"), "error");
     return false;
   }
-  const single = kind === "checksumVerify" || kind === "split" || kind === "join";
+  const single = kind === "checksumVerify" || kind === "split" || kind === "join" || kind === "encode" || kind === "decode";
   if (single && targets && targets.indices.length !== 1) {
     toast(currentT()("tools.oneFile"), "error");
     return false;

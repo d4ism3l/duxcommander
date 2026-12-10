@@ -119,7 +119,14 @@ export type ToolResult =
   | { kind: "sums"; path: string; count: number }
   | { kind: "verify"; items: VerifyRow[]; ok: number; failed: number }
   | { kind: "split"; parts: number; crc_file: string; size: number; crc32: string }
-  | { kind: "join"; path: string; size: number; crc32: string; parts: number; verified: boolean };
+  | { kind: "join"; path: string; size: number; crc32: string; parts: number; verified: boolean }
+  | { kind: "encode"; path: string; size: number }
+  | { kind: "decode"; format: DecodedFormat; files: string[]; bytes: number };
+
+/** Formato al codificar un fichero como texto. */
+export type Encoding = "mime" | "uue" | "xxe";
+/** Formato que se reconoció al decodificar. */
+export type DecodedFormat = "mime" | "base64" | "uue" | "xxe" | "bin_hex";
 
 export interface ToolMsg {
   phase: "running" | "done" | "cancelled" | "error";
@@ -155,6 +162,8 @@ export interface ToolsBackend {
   checksumVerify(id: number, index: number, on: (m: ToolMsg) => void): Promise<number>;
   split(id: number, index: number, destId: number, partSize: number, overwrite: boolean, on: (m: ToolMsg) => void): Promise<number>;
   join(id: number, index: number, destId: number, overwrite: boolean, on: (m: ToolMsg) => void): Promise<number>;
+  encode(id: number, index: number, destId: number, encoding: Encoding, overwrite: boolean, on: (m: ToolMsg) => void): Promise<number>;
+  decode(id: number, index: number, destId: number, overwrite: boolean, on: (m: ToolMsg) => void): Promise<number>;
 }
 
 function channel<T>(handler: (message: T) => void): Channel<T> {
@@ -182,6 +191,8 @@ const tauriBackend: ToolsBackend = {
   split: (id, index, destId, partSize, overwrite, on) =>
     invoke("dux_tools_split", { id, index, destId, partSize, overwrite, onProgress: channel(on) }),
   join: (id, index, destId, overwrite, on) => invoke("dux_tools_join", { id, index, destId, overwrite, onProgress: channel(on) }),
+  encode: (id, index, destId, encoding, overwrite, on) => invoke("dux_tools_encode", { id, index, destId, encoding, overwrite, onProgress: channel(on) }),
+  decode: (id, index, destId, overwrite, on) => invoke("dux_tools_decode", { id, index, destId, overwrite, onProgress: channel(on) }),
 };
 
 // ---------------------------------------------------------------- rama simulada (sin Tauri)
@@ -384,6 +395,10 @@ const mockBackend: ToolsBackend = {
     mockJob(on, () => ({ kind: "split", parts: Math.max(1, Math.ceil(50_000_000 / partSize)), crc_file: "/home/demo/derecha/datos.crc", size: 50_000_000, crc32: "1A2B3C4D" })),
   join: async (_id, _index, _dest, _overwrite, on) =>
     mockJob(on, () => ({ kind: "join", path: "/home/demo/derecha/datos.bin", size: 50_000_000, crc32: "1A2B3C4D", parts: 5, verified: true })),
+  encode: async (_id, _index, _dest, encoding, _overwrite, on) =>
+    mockJob(on, () => ({ kind: "encode", path: `/home/demo/derecha/datos.bin.${encoding === "mime" ? "b64" : encoding}`, size: 4_000_000 }), 3_000_000),
+  decode: async (_id, _index, _dest, _overwrite, on) =>
+    mockJob(on, () => ({ kind: "decode", format: "mime", files: ["/home/demo/derecha/informe.pdf", "/home/demo/derecha/foto.jpg"], bytes: 2_900_000 }), 4_000_000),
 };
 
 export const toolsApi: ToolsBackend = isTauri ? tauriBackend : mockBackend;

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dux_ops::{Conflict, Control, Job, Options, Phase, UndoRecord};
 use dux_tools::checksum::{self, Algorithm, VerifyStatus};
+use dux_tools::codec::{self, Detected, Encoding};
 use dux_tools::compare::{self, Class, CompareMethod, CompareOptions, CompareResult, EntryKind, SideInfo};
 use dux_tools::rename::{self, CaseMode, Counter, PlanItem, PlanStatus, RenameEntry, RenameRules, SearchReplace, UndoLog};
 use dux_tools::split::{self, SplitOptions};
@@ -936,6 +937,8 @@ pub enum ToolResult {
     Verify { items: Vec<VerifyRowDto>, ok: usize, failed: usize },
     Split { parts: usize, crc_file: String, size: u64, crc32: String },
     Join { path: String, size: u64, crc32: String, parts: usize, verified: bool },
+    Encode { path: String, size: u64 },
+    Decode { format: Detected, files: Vec<String>, bytes: u64 },
 }
 
 /// Mensaje de un trabajo de herramientas. El último lleva `done`, `cancelled` o `error`.
@@ -1160,6 +1163,16 @@ fn join(first: &Path, dest_dir: &Path, overwrite: bool, cancel: &AtomicBool, pro
     Ok(ToolResult::Join { path: text(&result.path), size: result.size, crc32: format!("{:08X}", result.crc32), parts: result.parts, verified: result.verified })
 }
 
+fn encode(source: &Path, dest_dir: &Path, encoding: Encoding, overwrite: bool, cancel: &AtomicBool, progress: &mut dyn FnMut(&Progress)) -> Result<ToolResult, String> {
+    let result = codec::encode_file(source, dest_dir, encoding, overwrite, cancel, progress).map_err(code)?;
+    Ok(ToolResult::Encode { path: text(&result.path), size: result.size })
+}
+
+fn decode(source: &Path, dest_dir: &Path, overwrite: bool, cancel: &AtomicBool, progress: &mut dyn FnMut(&Progress)) -> Result<ToolResult, String> {
+    let result = codec::decode_file(source, dest_dir, overwrite, cancel, progress).map_err(code)?;
+    Ok(ToolResult::Decode { format: result.format, files: result.files.iter().map(|p| text(p)).collect(), bytes: result.bytes })
+}
+
 // ---------------------------------------------------------------- comandos
 
 type ToolsState<'a> = State<'a, Arc<Tools>>;
@@ -1290,6 +1303,38 @@ pub fn dux_tools_join(listings: State<'_, Listings>, tools: ToolsState<'_>, id: 
     let (first, _) = listing::child_path(&*local_listing(&listings, id)?, index)?;
     let dest = local_listing(&listings, dest_id)?.dir.clone();
     Ok(tools.start(on_progress, move |cancel, progress| join(&first, &dest, overwrite, cancel, progress)))
+}
+
+/// Codifica el fichero `index` como texto (MIME, UUE o XXE) en la carpeta del listado `dest_id`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn dux_tools_encode(
+    listings: State<'_, Listings>,
+    tools: ToolsState<'_>,
+    id: u64,
+    index: usize,
+    dest_id: u64,
+    encoding: Encoding,
+    overwrite: bool,
+    on_progress: Channel<ToolMsg>,
+) -> Result<u64, String> {
+    let (source, is_dir) = listing::child_path(&*local_listing(&listings, id)?, index)?;
+    if is_dir {
+        return Err("not_a_file".into());
+    }
+    let dest = local_listing(&listings, dest_id)?.dir.clone();
+    Ok(tools.start(on_progress, move |cancel, progress| encode(&source, &dest, encoding, overwrite, cancel, progress)))
+}
+
+/// Decodifica el fichero `index` (MIME, Base64, UUE, XXE o BinHex) en la carpeta del listado `dest_id`.
+#[tauri::command]
+pub fn dux_tools_decode(listings: State<'_, Listings>, tools: ToolsState<'_>, id: u64, index: usize, dest_id: u64, overwrite: bool, on_progress: Channel<ToolMsg>) -> Result<u64, String> {
+    let (source, is_dir) = listing::child_path(&*local_listing(&listings, id)?, index)?;
+    if is_dir {
+        return Err("not_a_file".into());
+    }
+    let dest = local_listing(&listings, dest_id)?.dir.clone();
+    Ok(tools.start(on_progress, move |cancel, progress| decode(&source, &dest, overwrite, cancel, progress)))
 }
 
 #[cfg(test)]
