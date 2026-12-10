@@ -4,6 +4,8 @@ import type { SyncItem } from "./api";
 import { en, es } from "./i18n";
 import { PART_SIZES, partBytes } from "./Split";
 import { actionsFor, nextAction } from "./Sync";
+import type { DiffRow } from "./api";
+import { hunkStarts, safeLine, visibleRows } from "./Diff";
 
 const file = { kind: "file" as const, size: 1, mtime: 0 };
 const item = (left: boolean, right: boolean, action: SyncItem["action"]): SyncItem => ({
@@ -35,5 +37,33 @@ describe("herramientas", () => {
 
   it("los textos están en los dos idiomas", () => {
     expect(Object.keys(en).sort()).toEqual(Object.keys(es).sort());
+  });
+});
+
+describe("comparar por contenido", () => {
+  const row = (kind: DiffRow["kind"], i: number): DiffRow => ({ kind, left: kind === "insert" ? null : i, right: kind === "delete" ? null : i });
+  const rows: DiffRow[] = Array.from({ length: 20 }, (_, i) => row(i === 10 ? "change" : i === 11 ? "insert" : i === 18 ? "delete" : "equal", i));
+
+  it("muestra todas las filas o solo las diferencias con tres de contexto", () => {
+    expect(visibleRows(rows, false)).toHaveLength(20);
+    const only = visibleRows(rows, true);
+    expect(only[0]).toEqual({ gap: 7 });
+    const indices = only.flatMap((s) => ("row" in s ? [s.index] : []));
+    expect(indices).toEqual([7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+    expect(only.filter((s) => "gap" in s)).toHaveLength(1);
+  });
+
+  it("un bloque por cada tramo seguido de diferencias", () => {
+    expect(hunkStarts(visibleRows(rows, false))).toEqual([10, 18]);
+    const only = visibleRows(rows, true);
+    expect(hunkStarts(only).map((i) => ("row" in only[i] ? only[i].index : -1))).toEqual([10, 18]);
+    expect(hunkStarts(visibleRows([row("equal", 0)], true))).toEqual([]);
+  });
+});
+
+describe("líneas seguras", () => {
+  it("conserva el tabulador y hace visibles los caracteres bidi", () => {
+    expect(safeLine("a\tb")).toBe("a\tb");
+    expect(safeLine("x‮y")).toBe("x⟨U+202E⟩y");
   });
 });

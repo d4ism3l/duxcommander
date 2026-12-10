@@ -205,3 +205,152 @@
   padding-left: 18px;
   overflow-wrap: anywhere;
 }
+
+.dialog.tools-diff {
+  width: 96vw;
+  height: 92vh;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tools-diff-names,
+.tools-diff-row {
+  display: grid;
+  grid-template-columns: 6ch minmax(0, 1fr) 6ch minmax(0, 1fr);
+}
+
+.tools-diff-names {
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  font-weight: 600;
+}
+
+.tools-diff-names > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tools-diff-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tools-diff-spacer {
+  flex: 1;
+}
+
+.tools-diff-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--dux-panel);
+  border: 1px solid var(--dux-border);
+  border-radius: var(--dux-radius);
+  font: 12px / 20px var(--dux-mono);
+  user-select: text;
+  -webkit-user-select: text;
+  --diff-del: rgba(209, 36, 47, 0.13);
+  --diff-del-hit: rgba(209, 36, 47, 0.32);
+  --diff-ins: rgba(26, 127, 55, 0.13);
+  --diff-ins-hit: rgba(26, 127, 55, 0.32);
+  --diff-chg: rgba(191, 135, 0, 0.14);
+}
+
+html[data-theme="dark"] .tools-diff-list {
+  --diff-del: rgba(248, 81, 73, 0.16);
+  --diff-del-hit: rgba(248, 81, 73, 0.42);
+  --diff-ins: rgba(63, 185, 80, 0.15);
+  --diff-ins-hit: rgba(63, 185, 80, 0.4);
+  --diff-chg: rgba(210, 153, 34, 0.16);
+}
+
+.tools-diff-list:focus-visible {
+  outline: 2px solid var(--dux-accent);
+  outline-offset: -2px;
+}
+
+.tools-diff-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.tools-diff-ln {
+  padding-right: 6px;
+  text-align: right;
+  color: var(--dux-text3);
+  border-right: 1px solid var(--dux-divider);
+}
+
+.tools-diff-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-left: 6px;
+  unicode-bidi: isolate;
+  direction: ltr;
+}
+
+.tools-diff-text[data-side="left"] {
+  border-right: 1px solid var(--dux-border);
+}
+
+.tools-diff-row[data-kind="delete"] .tools-diff-text[data-side="left"],
+.tools-diff-row[data-kind="change"] .tools-diff-text[data-side="left"] {
+  background: var(--diff-del);
+}
+
+.tools-diff-row[data-kind="insert"] .tools-diff-text[data-side="right"],
+.tools-diff-row[data-kind="change"] .tools-diff-text[data-side="right"] {
+  background: var(--diff-ins);
+}
+
+.tools-diff-row[data-kind="delete"] .tools-diff-text[data-side="right"],
+.tools-diff-row[data-kind="insert"] .tools-diff-text[data-side="left"] {
+  background: repeating-linear-gradient(135deg, transparent 0 4px, var(--dux-divider) 4px 5px);
+}
+
+.tools-diff-row[data-kind="change"] .tools-diff-ln {
+  background: var(--diff-chg);
+}
+
+.tools-diff-text[data-side="left"] .diff-hit {
+  background: var(--diff-del-hit);
+  color: inherit;
+}
+
+.tools-diff-text[data-side="right"] .diff-hit {
+  background: var(--diff-ins-hit);
+  color: inherit;
+}
+
+.tools-diff-row[data-current] {
+  box-shadow: inset 3px 0 0 var(--dux-accent);
+}
+
+.tools-diff-gap {
+  display: block;
+  padding-left: 7ch;
+  color: var(--dux-text3);
+  background: var(--dux-card);
+  font-style: italic;
+}
+
+@media (forced-colors: active) {
+  .tools-diff-row[data-kind="delete"] .tools-diff-text[data-side="left"],
+  .tools-diff-row[data-kind="insert"] .tools-diff-text[data-side="right"],
+  .tools-diff-row[data-kind="change"] .tools-diff-text {
+    border-left: 3px solid CanvasText;
+  }
+
+  .tools-diff-text .diff-hit {
+    background: Highlight;
+    color: HighlightText;
+  }
+}

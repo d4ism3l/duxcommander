@@ -3,6 +3,7 @@ import "./styles.css";
 import { ChecksumCreateDialog, ChecksumVerifyDialog } from "./Checksum";
 import { RenameDialog } from "./Rename";
 import { CodecDialog } from "./Codec";
+import { DiffDialog } from "./Diff";
 import { SplitJoinDialog } from "./Split";
 import { SyncDialog } from "./Sync";
 
@@ -16,6 +17,7 @@ export function Root() {
       <ChecksumVerifyDialog />
       <SplitJoinDialog />
       <CodecDialog />
+      <DiffDialog />
     </>
   );
 }

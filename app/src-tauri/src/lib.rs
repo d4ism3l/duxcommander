@@ -1020,6 +1020,7 @@ pub fn run() {
             tools::dux_tools_join,
             tools::dux_tools_encode,
             tools::dux_tools_decode,
+            tools::dux_tools_diff,
             dux_attrs_set,
             dux_link_create,
             dux_settings_load,

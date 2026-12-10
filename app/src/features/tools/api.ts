@@ -114,6 +114,33 @@ export interface VerifyRow {
   code: string | null;
 }
 
+export interface DiffOptions {
+  ignore_case: boolean;
+  ignore_space: boolean;
+}
+
+export type DiffRowKind = "equal" | "delete" | "insert" | "change";
+
+/** Fila lado a lado; los índices de línea empiezan en 0 y los tramos son caracteres `[inicio, fin)`. */
+export interface DiffRow {
+  kind: DiffRowKind;
+  left: number | null;
+  right: number | null;
+  left_spans?: [number, number][];
+  right_spans?: [number, number][];
+}
+
+export interface DiffSide {
+  encoding: string;
+  size: number;
+  lines: string[];
+  cut_lines: number;
+}
+
+export type DiffResult =
+  | { mode: "text"; left: DiffSide; right: DiffSide; rows: DiffRow[]; hunks: number; added: number; removed: number; changed: number; identical: boolean; approximate: boolean }
+  | { mode: "binary"; left_size: number; right_size: number; first_difference: number | null; differing_bytes: number };
+
 export type ToolResult =
   | ({ kind: "plan" } & SyncPlan)
   | { kind: "sums"; path: string; count: number }
@@ -121,7 +148,8 @@ export type ToolResult =
   | { kind: "split"; parts: number; crc_file: string; size: number; crc32: string }
   | { kind: "join"; path: string; size: number; crc32: string; parts: number; verified: boolean }
   | { kind: "encode"; path: string; size: number }
-  | { kind: "decode"; format: DecodedFormat; files: string[]; bytes: number };
+  | { kind: "decode"; format: DecodedFormat; files: string[]; bytes: number }
+  | ({ kind: "diff" } & DiffResult);
 
 /** Formato al codificar un fichero como texto. */
 export type Encoding = "mime" | "uue" | "xxe";
@@ -164,6 +192,7 @@ export interface ToolsBackend {
   join(id: number, index: number, destId: number, overwrite: boolean, on: (m: ToolMsg) => void): Promise<number>;
   encode(id: number, index: number, destId: number, encoding: Encoding, overwrite: boolean, on: (m: ToolMsg) => void): Promise<number>;
   decode(id: number, index: number, destId: number, overwrite: boolean, on: (m: ToolMsg) => void): Promise<number>;
+  diff(leftId: number, leftIndex: number, rightId: number, rightIndex: number, options: DiffOptions, on: (m: ToolMsg) => void): Promise<number>;
 }
 
 function channel<T>(handler: (message: T) => void): Channel<T> {
@@ -193,6 +222,7 @@ const tauriBackend: ToolsBackend = {
   join: (id, index, destId, overwrite, on) => invoke("dux_tools_join", { id, index, destId, overwrite, onProgress: channel(on) }),
   encode: (id, index, destId, encoding, overwrite, on) => invoke("dux_tools_encode", { id, index, destId, encoding, overwrite, onProgress: channel(on) }),
   decode: (id, index, destId, overwrite, on) => invoke("dux_tools_decode", { id, index, destId, overwrite, onProgress: channel(on) }),
+  diff: (leftId, leftIndex, rightId, rightIndex, options, on) => invoke("dux_tools_diff", { leftId, leftIndex, rightId, rightIndex, options, onProgress: channel(on) }),
 };
 
 // ---------------------------------------------------------------- rama simulada (sin Tauri)
@@ -284,6 +314,43 @@ function mockPlan(options: SyncOptions): SyncPlan {
   const plan: SyncPlan = { id, left_root: activeTab("left").listing?.path ?? "/home/demo/izquierda", right_root: activeTab("right").listing?.path ?? "/home/demo/derecha", mode: options.mode, items, errors: [], totals: totalsOf(items) };
   mockPlans.set(id, plan);
   return plan;
+}
+
+function mockBinaryDiff(): ToolResult {
+  return { kind: "diff", mode: "binary", left_size: 4096, right_size: 4100, first_difference: 1234, differing_bytes: 17 };
+}
+
+/** Dos versiones de un fichero de configuración con cambios, altas y bajas repartidas. */
+function mockDiff(options: DiffOptions): DiffResult {
+  const left: string[] = [];
+  const right: string[] = [];
+  const rows: DiffRow[] = [];
+  let hunks = 0, added = 0, removed = 0, changed = 0;
+  for (let i = 0; i < 400; i++) {
+    const base = `linea ${i}: valor = ${i * 3};`;
+    const l = left.length, r = right.length;
+    if (i % 53 === 7) {
+      left.push(base);
+      const other = options.ignore_case ? base : `Linea ${i}: valor = ${i * 3 + 1};`;
+      right.push(other);
+      if (other === base) { rows.push({ kind: "equal", left: l, right: r }); continue; }
+      hunks++; changed++;
+      rows.push({ kind: "change", left: l, right: r, left_spans: [[0, 1], [base.length - 2, base.length - 1]], right_spans: [[0, 1], [other.length - 2, other.length - 1]] });
+    } else if (i % 71 === 20) {
+      left.push(base);
+      hunks++; removed++;
+      rows.push({ kind: "delete", left: l, right: null });
+    } else if (i % 89 === 40) {
+      right.push(`nueva ${i}\tcon tabulador`);
+      hunks++; added++;
+      rows.push({ kind: "insert", left: null, right: r });
+    } else {
+      left.push(base);
+      right.push(base);
+      rows.push({ kind: "equal", left: l, right: r });
+    }
+  }
+  return { mode: "text", left: { encoding: "utf-8", size: 9_000, lines: left, cut_lines: 0 }, right: { encoding: "windows-1252", size: 9_100, lines: right, cut_lines: 0 }, rows, hunks, added, removed, changed, identical: false, approximate: false };
 }
 
 /** Simula un trabajo con progreso: diez pasos y un mensaje final con `result`. */
@@ -399,6 +466,7 @@ const mockBackend: ToolsBackend = {
     mockJob(on, () => ({ kind: "encode", path: `/home/demo/derecha/datos.bin.${encoding === "mime" ? "b64" : encoding}`, size: 4_000_000 }), 3_000_000),
   decode: async (_id, _index, _dest, _overwrite, on) =>
     mockJob(on, () => ({ kind: "decode", format: "mime", files: ["/home/demo/derecha/informe.pdf", "/home/demo/derecha/foto.jpg"], bytes: 2_900_000 }), 4_000_000),
+  diff: async (_l, leftIndex, _r, _ri, options, on) => mockJob(on, () => (leftIndex % 2 === 1 ? mockBinaryDiff() : { kind: "diff", ...mockDiff(options) }), 2_000_000),
 };
 
 export const toolsApi: ToolsBackend = isTauri ? tauriBackend : mockBackend;

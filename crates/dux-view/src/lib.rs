@@ -1,5 +1,5 @@
 //! Visor de ficheros (F3 «Lister» y vista rápida): detección de tipo, texto paginado, volcado
-//! hexadecimal, búsqueda y miniaturas de imagen.
+//! hexadecimal, búsqueda, miniaturas de imagen y comparación de dos ficheros por contenido.
 //!
 //! El contenido de los ficheros es no confiable y aquí nunca se ejecuta ni se interpreta nada:
 //! solo se leen bytes y se devuelven trozos pequeños. Todo tamaño que dependa del fichero o de
@@ -9,6 +9,7 @@
 //! caso es una lectura corta, que aquí se traduce en menos líneas o menos bytes.
 
 mod detect;
+mod diff;
 mod encoding;
 mod hex;
 mod img;
@@ -20,6 +21,7 @@ mod text;
 mod tests;
 
 pub use detect::{Detected, FileKind, detect};
+pub use diff::{BinaryDiff, DiffLimits, DiffOptions, DiffOutcome, DiffRow, DiffSide, RowKind, TextDiff, diff_files};
 pub use encoding::{EncodingGuess, LineEnding, TextEncoding, detect_encoding, detect_line_ending};
 pub use hex::{HexDoc, HexMatch, HexRow};
 pub use img::{ImageFormat, ImageInfo, image_info, thumbnail};

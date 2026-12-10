@@ -2,11 +2,11 @@ import { create } from "zustand";
 
 import { errorText } from "../../errors";
 import { targetsOf } from "../../store/ops";
-import { activeTab, other, usePanels, type Side } from "../../store/panels";
+import { activeTab, getEntry, other, usePanels, type Side } from "../../store/panels";
 import { currentT } from "../../store/settings";
 import { toast } from "../../store/ui";
 
-export type ToolKind = "rename" | "sync" | "checksumCreate" | "checksumVerify" | "split" | "join" | "encode" | "decode";
+export type ToolKind = "rename" | "sync" | "checksumCreate" | "checksumVerify" | "split" | "join" | "encode" | "decode" | "diff";
 
 /** Sobre qué actúa la herramienta abierta, capturado en el momento de abrirla. */
 export interface ToolContext {
@@ -22,6 +22,19 @@ export interface ToolContext {
   rightId: number | null;
   leftPath: string;
   rightPath: string;
+  /** Los dos ficheros de «Comparar por contenido». */
+  pair?: DiffPair;
+}
+
+export interface DiffPair {
+  leftId: number;
+  leftIndex: number;
+  leftName: string;
+  leftDir: string;
+  rightId: number;
+  rightIndex: number;
+  rightName: string;
+  rightDir: string;
 }
 
 interface ToolsState {
@@ -68,6 +81,52 @@ export function openTool(kind: ToolKind): boolean {
       rightId: right.listing?.id ?? null,
       leftPath: left.path,
       rightPath: right.path,
+    },
+  });
+  return true;
+}
+
+function entryName(listingId: number, index: number): string | null {
+  const e = getEntry(listingId, index);
+  if (!e || e.dir) return null;
+  return e.ext ? `${e.name}.${e.ext}` : e.name;
+}
+
+/**
+ * «Comparar por contenido»: los dos ficheros marcados del panel activo o, si no, el del cursor
+ * (o el único marcado) de cada panel. El de la izquierda es siempre el del panel izquierdo.
+ */
+export function openDiff(): boolean {
+  const t = currentT();
+  const side = usePanels.getState().activeSide;
+  const mine = targetsOf(side);
+  let pair: DiffPair | null = null;
+  if (mine && mine.indices.length === 2) {
+    if (!localPanels([side])) return false;
+    const [a, b] = mine.indices.map((i) => entryName(mine.listingId, i));
+    const dir = activeTab(side).path;
+    if (a && b) pair = { leftId: mine.listingId, leftIndex: mine.indices[0], leftName: a, leftDir: dir, rightId: mine.listingId, rightIndex: mine.indices[1], rightName: b, rightDir: dir };
+  } else if (mine && mine.indices.length === 1) {
+    if (!localPanels([side, other(side)])) return false;
+    const theirs = targetsOf(other(side));
+    if (theirs && theirs.indices.length === 1) {
+      const [l, r] = side === "left" ? [mine, theirs] : [theirs, mine];
+      const [a, b] = [entryName(l.listingId, l.indices[0]), entryName(r.listingId, r.indices[0])];
+      if (a && b) pair = { leftId: l.listingId, leftIndex: l.indices[0], leftName: a, leftDir: activeTab("left").path, rightId: r.listingId, rightIndex: r.indices[0], rightName: b, rightDir: activeTab("right").path };
+    }
+  }
+  if (!pair) {
+    toast(t("tools.diff.pick"), "error");
+    return false;
+  }
+  const [left, right] = [activeTab("left"), activeTab("right")];
+  useTools.setState({
+    open: "diff",
+    ctx: {
+      side, listingId: pair.leftId, indices: [pair.leftIndex], single: pair.leftName, path: pair.leftDir,
+      otherListingId: pair.rightId, otherPath: pair.rightDir,
+      leftId: left.listing?.id ?? null, rightId: right.listing?.id ?? null, leftPath: left.path, rightPath: right.path,
+      pair,
     },
   });
   return true;

@@ -939,6 +939,73 @@ pub enum ToolResult {
     Join { path: String, size: u64, crc32: String, parts: usize, verified: bool },
     Encode { path: String, size: u64 },
     Decode { format: Detected, files: Vec<String>, bytes: u64 },
+    Diff(DiffDto),
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct DiffOptionsDto {
+    #[serde(default)]
+    pub ignore_case: bool,
+    #[serde(default)]
+    pub ignore_space: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiffSideDto {
+    pub encoding: &'static str,
+    pub size: u64,
+    pub lines: Vec<String>,
+    pub cut_lines: usize,
+}
+
+/// Fila de la vista lado a lado: `equal`, `delete` (solo izquierda), `insert` (solo derecha) o
+/// `change`. Los tramos son rangos de caracteres `[inicio, fin)` de la línea mostrada.
+#[derive(Debug, Clone, Serialize)]
+pub struct DiffRowDto {
+    pub kind: &'static str,
+    pub left: Option<u32>,
+    pub right: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_spans: Vec<(u32, u32)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub right_spans: Vec<(u32, u32)>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum DiffDto {
+    Text { left: DiffSideDto, right: DiffSideDto, rows: Vec<DiffRowDto>, hunks: usize, added: usize, removed: usize, changed: usize, identical: bool, approximate: bool },
+    Binary { left_size: u64, right_size: u64, first_difference: Option<u64>, differing_bytes: u64 },
+}
+
+fn side_of(side: dux_view::DiffSide) -> DiffSideDto {
+    DiffSideDto { encoding: side.encoding, size: side.size, lines: side.lines, cut_lines: side.cut_lines }
+}
+
+fn row_kind(kind: dux_view::RowKind) -> &'static str {
+    match kind {
+        dux_view::RowKind::Equal => "equal",
+        dux_view::RowKind::Delete => "delete",
+        dux_view::RowKind::Insert => "insert",
+        dux_view::RowKind::Change => "change",
+    }
+}
+
+pub fn diff_dto(outcome: dux_view::DiffOutcome) -> DiffDto {
+    match outcome {
+        dux_view::DiffOutcome::Text(t) => DiffDto::Text {
+            rows: t.rows.into_iter().map(|r| DiffRowDto { kind: row_kind(r.kind), left: r.left, right: r.right, left_spans: r.left_spans, right_spans: r.right_spans }).collect(),
+            left: side_of(t.left),
+            right: side_of(t.right),
+            hunks: t.hunks,
+            added: t.added,
+            removed: t.removed,
+            changed: t.changed,
+            identical: t.identical,
+            approximate: t.approximate,
+        },
+        dux_view::DiffOutcome::Binary(b) => DiffDto::Binary { left_size: b.left_size, right_size: b.right_size, first_difference: b.first_difference, differing_bytes: b.differing_bytes },
+    }
 }
 
 /// Mensaje de un trabajo de herramientas. El último lleva `done`, `cancelled` o `error`.
@@ -1324,6 +1391,30 @@ pub fn dux_tools_encode(
     }
     let dest = local_listing(&listings, dest_id)?.dir.clone();
     Ok(tools.start(on_progress, move |cancel, progress| encode(&source, &dest, encoding, overwrite, cancel, progress)))
+}
+
+/// Compara por contenido el fichero `left_index` del listado `left_id` con el `right_index` de `right_id`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn dux_tools_diff(
+    listings: State<'_, Listings>,
+    tools: ToolsState<'_>,
+    left_id: u64,
+    left_index: usize,
+    right_id: u64,
+    right_index: usize,
+    options: DiffOptionsDto,
+    on_progress: Channel<ToolMsg>,
+) -> Result<u64, String> {
+    let file = |id: u64, index: usize| -> Result<PathBuf, String> {
+        let (path, is_dir) = listing::child_path(&*local_listing(&listings, id)?, index)?;
+        if is_dir { Err("not_a_file".into()) } else { Ok(path) }
+    };
+    let (left, right) = (file(left_id, left_index)?, file(right_id, right_index)?);
+    let options = dux_view::DiffOptions { ignore_case: options.ignore_case, ignore_space: options.ignore_space };
+    Ok(tools.start(on_progress, move |cancel, _| {
+        dux_view::diff_files(&left, &right, options, &dux_view::DiffLimits::default(), cancel).map(|d| ToolResult::Diff(diff_dto(d))).map_err(|e| e.code())
+    }))
 }
 
 /// Decodifica el fichero `index` (MIME, Base64, UUE, XXE o BinHex) en la carpeta del listado `dest_id`.

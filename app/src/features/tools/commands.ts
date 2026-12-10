@@ -5,7 +5,7 @@ import { currentT } from "../../store/settings";
 import { toast } from "../../store/ui";
 import { toolsApi } from "./api";
 import { setSelected } from "../../store/panels";
-import { localPanels, openTool } from "./store";
+import { localPanels, openDiff, openTool } from "./store";
 
 /** Marca en cada panel lo que solo está en ese lado o es más nuevo, como Total Commander. */
 export async function compareDirs(): Promise<void> {
@@ -35,4 +35,5 @@ export const commands: Command[] = [
   { id: "dux.tools.join", run: () => void openTool("join") },
   { id: "dux.tools.encode", run: () => void openTool("encode") },
   { id: "dux.tools.decode", run: () => void openTool("decode") },
+  { id: "dux.tools.diff", run: () => void openDiff() },
 ];
