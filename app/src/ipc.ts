@@ -315,6 +315,7 @@ export interface Settings {
     speed_limit_kb: number;
     editor: string;
     max_jobs: number;
+    copy_comments: boolean;
   };
   keys: Record<string, string>;
   favorites: Favorite[];

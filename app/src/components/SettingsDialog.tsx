@@ -97,6 +97,7 @@ const PAGES: Page[] = [
       { kind: "bool", key: "durable_copy" },
       { kind: "range", key: "speed_limit_kb", min: 0, max: 102400, unit: "kB/s" },
       { kind: "range", key: "max_jobs", min: 0, max: 16, unit: "" },
+      { kind: "bool", key: "copy_comments" },
       { kind: "program", key: "editor" },
       { kind: "bool", key: "confirm_delete" },
       { kind: "bool", key: "confirm_overwrite" },

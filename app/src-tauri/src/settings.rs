@@ -161,6 +161,8 @@ pub struct Behavior {
     pub editor: String,
     /// Trabajos de copia a la vez; 0 = sin límite.
     pub max_jobs: u32,
+    /// Los comentarios de `descript.ion` acompañan a los ficheros al copiar, mover, renombrar o borrar.
+    pub copy_comments: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -266,6 +268,7 @@ impl Default for Behavior {
             speed_limit_kb: 0,
             editor: String::new(),
             max_jobs: 2,
+            copy_comments: true,
         }
     }
 }

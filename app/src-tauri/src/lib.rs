@@ -2,6 +2,7 @@ mod archive;
 mod attrs;
 mod dirs;
 mod extras;
+mod comments;
 mod listing;
 mod ops;
 mod watch;
@@ -48,6 +49,7 @@ fn job_options(app: &AppHandle) -> ops::JobOptions {
         durable: behavior.durable_copy,
         rate_limit: u64::from(behavior.speed_limit_kb) * 1024,
         max_jobs: behavior.max_jobs as usize,
+        copy_comments: behavior.copy_comments,
     }
 }
 
@@ -684,6 +686,9 @@ async fn dux_rename(app: AppHandle, id: u64, index: usize, name: String) -> Resu
         let (path, _) = listing::child_path(&listing, index)?;
         let (_, record) = dux_ops::rename_with_undo(&path, &name)?;
         app.state::<Arc<ops::Jobs>>().remember_undo(record);
+        if job_options(&app).copy_comments {
+            comments::rename(&path, &path.with_file_name(&name));
+        }
         Ok(name)
     })
     .await

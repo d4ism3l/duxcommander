@@ -62,6 +62,7 @@ export const DEFAULT_SETTINGS: Settings = {
     speed_limit_kb: 0,
     editor: "",
     max_jobs: 2,
+    copy_comments: true,
   },
   keys: {},
   favorites: [],

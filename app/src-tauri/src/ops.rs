@@ -113,6 +113,8 @@ pub struct JobOptions {
     pub rate_limit: u64,
     /// Trabajos a la vez; 0 = sin límite.
     pub max_jobs: usize,
+    /// Trasladar los comentarios de `descript.ion` al terminar.
+    pub copy_comments: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -425,6 +427,10 @@ impl Jobs {
                 on_conflict: Some(&mut ask),
                 ..Options::default()
             };
+            let carry = match &work {
+                Work::Run(job) if opts.copy_comments => Some(crate::comments::CarryPlan::of(job)),
+                _ => None,
+            };
             let (outcome, redo): (Result<Outcome, String>, Option<bool>) = match work {
                 Work::Run(job) => (Ok(dux_ops::run_with(job, options, &control, &mut report)), None),
                 Work::Resume(journal) => (dux_ops::resume(&journal, options, &control, &mut report), None),
@@ -438,6 +444,9 @@ impl Jobs {
             jobs.answers.lock().unwrap().remove(&id);
             let end = match outcome {
                 Ok(outcome) => {
+                    if let Some(plan) = &carry {
+                        crate::comments::carry(plan, outcome.undo.as_ref());
+                    }
                     if let Some(record) = outcome.undo.filter(|r| r.can_undo()) {
                         match redo {
                             None => {
