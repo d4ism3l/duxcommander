@@ -1612,6 +1612,9 @@ dependencies = [
 [[package]]
 name = "dux-core"
 version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
 
 [[package]]
 name = "dux-extras"

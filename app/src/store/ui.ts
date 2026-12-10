@@ -6,6 +6,8 @@ export interface PromptRequest {
   initial: string;
   /** Campo de contraseña: no se muestra lo tecleado. */
   secret?: boolean;
+  /** Texto de varias líneas: Intro añade una línea y Ctrl+Intro acepta. */
+  multiline?: boolean;
   /** `title` y `label` son claves de traducción, no texto. */
   translate?: boolean;
   /** Devuelve un código de error para mostrarlo sin cerrar el diálogo. */

@@ -62,6 +62,7 @@ const PAGES: Page[] = [
       { kind: "bool", key: "show_size" },
       { kind: "bool", key: "show_date" },
       { kind: "bool", key: "show_attr" },
+      { kind: "bool", key: "show_comment" },
       { kind: "select", key: "size_format", options: ["short", "bytes"] },
       { kind: "select", key: "date_format", options: ["iso", "locale", "relative"] },
     ],

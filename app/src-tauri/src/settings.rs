@@ -22,7 +22,30 @@ pub struct Settings {
     pub favorites: Vec<Favorite>,
     /// Sincronizaciones guardadas: las dos carpetas y las opciones de comparar.
     pub syncs: Vec<SavedSync>,
+    /// Juegos de columnas definidos por el usuario.
+    pub column_sets: Vec<ColumnSet>,
+    /// Modos de vista: el juego de columnas que se aplica solo al entrar en una ruta que casa.
+    pub view_modes: Vec<ViewMode>,
     pub session: Session,
+}
+
+/// Columnas que se pueden poner en un juego, además del nombre, que siempre va primero.
+pub const COLUMN_FIELDS: &[&str] = &["ext", "size", "date", "attr", "comment"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ColumnSet {
+    pub name: String,
+    pub columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ViewMode {
+    /// Máscara de ruta con `*`, `?` y `**`, sin distinguir mayúsculas.
+    pub mask: String,
+    /// Nombre del juego de columnas.
+    pub set: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -91,6 +114,8 @@ pub struct Panels {
     pub show_size: bool,
     pub show_date: bool,
     pub show_attr: bool,
+    /// Columna con el comentario de `descript.ion` en el juego de columnas predeterminado.
+    pub show_comment: bool,
     pub size_format: String,
     pub date_format: String,
     pub show_parent_row: bool,
@@ -157,6 +182,8 @@ impl Default for Settings {
             keys: BTreeMap::new(),
             favorites: Vec::new(),
             syncs: Vec::new(),
+            column_sets: Vec::new(),
+            view_modes: Vec::new(),
             session: Session::default(),
         }
     }
@@ -195,6 +222,7 @@ impl Default for Panels {
             show_size: true,
             show_date: true,
             show_attr: false,
+            show_comment: false,
             size_format: "short".into(),
             date_format: "iso".into(),
             show_parent_row: true,
@@ -308,6 +336,24 @@ impl Settings {
                 x.name = format!("{} ⇄ {}", x.left, x.right);
             }
         }
+        self.column_sets.truncate(50);
+        let mut seen = std::collections::HashSet::new();
+        self.column_sets.retain_mut(|c| {
+            c.name = c.name.trim().chars().filter(|ch| !ch.is_control()).take(60).collect();
+            let mut cols = Vec::new();
+            for col in &c.columns {
+                if COLUMN_FIELDS.contains(&col.as_str()) && !cols.contains(col) {
+                    cols.push(col.clone());
+                }
+            }
+            c.columns = cols;
+            !c.name.is_empty() && seen.insert(c.name.to_lowercase())
+        });
+        self.view_modes.truncate(100);
+        let sets: Vec<String> = self.column_sets.iter().map(|c| c.name.clone()).collect();
+        self.view_modes.retain(|v| {
+            !v.mask.trim().is_empty() && v.mask.len() <= 1000 && !v.mask.chars().any(char::is_control) && sets.contains(&v.set)
+        });
         for tabs in [&mut self.session.left, &mut self.session.right] {
             tabs.truncate(32);
             tabs.retain(|t| !t.is_empty() && t.len() <= 4096);
@@ -399,6 +445,26 @@ by_content = true
 [[syncs]]
 name = "sin destino"
 left = "/home/a"
+
+[[column_sets]]
+name = "  Fotos  "
+columns = ["size", "comment", "size", "color", "date"]
+
+[[column_sets]]
+name = "fotos"
+columns = ["ext"]
+
+[[column_sets]]
+name = ""
+columns = ["ext"]
+
+[[view_modes]]
+mask = "/home/*/Fotos/**"
+set = "Fotos"
+
+[[view_modes]]
+mask = "/srv/**"
+set = "no existe"
 "##,
         )
         .unwrap();
@@ -412,6 +478,9 @@ left = "/home/a"
         assert_eq!(s.panels.sort, "name");
         assert!(s.panels.show_hidden);
         assert_eq!(s.keys.len(), 1);
+        assert_eq!(s.column_sets.len(), 1, "sin nombre o con nombre repetido no se guarda");
+        assert_eq!((s.column_sets[0].name.as_str(), s.column_sets[0].columns.clone()), ("Fotos", vec!["size".to_owned(), "comment".to_owned(), "date".to_owned()]));
+        assert_eq!(s.view_modes.len(), 1, "un modo de vista necesita un juego existente");
         assert!(s.keys.contains_key("dux.tab.new"));
         assert!(s.interface.menu_bar);
         assert_eq!(s.syncs.len(), 1, "sin las dos carpetas no se guarda");

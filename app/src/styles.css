@@ -2418,3 +2418,122 @@ html[data-theme="dark"] .organize-row[data-conflict] .organize-rule { color: #f0
   width: 14px;
   flex: none;
 }
+
+.cell.comment {
+  min-width: 0;
+}
+
+.row .cell.comment {
+  color: var(--dux-text2);
+  font-style: italic;
+}
+
+.columns-dialog {
+  width: min(760px, 95vw);
+}
+
+.columns-grid {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: 14px;
+}
+
+.columns-sets,
+.columns-edit,
+.columns-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.columns-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 140px;
+  max-height: 220px;
+  overflow: auto;
+  padding: 4px;
+  background: var(--dux-panel);
+  border: 1px solid var(--dux-border);
+  border-radius: var(--dux-radius);
+}
+
+.columns-item {
+  padding: 4px 8px;
+  text-align: left;
+  border-radius: calc(var(--dux-radius) - 2px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.columns-item:hover {
+  background: var(--dux-hover);
+}
+
+.columns-item[data-on] {
+  background: var(--dux-selection);
+  box-shadow: inset 3px 0 0 var(--dux-accent);
+}
+
+.columns-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.columns-fields {
+  margin: 0;
+  padding-left: 22px;
+}
+
+.columns-fields li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.columns-fields li > span {
+  flex: 1;
+}
+
+.columns-sub {
+  margin: 14px 0 0;
+  font-size: 1em;
+}
+
+.columns-mode {
+  display: grid;
+  grid-template-columns: 1fr 180px auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.columns-mode[data-hit] input {
+  border-color: var(--dux-accent);
+}
+
+.columns-mode input,
+.columns-mode select {
+  height: 28px;
+  padding: 0 6px;
+  color: inherit;
+  background: var(--dux-panel);
+  border: 1px solid var(--dux-border);
+  border-radius: var(--dux-radius);
+}
+
+.columns-modes > .btn {
+  align-self: flex-start;
+}
+
+.dialog.prompt textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 6px;
+  color: inherit;
+  font: inherit;
+  background: var(--dux-panel);
+  border: 1px solid var(--dux-border);
+  border-radius: var(--dux-radius);
+  user-select: text;
+}

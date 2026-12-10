@@ -1,28 +1,30 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp } from "lucide-react";
 
+import { commentLine, gridTemplate, resolveColumns } from "../columns";
 import { formatDate, formatSize, safeName } from "../format";
 import { runCommand } from "../commands";
-import type { SortKey } from "../ipc";
+import type { ColumnField, EntryDto, SortKey } from "../ipc";
 import {
   ensurePages, entryIndexOfRow, getEntry, quickOptions, rowCount, selectRange, setActiveSide, setCursor, setSort,
   setVisibleRows, toggleSelectRow, type Side, type Tab,
 } from "../store/panels";
 import { effectiveRowHeight, localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
+import { ColumnMenu } from "./Columns";
 import { FileIcon, ParentIcon } from "./FileIcon";
 import { Marks } from "./Marks";
 import { QuickName } from "./QuickMatch";
 
 const HEADER_H = 24;
 
-const COLUMNS: { key: SortKey; cls: string; label: string; flag: "show_ext" | "show_size" | "show_date" | null }[] = [
-  { key: "name", cls: "name", label: "col.name", flag: null },
-  { key: "ext", cls: "ext", label: "col.ext", flag: "show_ext" },
-  { key: "size", cls: "size", label: "col.size", flag: "show_size" },
-  { key: "date", cls: "date", label: "col.date", flag: "show_date" },
-];
+/** Columnas por las que se puede ordenar haciendo clic en su encabezado. */
+const SORTABLE: Partial<Record<ColumnField | "name", SortKey>> = { name: "name", ext: "ext", size: "size", date: "date" };
+
+function fullName(e: EntryDto): string {
+  return e.ext ? `${e.name}.${e.ext}` : e.name;
+}
 
 interface Props {
   side: Side;
@@ -58,6 +60,10 @@ export function FileList({ side, tab, active }: Props) {
   const listingId = tab.listing?.id;
   const quickOpts = quickOptions(tab);
   const hit = quickOpts.highlight && tab.quick ? { text: tab.quick, mode: quickOpts.match } : null;
+  const { columns } = resolveColumns(settings, tab.path, tab.columnSet);
+  const template = { gridTemplateColumns: gridTemplate(columns) };
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
 
   useEffect(() => {
     ensurePages(side, tab, entryIndexOfRow(tab, first), entryIndexOfRow(tab, last));
@@ -100,21 +106,35 @@ export function FileList({ side, tab, active }: Props) {
       onMouseDown={() => setActiveSide(side)}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div className="col-header" role="row">
-        {COLUMNS.filter((c) => c.flag == null || panels[c.flag]).map((c) => (
-          <button
-            key={c.key}
-            className={`cell ${c.cls}`}
-            tabIndex={-1}
-            onClick={() => setSort(side, c.key)}
-            aria-sort={tab.sort === c.key ? (tab.descending ? "descending" : "ascending") : "none"}
-          >
-            {t(c.label)}
-            {tab.sort === c.key && (tab.descending ? <ArrowDown size={12} aria-hidden /> : <ArrowUp size={12} aria-hidden />)}
-          </button>
-        ))}
-        {panels.show_attr && <span className="cell attr">{t("col.attr")}</span>}
+      <div
+        className="col-header"
+        role="row"
+        style={template}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setActiveSide(side);
+          setMenu({ x: e.clientX, y: e.clientY });
+        }}
+      >
+        {(["name", ...columns] as const).map((c) => {
+          const key = SORTABLE[c];
+          if (!key) return <span key={c} className={`cell ${c}`}>{t(`col.${c}`)}</span>;
+          return (
+            <button
+              key={c}
+              className={`cell ${c}`}
+              tabIndex={-1}
+              onClick={() => setSort(side, key)}
+              aria-sort={tab.sort === key ? (tab.descending ? "descending" : "ascending") : "none"}
+            >
+              {t(`col.${c}`)}
+              {tab.sort === key && (tab.descending ? <ArrowDown size={12} aria-hidden /> : <ArrowUp size={12} aria-hidden />)}
+            </button>
+          );
+        })}
       </div>
+      {menu && <ColumnMenu side={side} tab={tab} at={menu} onClose={closeMenu} />}
       <div className="file-list-sizer" style={{ height: virtualizer.getTotalSize() }}>
         {items.map((item) => {
           const row = item.index;
@@ -133,7 +153,7 @@ export function FileList({ side, tab, active }: Props) {
               data-odd={row % 2 === 1 || undefined}
               data-dir={entry?.dir || index < 0 || undefined}
               data-hidden={entry?.hidden || undefined}
-              style={{ height: item.size, transform: `translateY(${item.start}px)` }}
+              style={{ ...template, height: item.size, transform: `translateY(${item.start}px)` }}
               onMouseDown={(e) => onRowMouseDown(row, e)}
               onDoubleClick={() => runCommand("dux.entry.open")}
             >
@@ -143,42 +163,35 @@ export function FileList({ side, tab, active }: Props) {
                     {appearance.show_icons && <ParentIcon size={appearance.icon_size} />}
                     <span className="label">..</span>
                   </span>
-                  {panels.show_ext && <span className="cell ext" />}
-                  {panels.show_size && <span className="cell size">{t("size.dir")}</span>}
-                  {panels.show_date && <span className="cell date" />}
-                  {panels.show_attr && <span className="cell attr" />}
+                  {columns.map((c) => <span key={c} className={`cell ${c}`}>{c === "size" ? t("size.dir") : ""}</span>)}
                 </>
               ) : entry ? (
                 <>
-                  <span className="cell name" title={safeName(entry.ext ? `${entry.name}.${entry.ext}` : entry.name)}>
+                  <span className="cell name" title={[fullName(entry), ...(entry.comment ? entry.comment.split("\n") : [])].map(safeName).join("\n")}>
                     {appearance.show_icons && <FileIcon entry={entry} size={appearance.icon_size} />}
                     <span className="label">
                       {hit ? (
-                        <QuickName full={entry.ext ? `${entry.name}.${entry.ext}` : entry.name} shown={panels.show_ext || !entry.ext ? entry.name : `${entry.name}.${entry.ext}`} {...hit} />
+                        <QuickName full={fullName(entry)} shown={columns.includes("ext") || !entry.ext ? entry.name : fullName(entry)} {...hit} />
                       ) : (
-                        safeName(panels.show_ext || !entry.ext ? entry.name : `${entry.name}.${entry.ext}`)
+                        safeName(columns.includes("ext") || !entry.ext ? entry.name : fullName(entry))
                       )}
                     </span>
-                    {listingId != null && <Marks listingId={listingId} name={entry.ext ? `${entry.name}.${entry.ext}` : entry.name} />}
+                    {listingId != null && <Marks listingId={listingId} name={fullName(entry)} />}
                   </span>
-                  {panels.show_ext && (
-                    <span className="cell ext">
-                      {hit && entry.ext ? <QuickName full={`${entry.name}.${entry.ext}`} shown={entry.ext} from={entry.name.length + 1} {...hit} /> : entry.ext}
-                    </span>
-                  )}
-                  {panels.show_size && (
-                    <span className="cell size">
-                      {entry.dir ? t(entry.kind === "symlink" ? "size.link" : "size.dir") : formatSize(entry.size, panels.size_format, locale)}
-                    </span>
-                  )}
-                  {panels.show_date && <span className="cell date">{formatDate(entry.mtime, panels.date_format, locale)}</span>}
-                  {panels.show_attr && (
-                    <span className="cell attr">
-                      {entry.readonly ? "r" : "-"}
-                      {entry.hidden ? "h" : "-"}
-                      {entry.kind === "symlink" ? "l" : "-"}
-                    </span>
-                  )}
+                  {columns.map((c) => {
+                    switch (c) {
+                      case "ext":
+                        return <span key={c} className="cell ext">{hit && entry.ext ? <QuickName full={fullName(entry)} shown={entry.ext} from={entry.name.length + 1} {...hit} /> : entry.ext}</span>;
+                      case "size":
+                        return <span key={c} className="cell size">{entry.dir ? t(entry.kind === "symlink" ? "size.link" : "size.dir") : formatSize(entry.size, panels.size_format, locale)}</span>;
+                      case "date":
+                        return <span key={c} className="cell date">{formatDate(entry.mtime, panels.date_format, locale)}</span>;
+                      case "attr":
+                        return <span key={c} className="cell attr">{entry.readonly ? "r" : "-"}{entry.hidden ? "h" : "-"}{entry.kind === "symlink" ? "l" : "-"}</span>;
+                      case "comment":
+                        return <span key={c} className="cell comment">{safeName(commentLine(entry.comment))}</span>;
+                    }
+                  })}
                 </>
               ) : (
                 <span className="cell name skeleton" />

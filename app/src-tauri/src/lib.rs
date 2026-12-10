@@ -165,6 +165,12 @@ async fn dux_selection_load(app: AppHandle, id: u64, path: String) -> Result<Vec
     blocking(move || listing::load_selection(&*app.state::<Listings>().get(id)?, Path::new(&path))).await
 }
 
+/// Pone o quita el comentario (`descript.ion`) de las entradas `indices`.
+#[tauri::command]
+async fn dux_comment_set(app: AppHandle, id: u64, indices: Vec<u32>, comment: Option<String>) -> Result<usize, String> {
+    blocking(move || listing::set_comments(&*app.state::<Listings>().get(id)?, &indices, comment.as_deref())).await
+}
+
 /// Copia al portapapeles los nombres (`full = false`) o las rutas completas de las entradas, una por línea.
 #[tauri::command]
 async fn dux_clipboard_copy(app: AppHandle, id: u64, indices: Vec<u32>, full: bool) -> Result<usize, String> {
@@ -931,6 +937,7 @@ pub fn run() {
             dux_list_filter,
             dux_selection_save,
             dux_selection_load,
+            dux_comment_set,
             dux_list_index_of,
             dux_list_sum,
             dux_list_match,

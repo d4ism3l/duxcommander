@@ -1,6 +1,7 @@
-//! Tipos y reglas compartidas de DuxCommander: entradas de directorio, orden y categorías.
+//! Tipos y reglas compartidas de DuxCommander: entradas de directorio, orden, categorías y comentarios (`descript.ion`).
 
 pub mod category;
+pub mod descript;
 pub mod entry;
 pub mod glob;
 pub mod names;

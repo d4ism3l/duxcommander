@@ -21,6 +21,8 @@ pub struct Listing {
     pub archive: Option<ArchiveDir>,
     /// Carpeta de un servidor: `dir` es la ruta virtual y `inner` la del servidor.
     pub remote: Option<RemoteDir>,
+    /// Comentarios de `descript.ion` (carpetas locales), con el nombre en minúsculas como clave.
+    pub comments: Option<std::sync::Arc<std::collections::HashMap<String, String>>>,
 }
 
 #[derive(Clone)]
@@ -145,6 +147,8 @@ pub struct EntryDto {
     pub size: u64,
     pub mtime: Option<i64>,
     pub cat: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 impl From<&Entry> for EntryDto {
@@ -166,6 +170,7 @@ impl From<&Entry> for EntryDto {
             size: e.size,
             mtime: e.modified_ms,
             cat: cat.as_str(),
+            comment: None,
         }
     }
 }
@@ -270,13 +275,26 @@ fn publish_with(listings: &Listings, dir: PathBuf, mut entries: Vec<Entry>, opts
         branch: opts.branch,
         remote: remote.is_some(),
     };
-    let id = listings.insert(Listing { dir, entries, archive, remote });
+    let comments = if archive.is_none() && remote.is_none() { load_comments(&dir) } else { None };
+    let id = listings.insert(Listing { dir, entries, archive, remote, comments });
     ListingInfo { id, ..info }
+}
+
+/// Comentarios del `descript.ion` de `dir`; un fichero ilegible o demasiado grande se ignora.
+pub fn load_comments(dir: &Path) -> Option<std::sync::Arc<std::collections::HashMap<String, String>>> {
+    let map = dux_core::descript::load(dir).ok().flatten()?.to_map();
+    (!map.is_empty()).then(|| std::sync::Arc::new(map))
 }
 
 pub fn page(listing: &Listing, offset: usize, limit: usize) -> Vec<EntryDto> {
     let limit = limit.min(MAX_PAGE);
-    listing.entries.iter().skip(offset).take(limit).map(EntryDto::from).collect()
+    listing
+        .entries
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|e| EntryDto { comment: listing.comments.as_ref().and_then(|c| c.get(&e.display.to_lowercase()).cloned()), ..EntryDto::from(e) })
+        .collect()
 }
 
 /// Dónde tiene que estar el texto de la búsqueda rápida dentro del nombre.
@@ -335,7 +353,7 @@ pub fn filter(listings: &Listings, base: &Listing, text: &str, mode: MatchMode, 
     let dirs = entries.iter().filter(|e| e.is_dir_like()).count();
     let bytes = entries.iter().map(|e| e.size).sum();
     let total = entries.len();
-    let listing = Listing { dir: base.dir.clone(), entries, archive: base.archive.clone(), remote: base.remote.clone() };
+    let listing = Listing { dir: base.dir.clone(), entries, archive: base.archive.clone(), remote: base.remote.clone(), comments: base.comments.clone() };
     let (selected, cursor) = carry.map(|(old, data)| carry_over(old, &listing, data)).unwrap_or_default();
     let id = listings.insert(listing);
     FilteredInfo { id, total, dirs, files: total - dirs, bytes, selected, cursor }
@@ -440,6 +458,21 @@ pub fn child_path(listing: &Listing, index: usize) -> Result<(PathBuf, bool), St
     Ok((listing.dir.join(&e.name), e.is_dir_like()))
 }
 
+/// Pone (o, con `None` o texto vacío, quita) el mismo comentario a las entradas `indices` en el
+/// `descript.ion` de la carpeta. Devuelve cuántas entradas se han cambiado.
+pub fn set_comments(listing: &Listing, indices: &[u32], comment: Option<&str>) -> Result<usize, String> {
+    listing.require_local()?;
+    let code = |e: dux_core::descript::DescriptError| e.code();
+    let mut d = dux_core::descript::load(&listing.dir).map_err(code)?.unwrap_or_default();
+    for &i in indices {
+        let e = listing.entries.get(i as usize).ok_or("index_out_of_range")?;
+        let name = e.name.to_str().ok_or("comment_bad_name")?;
+        d.set(name, comment).map_err(code)?;
+    }
+    dux_core::descript::save(&listing.dir, &d).map_err(code)?;
+    Ok(indices.len())
+}
+
 /// Ruta en el servidor de la entrada `index` de un listado remoto, con su nombre.
 pub fn remote_child(listing: &Listing, index: usize) -> Result<(PathBuf, String), String> {
     let remote = listing.remote.as_ref().ok_or("not_remote")?;
@@ -492,6 +525,33 @@ mod tests {
         assert_eq!(load_selection(&l, &out), Ok(vec![0, 2]));
         let names: Vec<_> = fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert!(!names.iter().any(|n| n.contains("duxtmp")), "no quedan temporales: {names:?}");
+    }
+
+    #[test]
+    fn comentarios_de_descript_ion_en_el_listado() {
+        let tmp = tempfile::tempdir().unwrap();
+        for n in ["a.txt", "B.txt", "c.md"] {
+            fs::write(tmp.path().join(n), b"x").unwrap();
+        }
+        fs::write(tmp.path().join("descript.ion"), b"b.TXT Segundo\r\n").unwrap();
+        let listings = Listings::default();
+        let l = listings.get(open(&listings, tmp.path(), OPTS).unwrap().id).unwrap();
+        let comment = |l: &Listing, name: &str| page(l, 0, 100).into_iter().find(|e| format!("{}.{}", e.name, e.ext) == name).and_then(|e| e.comment);
+        assert_eq!(comment(&l, "B.txt").as_deref(), Some("Segundo"), "sin distinguir mayúsculas");
+        assert_eq!(comment(&l, "a.txt"), None);
+
+        let a = l.entries.iter().position(|e| e.display == "a.txt").unwrap() as u32;
+        let c = l.entries.iter().position(|e| e.display == "c.md").unwrap() as u32;
+        assert_eq!(set_comments(&l, &[a, c], Some("Dos\nlíneas")), Ok(2));
+        let l2 = listings.get(open(&listings, tmp.path(), OPTS).unwrap().id).unwrap();
+        assert_eq!(comment(&l2, "c.md").as_deref(), Some("Dos\nlíneas"));
+        let filtered = filter(&listings, &l2, "c.", MatchMode::Start, None);
+        assert_eq!(page(&listings.get(filtered.id).unwrap(), 0, 10)[0].comment.as_deref(), Some("Dos\nlíneas"), "el filtro conserva los comentarios");
+
+        let b = l2.entries.iter().position(|e| e.display == "B.txt").unwrap() as u32;
+        let (a, c) = (l2.entries.iter().position(|e| e.display == "a.txt").unwrap() as u32, l2.entries.iter().position(|e| e.display == "c.md").unwrap() as u32);
+        assert_eq!(set_comments(&l2, &[a, b, c], None), Ok(3));
+        assert!(!tmp.path().join("descript.ion").exists(), "sin comentarios se borra el fichero");
     }
 
     #[test]

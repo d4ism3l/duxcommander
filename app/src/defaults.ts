@@ -28,6 +28,7 @@ export const DEFAULT_SETTINGS: Settings = {
     show_size: true,
     show_date: true,
     show_attr: false,
+    show_comment: false,
     size_format: "short",
     date_format: "iso",
     show_parent_row: true,
@@ -65,5 +66,7 @@ export const DEFAULT_SETTINGS: Settings = {
   keys: {},
   favorites: [],
   syncs: [],
+  column_sets: [],
+  view_modes: [],
   session: { left: [], right: [], left_active: 0, right_active: 0 },
 };

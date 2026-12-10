@@ -15,6 +15,11 @@ interface MockListing {
 }
 
 const listings = new Map<number, MockListing>();
+/** Comentarios (`descript.ion`) por carpeta, con el nombre en minúsculas. */
+const mockComments = new Map<string, Map<string, string>>([
+  ["/home/dux", new Map([["documentos", "Papeles del banco y contratos"], ["proyectos", "Código en curso\nRevisar cada lunes"], ["música", "Copia del NAS"]])],
+]);
+const remotePath = (p: string) => /^(sftp|ftps?):\/\//.test(p);
 const mockSelFiles = new Map<string, string[]>();
 const mockTags = new Map<string, number[]>();
 const mockUsageRoot = new Map<number, string>();
@@ -168,7 +173,12 @@ export const mockBackend: Backend = {
     return info;
   },
   async listPage(id, offset, limit) {
-    return need(id).entries.slice(offset, offset + Math.min(limit, 2000));
+    const { path, entries } = need(id);
+    const notes = mockComments.get(path);
+    return entries.slice(offset, offset + Math.min(limit, 2000)).map((e) => {
+      const comment = notes?.get(fullName(e).toLowerCase());
+      return comment ? { ...e, comment } : e;
+    });
   },
   async listClose(id) {
     listings.delete(id);
@@ -289,6 +299,19 @@ export const mockBackend: Backend = {
   },
   async viewClose() {},
   async watchSet() {},
+  async commentSet(id, indices, comment) {
+    const { path, entries } = need(id);
+    if (remotePath(path)) throw "remote_unsupported";
+    const notes = mockComments.get(path) ?? new Map<string, string>();
+    for (const i of indices) {
+      const e = entries[i];
+      if (!e) throw "index_out_of_range";
+      if (comment && comment.trim()) notes.set(fullName(e).toLowerCase(), comment.replace(/\s+$/, ""));
+      else notes.delete(fullName(e).toLowerCase());
+    }
+    mockComments.set(path, notes);
+    return indices.length;
+  },
   async selectionSave(id, indices, path, overwrite) {
     const { entries } = need(id);
     const names = indices.map((i) => entries[i]).filter(Boolean).map(fullName);
@@ -686,6 +709,8 @@ export const mockBackend: Backend = {
           keys: saved.keys ?? {},
           favorites: saved.favorites ?? [],
           syncs: saved.syncs ?? [],
+          column_sets: saved.column_sets ?? [],
+          view_modes: saved.view_modes ?? [],
           session: { ...base.session, ...saved.session },
         };
       }

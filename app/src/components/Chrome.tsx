@@ -310,8 +310,25 @@ export function PromptDialog() {
         <h2 id="prompt-title">{request.translate ? t(request.title) : request.title}</h2>
         <label className="field">
           <span>{request.translate ? t(request.label) : request.label}</span>
-          <input autoFocus type={request.secret ? "password" : "text"} value={value} spellCheck={false} autoComplete="off" onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.currentTarget.select()} aria-invalid={error != null} />
+          {request.multiline ? (
+            <textarea
+              autoFocus
+              rows={5}
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
+              aria-invalid={error != null}
+            />
+          ) : (
+            <input autoFocus type={request.secret ? "password" : "text"} value={value} spellCheck={false} autoComplete="off" onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.currentTarget.select()} aria-invalid={error != null} />
+          )}
         </label>
+        {request.multiline && <p className="muted tools-hint">{t("prompt.multilineHint")}</p>}
         {error && <p className="field-error" role="alert">{error}</p>}
         <div className="dialog-actions">
           <button type="button" className="btn" onClick={() => useUi.setState({ prompt: null })}>{t("common.cancel")}</button>

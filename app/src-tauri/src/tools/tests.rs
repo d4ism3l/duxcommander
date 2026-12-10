@@ -9,7 +9,7 @@ use super::*;
 fn listing(dir: &Path) -> Listing {
     let mut entries = LocalVfs.list(dir).unwrap();
     entries.sort_by(|a, b| a.display.cmp(&b.display));
-    Listing { archive: None, remote: None, dir: dir.to_path_buf(), entries }
+    Listing { archive: None, remote: None, comments: None, dir: dir.to_path_buf(), entries }
 }
 
 fn index(listing: &Listing, name: &str) -> u32 {
@@ -206,11 +206,11 @@ fn comparar_paneles_devuelve_los_indices_de_lo_unico_y_lo_mas_nuevo_de_cada_lado
     assert_eq!(names(&r, &marks.right), ["distinto.txt", "nuevo_der.txt", "solo_der.txt"]);
     assert_eq!((marks.equal, marks.errors), (1, 0));
 
-    let hidden_from_panel = Listing { archive: None, remote: None, dir: left.clone(), entries: l.entries.iter().filter(|e| e.display != "solo_izq.txt").cloned().collect() };
+    let hidden_from_panel = Listing { archive: None, remote: None, comments: None, dir: left.clone(), entries: l.entries.iter().filter(|e| e.display != "solo_izq.txt").cloned().collect() };
     let partial = compare_marks(&hidden_from_panel, &r).unwrap();
     assert_eq!(names(&hidden_from_panel, &partial.left), ["carpeta_izq", "distinto.txt", "nuevo_izq.txt"]);
 
-    let gone = Listing { archive: None, remote: None, dir: left.join("no-existe"), entries: Vec::new() };
+    let gone = Listing { archive: None, remote: None, comments: None, dir: left.join("no-existe"), entries: Vec::new() };
     assert_eq!(compare_marks(&gone, &r).err(), Some("not_found".to_owned()));
 }
 

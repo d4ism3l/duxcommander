@@ -683,6 +683,7 @@ mod tests {
         Listing {
             archive: None,
             remote: None,
+            comments: None,
             dir: dir.to_path_buf(),
             entries: names
                 .iter()

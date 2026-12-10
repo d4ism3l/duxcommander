@@ -17,6 +17,8 @@ export interface EntryDto {
   size: number;
   mtime: number | null;
   cat: Category;
+  /** Comentario de `descript.ion`, si lo tiene. */
+  comment?: string;
 }
 
 /** Dónde tiene que estar el texto de la búsqueda rápida dentro del nombre. */
@@ -279,6 +281,7 @@ export interface Settings {
     show_size: boolean;
     show_date: boolean;
     show_attr: boolean;
+    show_comment: boolean;
     size_format: "short" | "bytes";
     date_format: "iso" | "locale" | "relative";
     show_parent_row: boolean;
@@ -316,12 +319,29 @@ export interface Settings {
   keys: Record<string, string>;
   favorites: Favorite[];
   syncs: SavedSync[];
+  column_sets: ColumnSet[];
+  view_modes: ViewModeRule[];
   session: {
     left: string[];
     right: string[];
     left_active: number;
     right_active: number;
   };
+}
+
+/** Columnas que se pueden poner en un juego; el nombre siempre va primero. */
+export type ColumnField = "ext" | "size" | "date" | "attr" | "comment";
+export const COLUMN_FIELDS: ColumnField[] = ["ext", "size", "date", "attr", "comment"];
+
+export interface ColumnSet {
+  name: string;
+  columns: ColumnField[];
+}
+
+/** Juego de columnas que se aplica solo al entrar en una ruta que casa con `mask`. */
+export interface ViewModeRule {
+  mask: string;
+  set: string;
 }
 
 export type OpKind = "copy" | "move" | "delete" | "pack" | "unpack" | "undo" | "redo" | "resume";
@@ -506,6 +526,7 @@ export interface Backend {
   watchSet(paths: string[]): Promise<void>;
   clipboardCopy(id: number, indices: number[], full: boolean): Promise<number>;
   selectionSave(id: number, indices: number[], path: string, overwrite: boolean): Promise<number>;
+  commentSet(id: number, indices: number[], comment: string | null): Promise<number>;
   selectionLoad(id: number, path: string): Promise<number[]>;
   searchStart(query: SearchQuery, onBatch: (b: SearchBatch) => void): Promise<number>;
   searchCancel(id: number): Promise<void>;
@@ -592,6 +613,7 @@ const tauriBackend: Backend = {
   watchSet: (paths) => invoke("dux_watch_set", { paths }),
   clipboardCopy: (id, indices, full) => invoke("dux_clipboard_copy", { id, indices, full }),
   selectionSave: (id, indices, path, overwrite) => invoke("dux_selection_save", { id, indices, path, overwrite }),
+  commentSet: (id, indices, comment) => invoke("dux_comment_set", { id, indices, comment }),
   selectionLoad: (id, path) => invoke("dux_selection_load", { id, path }),
   searchStart: (query, onBatch) => {
     const channel = new Channel<SearchBatch>();
@@ -716,6 +738,7 @@ export const api: Backend = {
   watchSet: (...a) => backend.watchSet(...a),
   clipboardCopy: (...a) => backend.clipboardCopy(...a),
   selectionSave: (...a) => backend.selectionSave(...a),
+  commentSet: (...a) => backend.commentSet(...a),
   selectionLoad: (...a) => backend.selectionLoad(...a),
   searchStart: (...a) => backend.searchStart(...a),
   searchCancel: (...a) => backend.searchCancel(...a),

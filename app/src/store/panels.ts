@@ -40,6 +40,8 @@ export interface Tab {
   base: ListingInfo | null;
   /** Opciones de búsqueda rápida propias de la pestaña; `null` = las de los ajustes. */
   quickOpts: QuickOptions | null;
+  /** Juego de columnas: `null` según la ruta (modos de vista), `""` el predeterminado o un nombre. */
+  columnSet: string | null;
   view: ViewMode;
   /** Pestaña bloqueada: las carpetas nuevas se abren en otra pestaña. */
   locked: boolean;
@@ -79,7 +81,7 @@ function newTab(path: string): Tab {
   return {
     key: nextTabKey++, path, listing: null, loading: false, busy: null, error: null, cursor: 0,
     selected: new Set(), summary: EMPTY_SUMMARY, sort: p.sort, descending: p.descending,
-    history: [], historyPos: -1, pagesVersion: 0, quick: "", base: null, quickOpts: null, view: "full", locked: false, branch: false, term: null,
+    history: [], historyPos: -1, pagesVersion: 0, quick: "", base: null, quickOpts: null, columnSet: null, view: "full", locked: false, branch: false, term: null,
   };
 }
 
@@ -724,6 +726,11 @@ export function clearQuick(side: Side): boolean {
 }
 
 /** Cambia las opciones de búsqueda rápida de la pestaña activa (`null` = volver a los ajustes) y rehace la búsqueda en curso. */
+/** Elige el juego de columnas de una pestaña (`null` = según la ruta). */
+export function setColumnSet(side: Side, tabKey: number, columnSet: string | null): void {
+  patchTab(side, tabKey, { columnSet });
+}
+
 export async function setQuickOptions(side: Side, tabKey: number, quickOpts: QuickOptions | null): Promise<void> {
   const tab = usePanels.getState().panels[side].tabs.find((t) => t.key === tabKey);
   if (!tab) return;

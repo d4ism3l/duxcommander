@@ -12,6 +12,8 @@ import {
 import { currentT, flushSettings, isDark, setSetting, updateSettings, useSettings } from "./store/settings";
 import { openSettings, toast, useUi } from "./store/ui";
 import { loadDecor, useDecor } from "./store/decor";
+import { openColumnSets } from "./store/columnsUi";
+import { safeName } from "./format";
 
 export interface Command {
   id: string;
@@ -179,6 +181,41 @@ function promptSaveSelectionFile(): void {
           return null;
         } catch (e) {
           if (String(e) === "selfile_exists") confirmed = path;
+          return String(e);
+        }
+      },
+    },
+  });
+}
+
+/** Editar el comentario (`descript.ion`) del fichero del cursor o el mismo para todos los marcados. */
+function promptComment(): void {
+  const t = currentT();
+  const s = side();
+  const targets = targetsOf(s);
+  const listing = activeTab(s).listing;
+  if (!targets || !listing) {
+    toast(errorText(t, "nothing_selected"), "error");
+    return;
+  }
+  if (listing.archive || listing.remote) {
+    toast(errorText(t, listing.archive ? "read_only_archive" : "remote_unsupported"), "error");
+    return;
+  }
+  const one = targets.indices.length === 1;
+  const initial = one ? (getEntry(targets.listingId, targets.indices[0])?.comment ?? "") : "";
+  useUi.setState({
+    prompt: {
+      title: one ? t("comment.titleOne", { name: safeName(targets.single) }) : t("comment.titleMany", { count: targets.indices.length }),
+      label: t("comment.label"),
+      initial,
+      multiline: true,
+      submit: async (value) => {
+        try {
+          await api.commentSet(targets.listingId, targets.indices, value.trim() ? value : null);
+          await refresh(s);
+          return null;
+        } catch (e) {
           return String(e);
         }
       },
@@ -443,6 +480,8 @@ export const COMMANDS: Command[] = [
     },
   },
   { id: "dux.select.saveFile", run: promptSaveSelectionFile },
+  { id: "dux.file.comment", keys: ["Ctrl+Alt+Z"], run: promptComment },
+  { id: "dux.view.columns", run: openColumnSets },
   { id: "dux.select.loadFile", run: promptLoadSelectionFile },
 
   { id: "dux.view.brief", keys: ["Ctrl+F1"], run: () => setView(side(), "brief") },
@@ -540,7 +579,7 @@ export interface MenuDef {
 export const MENUS: MenuDef[] = [
   {
     id: "files", title: "menu.files",
-    items: ["dux.entry.open", "dux.entry.view", "dux.entry.edit", null, "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.mkdir", "dux.ops.delete", "dux.ops.deletePermanent", null, "dux.ops.attrs", "dux.ops.symlink", "dux.ops.hardlink", null, "dux.ops.undo", "dux.ops.redo", null, "dux.archive.pack", "dux.archive.unpack", null, "dux.app.quit"],
+    items: ["dux.entry.open", "dux.entry.view", "dux.entry.edit", null, "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.mkdir", "dux.ops.delete", "dux.ops.deletePermanent", null, "dux.ops.attrs", "dux.file.comment", "dux.ops.symlink", "dux.ops.hardlink", null, "dux.ops.undo", "dux.ops.redo", null, "dux.archive.pack", "dux.archive.unpack", null, "dux.app.quit"],
   },
   { id: "mark", title: "menu.mark", items: ["dux.select.toggle", "dux.select.mask", "dux.select.unmask", "dux.select.all", "dux.select.none", "dux.select.invert", "dux.select.sameExt", "dux.select.unsameExt", null, "dux.select.save", "dux.select.restore", "dux.select.saveFile", "dux.select.loadFile", null, "dux.shelf.add", "dux.tag.1", "dux.tag.2", "dux.tag.3", "dux.tag.4", "dux.tag.5", "dux.tag.6", "dux.tag.7", null, "dux.clip.copyNames", "dux.clip.copyPaths", null, "dux.tools.compareDirs"] },
   {
@@ -550,7 +589,7 @@ export const MENUS: MenuDef[] = [
   { id: "net", title: "menu.net", items: ["dux.remote.menu", null, "dux.ssh.connect", "dux.ssh.catalog", "dux.ssh.keys", "dux.ssh.authorized", null, "dux.term.new", "dux.term.toggle", "dux.term.close", null, "dux.ftp.connect", null, "dux.link.send"] },
   {
     id: "view", title: "menu.view",
-    items: ["dux.view.brief", "dux.view.full", "dux.view.tree", "dux.view.branch", "dux.view.quick", null, "dux.sort.name", "dux.sort.ext", "dux.sort.date", "dux.sort.size", null, "dux.view.refresh", "dux.view.toggleHidden", "dux.view.toggleLayout", null, "dux.tab.new", "dux.tab.close", "dux.tab.next", "dux.tab.prev", "dux.tab.lock", "dux.tab.moveLeft", "dux.tab.moveRight"],
+    items: ["dux.view.brief", "dux.view.full", "dux.view.tree", "dux.view.branch", "dux.view.quick", "dux.view.columns", null, "dux.sort.name", "dux.sort.ext", "dux.sort.date", "dux.sort.size", null, "dux.view.refresh", "dux.view.toggleHidden", "dux.view.toggleLayout", null, "dux.tab.new", "dux.tab.close", "dux.tab.next", "dux.tab.prev", "dux.tab.lock", "dux.tab.moveLeft", "dux.tab.moveRight"],
   },
   { id: "config", title: "menu.config", items: ["dux.app.settings", null, "dux.theme.toggle", "dux.theme.nextPalette"] },
   { id: "help", title: "menu.help", items: ["dux.app.palette", "dux.app.about"] },

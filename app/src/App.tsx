@@ -1,3 +1,4 @@
+import { ColumnSetsDialog } from "./components/Columns";
 import { useEffect, useMemo } from "react";
 
 import { buildKeymap, runCommand } from "./commands";
@@ -104,6 +105,7 @@ export function App() {
       <AttrsDialog />
       <PlacesDialog />
       <DiskUsageDialog />
+      <ColumnSetsDialog />
       <OrganizeDialog />
       <RemoteDialog />
       <ConnPromptDialog />
