@@ -76,12 +76,12 @@ export function FileList({ side, tab, active }: Props) {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const update = () => setVisibleRows(side, Math.max(1, Math.floor((el.clientHeight - HEADER_H) / rowHeight)));
+    const update = () => setVisibleRows(side, Math.max(1, Math.floor((el.clientHeight - HEADER_H) / rowHeight)), tab.key);
     update();
     const observer = new ResizeObserver(update);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [side, rowHeight]);
+  }, [side, tab.key, rowHeight]);
 
   const onRowMouseDown = (row: number, e: React.MouseEvent) => {
     setActiveSide(side);

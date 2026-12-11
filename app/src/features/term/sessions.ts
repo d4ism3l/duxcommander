@@ -13,7 +13,10 @@ import { fromBase64, termApi, type TermMsg } from "./api";
 import { termFont, termTheme } from "./themes";
 
 /** Atajos que la terminal no se queda: los atiende la aplicación aunque el foco esté en ella. */
-export const TERM_PASS = new Set(["Ctrl+J", "Ctrl+Shift+T", "Ctrl+Shift+W", "Ctrl+Tab", "Ctrl+Shift+Tab"]);
+export const TERM_PASS = new Set([
+  "Ctrl+J", "Ctrl+Shift+T", "Alt+Shift+T", "Ctrl+Shift+W", "Ctrl+Tab", "Ctrl+Shift+Tab",
+  "Ctrl+Shift+E", "Ctrl+Shift+O", "Ctrl+Shift+Enter", "Alt+Shift+Right", "Alt+Shift+Left", "Ctrl+Shift+J",
+]);
 
 /**
  * Una terminal viva. No pertenece a ningún componente: la pestaña solo coloca `el` en su sitio,

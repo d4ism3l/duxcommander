@@ -341,6 +341,9 @@ export interface Settings {
     right: string[];
     left_active: number;
     right_active: number;
+    /** Por cada pestaña guardada, `""` o `<grupo>:<row|column>` si forma parte de un grupo de vistas divididas. */
+    left_groups: string[];
+    right_groups: string[];
   };
 }
 

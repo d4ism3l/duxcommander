@@ -40,8 +40,8 @@ sha2 = "0.10"
 md-5 = "0.10"
 crc32fast = "1"
 percent-encoding = "2"
+tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 
 [dev-dependencies]
-tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }

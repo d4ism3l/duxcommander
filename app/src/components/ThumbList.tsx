@@ -83,14 +83,14 @@ export function ThumbList({ side, tab, active }: Props) {
       const cols = Math.max(1, Math.floor(el.clientWidth / cellWidth));
       const rows = Math.max(1, Math.floor(el.clientHeight / cellHeight));
       setColumns(cols);
-      setGridColumns(side, cols);
-      setVisibleRows(side, rows * cols + 1);
+      setGridColumns(side, cols, tab.key);
+      setVisibleRows(side, rows * cols + 1, tab.key);
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [side, cellWidth, cellHeight]);
+  }, [side, tab.key, cellWidth, cellHeight]);
 
   const items = virtualizer.getVirtualItems();
   const firstRow = (items[0]?.index ?? 0) * columns;

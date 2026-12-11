@@ -401,7 +401,8 @@ fn read_output(out: &Path, px: u32) -> Option<Vec<u8>> {
 fn external(path: &Path, uri: &str, ext: &str, px: u32) -> Option<Vec<u8>> {
     let sys = system();
     let mime = sys.mime_by_ext.get(ext);
-    let out = std::env::temp_dir().join(format!("dux-thumb-{}-{}.png", std::process::id(), next_id()));
+    let work = tempfile::Builder::new().prefix("dux-thumb-").tempdir().ok()?;
+    let out = work.path().join("thumb.png");
     let input = path.to_string_lossy();
     let output = out.to_string_lossy();
     if let Some(template) = mime.and_then(|m| sys.exec_by_mime.get(m)) {

@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, Folder, FolderArchive, GitBranch, Globe, HardDrive, Home, Lock, Plus, SquareTerminal, Terminal, Usb, X, List } from "lucide-react";
+import { Fragment, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { ChevronRight, Folder, FolderArchive, GitBranch, Globe, HardDrive, Home, Lock, Plus, SquareTerminal, Terminal, Usb, X, List, Columns2, Rows2 } from "lucide-react";
 
 import { newLocalTerminal, newTerminal, TermPane } from "../features/term";
 
 import { errorText } from "../errors";
 import { formatSize, baseName, isRemotePath, pathCrumbs, safeName } from "../format";
 import {
-  activateTab, addTab, closeTab, goTo, refresh, reorderTab, setActiveSide, usePanels, type Side, type Tab,
+  activateEntry, activateTab, activeTab, addTab, closeEntry, closeTab, goTo, refresh, reorderTab, setActiveSide, setTabWeights,
+  tabEntries, usePanels, type Side, type Tab,
 } from "../store/panels";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
@@ -88,7 +89,7 @@ function TabListMenu({ side }: { side: Side }) {
               >
                 <TabIcon tab={tb} label={t("status.loading")} />
                 <span className="remote-text">
-                  <span className="remote-name">{safeName(tb.term?.title ?? (baseName(tb.path) || tb.path)) || "…"}</span>
+                  <span className="remote-name">{tabTitle(tb)}</span>
                   <span className="remote-sub">{safeName(tb.term ? (tb.term.cwd ?? tb.path) : tb.path)}</span>
                 </span>
               </button>
@@ -183,6 +184,136 @@ function useTabDrag(side: Side) {
   return { strip, drag, start, dropMark };
 }
 
+function tabTitle(tab: Tab): string {
+  return safeName(tab.term?.title ?? (baseName(tab.path) || tab.path)) || "…";
+}
+
+/** Contenido de una pestaña (terminal, vista rápida, error o lista de ficheros) con sus avisos de carga y su barra de búsqueda. */
+function TabBody({ side, tab, focused, panelActive }: { side: Side; tab: Tab; focused: boolean; panelActive: boolean }) {
+  const t = useT();
+  const thumbnails = useSettings((s) => s.settings.panels.thumbnails);
+  const roots = usePanels((s) => s.roots);
+  const quick = useUi((s) => s.quickView === side) && focused;
+  const listing = tab.listing;
+  const busyText = tab.busy?.text ?? (tab.loading === "nav" ? t("status.loading") : null);
+  const showLoading = useDelayed(busyText != null);
+  const showBar = useDelayed(tab.loading === "refresh" && !tab.busy, 300);
+  const active = panelActive && focused;
+  return (
+    <>
+      {tab.term ? (
+        <TermPane side={side} tab={tab} focused={active} />
+      ) : quick ? (
+        <QuickView source={side === "left" ? "right" : "left"} />
+      ) : tab.error ? (
+        <div className="panel-message" role="alert">
+          <p>{errorText(t, tab.error)}</p>
+          <p className="muted">{safeName(tab.path)}</p>
+          <div className="row-actions">
+            <button className="btn" onClick={() => void refresh(side)}>{t("error.retry")}</button>
+            <button className="btn" onClick={() => void goTo(side, roots?.home ?? "")}>{t("error.goHome")}</button>
+          </div>
+        </div>
+      ) : tab.view === "thumbs" && thumbnails ? (
+        <ThumbList side={side} tab={tab} active={active} />
+      ) : tab.view === "brief" ? (
+        <BriefList side={side} tab={tab} active={active} />
+      ) : (
+        <FileList side={side} tab={tab} active={active} />
+      )}
+      {!tab.term && !quick && !tab.error && listing?.total === 0 && !showLoading && <div className="panel-message empty muted">{t(tab.base ? "quick.noMatch" : "status.empty")}</div>}
+      {!quick && showLoading && busyText && <PanelLoading text={busyText} onCancel={tab.busy?.cancel} />}
+      {!quick && !showLoading && showBar && <PanelLoading text={t("status.loading")} bar />}
+      {!tab.term && !quick && <QuickBar side={side} tab={tab} />}
+    </>
+  );
+}
+
+function indexOfKey(side: Side, key: number): number {
+  return usePanels.getState().panels[side].tabs.findIndex((x) => x.key === key);
+}
+
+/** Vistas de un grupo, lado a lado o una encima de otra, con separadores que se arrastran para repartir el espacio. */
+function TabGroup({ side, tabs, focusedKey, panelActive }: { side: Side; tabs: readonly Tab[]; focusedKey: number; panelActive: boolean }) {
+  const t = useT();
+  const group = tabs.find((tb) => tb.key === focusedKey)?.group;
+  const members = tabs.filter((tb) => tb.group === group);
+  const split = members[0]?.split ?? "row";
+  const box = useRef<HTMLDivElement>(null);
+
+  const resize = (e: ReactPointerEvent<HTMLDivElement>, at: number) => {
+    const els = box.current ? Array.from(box.current.querySelectorAll<HTMLElement>(":scope > .group-member")) : [];
+    const a = members[at];
+    const b = members[at + 1];
+    if (e.button !== 0 || !a || !b || els.length !== members.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const size = (el: HTMLElement) => (split === "row" ? el.offsetWidth : el.offsetHeight);
+    const pa = size(els[at]);
+    const pb = size(els[at + 1]);
+    const start = split === "row" ? e.clientX : e.clientY;
+    const weight = a.weight + b.weight;
+    const min = Math.min(120, (pa + pb) / 3);
+    const target = e.currentTarget;
+    target.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      const d = (split === "row" ? ev.clientX : ev.clientY) - start;
+      const na = Math.min(Math.max(pa + d, min), pa + pb - min);
+      setTabWeights(side, new Map([[a.key, (weight * na) / (pa + pb)], [b.key, (weight * (pa + pb - na)) / (pa + pb)]]));
+    };
+    const up = () => {
+      target.removeEventListener("pointermove", move);
+      target.removeEventListener("pointerup", up);
+      target.removeEventListener("pointercancel", up);
+    };
+    target.addEventListener("pointermove", move);
+    target.addEventListener("pointerup", up);
+    target.addEventListener("pointercancel", up);
+  };
+
+  return (
+    <div className="tab-group" data-split={split} ref={box}>
+      {members.map((tb, n) => (
+        <Fragment key={tb.key}>
+          {n > 0 && (
+            <div
+              className="group-divider"
+              role="separator"
+              aria-orientation={split === "row" ? "vertical" : "horizontal"}
+              onPointerDown={(e) => resize(e, n - 1)}
+            />
+          )}
+          <div
+            className="group-member"
+            data-focused={tb.key === focusedKey || undefined}
+            style={{ flexGrow: tb.weight }}
+            onMouseDownCapture={() => {
+              if (activeTab(side).key !== tb.key) activateTab(side, indexOfKey(side, tb.key));
+            }}
+          >
+            <div className="member-head" title={safeName(tb.path)}>
+              <TabIcon tab={tb} label={t("status.loading")} />
+              <span className="member-title">{tabTitle(tb)}</span>
+              <span className="member-path">{safeName(tb.term ? (tb.term.cwd ?? tb.path) : tb.path)}</span>
+              <button
+                className="tab-close"
+                aria-label={`${t("cmd.dux.tab.close")} ${tabTitle(tb)}`}
+                title={t("cmd.dux.tab.close")}
+                onClick={() => closeTab(side, indexOfKey(side, tb.key))}
+              >
+                <X size={12} aria-hidden />
+              </button>
+            </div>
+            <div className="member-body">
+              <TabBody side={side} tab={tb} focused={tb.key === focusedKey} panelActive={panelActive} />
+            </div>
+          </div>
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
 export function Panel({ side }: { side: Side }) {
   const t = useT();
   const settings = useSettings((s) => s.settings);
@@ -195,14 +326,13 @@ export function Panel({ side }: { side: Side }) {
   const listing = tab.listing;
   const crumbs = pathCrumbs(tab.path);
   const showTree = useUi((s) => s.tree[side]);
-  const quick = useUi((s) => s.quickView === side);
   const busyText = tab.busy?.text ?? (tab.loading === "nav" ? t("status.loading") : null);
   const showLoading = useDelayed(busyText != null);
-  const showBar = useDelayed(tab.loading === "refresh" && !tab.busy, 300);
   const [quickMenu, setQuickMenu] = useState<{ x: number; y: number } | null>(null);
   const closeQuickMenu = useCallback(() => setQuickMenu(null), []);
   const gitBranch = useDecor((s) => (listing ? s.byListing[listing.id]?.git?.branch ?? null : null));
   const tabDrag = useTabDrag(side);
+  const entries = tabEntries(panel.tabs);
 
   return (
     <section className="panel" data-active={active || undefined} data-side={side} onMouseDown={() => setActiveSide(side)}>
@@ -232,39 +362,50 @@ export function Panel({ side }: { side: Side }) {
       {ui.tab_bar && (
         <div className="tab-bar">
         <div className="tab-strip" role="tablist" ref={tabDrag.strip} data-dragging={tabDrag.drag ? true : undefined}>
-          {panel.tabs.map((tb, i) => (
-            <div
-              key={tb.key}
-              role="tab"
-              aria-selected={i === panel.active}
-              className="tab"
-              data-on={i === panel.active || undefined}
-              title={safeName(tb.path)}
-              data-ended={tb.term?.state === "closed" || undefined}
-              data-dragging={tabDrag.drag?.from === i || undefined}
-              data-drop={tabDrag.dropMark(i, panel.tabs.length)}
-              style={tabDrag.drag?.from === i ? { transform: `translateX(${tabDrag.drag.dx}px)` } : undefined}
-              onPointerDown={(e) => tabDrag.start(e, i)}
-              onMouseDown={(e) => {
-                if (e.button === 1) closeTab(side, i);
-                else activateTab(side, i);
-              }}
-            >
-              <TabIcon tab={tb} label={t("status.loading")} />
-              <span className="tab-label">{safeName(tb.term?.title ?? (baseName(tb.path) || tb.path)) || "…"}</span>
-              {tb.locked && <Lock className="tab-lock" size={11} aria-label={t("tab.locked")} />}
-              {panel.tabs.length > 1 && (
-                <button
-                  className="tab-close"
-                  aria-label={t("cmd.dux.tab.close")}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onClick={() => closeTab(side, i)}
-                >
-                  <X size={12} aria-hidden />
-                </button>
-              )}
-            </div>
-          ))}
+          {entries.map((members, i) => {
+            const on = members.includes(panel.active);
+            const tb = panel.tabs[on ? panel.active : members[0]];
+            const grouped = members.length > 1;
+            return (
+              <div
+                key={panel.tabs[members[0]].key}
+                role="tab"
+                aria-selected={on}
+                className="tab"
+                data-on={on || undefined}
+                data-group={grouped || undefined}
+                title={members.map((m) => safeName(panel.tabs[m].path)).join("\n")}
+                data-ended={(!grouped && tb.term?.state === "closed") || undefined}
+                data-dragging={tabDrag.drag?.from === i || undefined}
+                data-drop={tabDrag.dropMark(i, entries.length)}
+                style={tabDrag.drag?.from === i ? { transform: `translateX(${tabDrag.drag.dx}px)` } : undefined}
+                onPointerDown={(e) => tabDrag.start(e, i)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) closeEntry(side, i);
+                  else activateEntry(side, i);
+                }}
+              >
+                {grouped ? (
+                  tb.split === "row" ? <Columns2 className="tab-icon" data-kind="group" size={14} aria-hidden /> : <Rows2 className="tab-icon" data-kind="group" size={14} aria-hidden />
+                ) : (
+                  <TabIcon tab={tb} label={t("status.loading")} />
+                )}
+                <span className="tab-label">{grouped ? members.map((m) => tabTitle(panel.tabs[m])).join(" · ") : tabTitle(tb)}</span>
+                {grouped && <span className="tab-count" aria-label={t("group.count", { count: members.length })}>{members.length}</span>}
+                {!grouped && tb.locked && <Lock className="tab-lock" size={11} aria-label={t("tab.locked")} />}
+                {panel.tabs.length > members.length && (
+                  <button
+                    className="tab-close"
+                    aria-label={t(grouped ? "cmd.dux.group.close" : "cmd.dux.tab.close")}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={() => closeEntry(side, i)}
+                  >
+                    <X size={12} aria-hidden />
+                  </button>
+                )}
+              </div>
+            );
+          })}
           <button className="tab-add" aria-label={t("cmd.dux.tab.new")} title={t("cmd.dux.tab.new")} onClick={() => addTab(side)}>
             <Plus size={14} aria-hidden />
           </button>
@@ -323,30 +464,11 @@ export function Panel({ side }: { side: Side }) {
       <div className="panel-main">
       {showTree && <TreeView side={side} path={tab.path} />}
       <div className="panel-body">
-        {tab.term ? (
-          <TermPane side={side} tab={tab} focused={active} />
-        ) : quick ? (
-          <QuickView source={side === "left" ? "right" : "left"} />
-        ) : tab.error ? (
-          <div className="panel-message" role="alert">
-            <p>{errorText(t, tab.error)}</p>
-            <p className="muted">{safeName(tab.path)}</p>
-            <div className="row-actions">
-              <button className="btn" onClick={() => void refresh(side)}>{t("error.retry")}</button>
-              <button className="btn" onClick={() => void goTo(side, roots?.home ?? "")}>{t("error.goHome")}</button>
-            </div>
-          </div>
-        ) : tab.view === "thumbs" && settings.panels.thumbnails ? (
-          <ThumbList side={side} tab={tab} active={active} />
-        ) : tab.view === "brief" ? (
-          <BriefList side={side} tab={tab} active={active} />
+        {tab.group != null ? (
+          <TabGroup side={side} tabs={panel.tabs} focusedKey={tab.key} panelActive={active} />
         ) : (
-          <FileList side={side} tab={tab} active={active} />
+          <TabBody side={side} tab={tab} focused panelActive={active} />
         )}
-        {!tab.term && !quick && !tab.error && listing?.total === 0 && !showLoading && <div className="panel-message empty muted">{t(tab.base ? "quick.noMatch" : "status.empty")}</div>}
-        {!quick && showLoading && busyText && <PanelLoading text={busyText} onCancel={tab.busy?.cancel} />}
-        {!quick && !showLoading && showBar && <PanelLoading text={t("status.loading")} bar />}
-        {!tab.term && !quick && <QuickBar side={side} tab={tab} />}
       </div>
       </div>
 

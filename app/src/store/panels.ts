@@ -11,6 +11,11 @@ export type ViewMode = "full" | "brief" | "thumbs";
 export const PAGE_SIZE = 200;
 
 /** Pestaña de terminal: no tiene listado; su shell vive en `features/term`. */
+export type GroupSplit = "row" | "column";
+
+/** Vistas como máximo en un grupo. */
+export const GROUP_MAX = 4;
+
 export interface TermMeta {
   title: string;
   remote: boolean;
@@ -55,6 +60,12 @@ export interface Tab {
   branch: boolean;
   /** Si no es `null`, la pestaña es una terminal abierta en `path`. */
   term: TermMeta | null;
+  /** Grupo de vistas divididas al que pertenece; sus miembros van seguidos en la lista de pestañas. */
+  group: number | null;
+  /** Orientación del grupo: `row` lado a lado, `column` una encima de otra (igual en todos sus miembros). */
+  split: GroupSplit;
+  /** Parte del espacio del grupo que ocupa esta vista. */
+  weight: number;
 }
 
 /** Cómo busca la búsqueda rápida: dónde casa el texto, si se resalta y si filtra el listado. */
@@ -88,6 +99,7 @@ function newTab(path: string): Tab {
     key: nextTabKey++, path, listing: null, loading: false, busy: null, error: null, cursor: 0,
     selected: new Set(), summary: EMPTY_SUMMARY, sort: p.sort, descending: p.descending,
     history: [], historyPos: -1, pagesVersion: 0, quick: "", base: null, quickOpts: null, columnSet: null, view: "full", locked: false, branch: false, term: null,
+    group: null, split: "row", weight: 1,
   };
 }
 
@@ -171,8 +183,12 @@ export function saveSession(): void {
   const files = (side: Side) => panels[side].tabs.filter((t) => t.path && (!t.term || keepTerms));
   const paths = (side: Side) => files(side).map(sessionEntry);
   const activeOf = (side: Side) => Math.max(0, files(side).indexOf(panels[side].tabs[panels[side].active]));
+  const groups = (side: Side) => files(side).map((t) => (t.group != null ? `${t.group}:${t.split}` : ""));
   updateSettings((d) => {
-    d.session = { left: paths("left"), right: paths("right"), left_active: activeOf("left"), right_active: activeOf("right") };
+    d.session = {
+      left: paths("left"), right: paths("right"), left_active: activeOf("left"), right_active: activeOf("right"),
+      left_groups: groups("left"), right_groups: groups("right"),
+    };
   });
 }
 
@@ -478,10 +494,24 @@ export function moveCursor(side: Side, delta: number): void {
 }
 
 const gridColumns: Record<Side, number> = { left: 1, right: 1 };
+/** Filas y columnas que muestra cada pestaña: en un grupo cada vista mide distinto y manda la enfocada. */
+const tabMetrics = new Map<number, { rows?: number; cols?: number }>();
 
-/** Columnas de la cuadrícula de miniaturas que se ven en el panel; las fija la propia vista. */
-export function setGridColumns(side: Side, columns: number): void {
-  gridColumns[side] = Math.max(1, columns);
+function isFocusedTab(side: Side, key: number | undefined): boolean {
+  return key == null || activeTab(side).key === key;
+}
+
+/** Columnas de la cuadrícula de miniaturas que se ven en la pestaña; las fija la propia vista. */
+export function setGridColumns(side: Side, columns: number, key?: number): void {
+  const cols = Math.max(1, columns);
+  if (key != null) tabMetrics.set(key, { ...tabMetrics.get(key), cols });
+  if (isFocusedTab(side, key)) gridColumns[side] = cols;
+}
+
+function applyMetrics(side: Side): void {
+  const m = tabMetrics.get(activeTab(side).key);
+  if (m?.cols) gridColumns[side] = m.cols;
+  if (m?.rows) setVisibleRows(side, m.rows);
 }
 
 /** Arriba y abajo: una fila; en la vista de miniaturas, una fila de la cuadrícula. */
@@ -574,7 +604,9 @@ export function setActiveSide(side: Side): void {
   if (usePanels.getState().activeSide !== side) usePanels.setState({ activeSide: side });
 }
 
-export function setVisibleRows(side: Side, rows: number): void {
+export function setVisibleRows(side: Side, rows: number, key?: number): void {
+  if (key != null) tabMetrics.set(key, { ...tabMetrics.get(key), rows });
+  if (!isFocusedTab(side, key)) return;
   usePanels.setState((s) =>
     s.panels[side].visibleRows === rows ? s : { panels: { ...s.panels, [side]: { ...s.panels[side], visibleRows: rows } } },
   );
@@ -602,23 +634,73 @@ export function toggleTabLock(side: Side): void {
   patchTab(side, tab.key, { locked: !tab.locked });
 }
 
-export function moveTab(side: Side, delta: number): void {
-  const panel = usePanels.getState().panels[side];
-  reorderTab(side, panel.active, panel.active + delta);
+/** Entradas de la tira de pestañas: cada pestaña suelta es una y un grupo de vistas divididas es una sola. */
+export function tabEntries(tabs: readonly Tab[]): number[][] {
+  const out: number[][] = [];
+  tabs.forEach((t, i) => {
+    const last = out[out.length - 1];
+    if (t.group != null && last && tabs[last[0]].group === t.group) last.push(i);
+    else out.push([i]);
+  });
+  return out;
 }
 
-/** Lleva la pestaña `from` a la posición `to` del mismo panel; la pestaña activa sigue siendo la misma. */
+export function moveTab(side: Side, delta: number): void {
+  const panel = usePanels.getState().panels[side];
+  const at = tabEntries(panel.tabs).findIndex((e) => e.includes(panel.active));
+  reorderTab(side, at, at + delta);
+}
+
+/** Lleva la entrada `from` de la tira (pestaña o grupo entero) a la posición `to`; la pestaña activa sigue siendo la misma. */
 export function reorderTab(side: Side, from: number, to: number): void {
   usePanels.setState((s) => {
     const panel = s.panels[side];
-    const n = panel.tabs.length;
+    const blocks = tabEntries(panel.tabs).map((e) => e.map((i) => panel.tabs[i]));
+    const n = blocks.length;
     if (from === to || from < 0 || from >= n || to < 0 || to >= n) return s;
     const activeKey = panel.tabs[panel.active]?.key;
-    const tabs = [...panel.tabs];
-    const [moved] = tabs.splice(from, 1);
-    tabs.splice(to, 0, moved);
+    const [moved] = blocks.splice(from, 1);
+    blocks.splice(to, 0, moved);
+    const tabs = blocks.flat();
     const active = Math.max(0, tabs.findIndex((tb) => tb.key === activeKey));
     return { panels: { ...s.panels, [side]: { ...panel, tabs, active } } };
+  });
+  saveSession();
+}
+
+let nextGroup = 1;
+
+/** Número para un grupo nuevo de vistas divididas. */
+export function newGroupId(): number {
+  return nextGroup++;
+}
+
+/** Deja como pestañas sueltas los grupos de una sola vista o con miembros separados en la lista. */
+export function normalizeGroups(tabs: Tab[]): Tab[] {
+  const count = new Map<number, number>();
+  const runs = new Map<number, number>();
+  tabs.forEach((t, i) => {
+    if (t.group == null) return;
+    count.set(t.group, (count.get(t.group) ?? 0) + 1);
+    if (i === 0 || tabs[i - 1].group !== t.group) runs.set(t.group, (runs.get(t.group) ?? 0) + 1);
+  });
+  return tabs.map((t) => (t.group != null && ((count.get(t.group) ?? 0) < 2 || (runs.get(t.group) ?? 0) > 1) ? { ...t, group: null, weight: 1 } : t));
+}
+
+/** Cambia el reparto de espacio entre las vistas de un grupo. */
+export function setTabWeights(side: Side, weights: ReadonlyMap<number, number>): void {
+  usePanels.setState((s) => {
+    const panel = s.panels[side];
+    const tabs = panel.tabs.map((t) => (weights.has(t.key) ? { ...t, weight: weights.get(t.key)! } : t));
+    return { panels: { ...s.panels, [side]: { ...panel, tabs } } };
+  });
+}
+
+/** Transforma las pestañas del panel y deja como sueltos los grupos que se queden con una sola vista. */
+export function patchTabs(side: Side, map: (t: Tab) => Tab): void {
+  usePanels.setState((s) => {
+    const panel = s.panels[side];
+    return { panels: { ...s.panels, [side]: { ...panel, tabs: normalizeGroups(panel.tabs.map(map)) } } };
   });
 }
 
@@ -640,8 +722,13 @@ export function closeTab(side: Side, index?: number): void {
     api.listClose(l.id).catch(() => undefined);
   }
   seq.delete(closing.key);
-  const tabs = panel.tabs.filter((_, j) => j !== i);
-  const active = Math.min(i < panel.active ? panel.active - 1 : panel.active, tabs.length - 1);
+  tabMetrics.delete(closing.key);
+  const tabs = normalizeGroups(panel.tabs.filter((_, j) => j !== i));
+  let active = Math.min(i < panel.active ? panel.active - 1 : panel.active, tabs.length - 1);
+  if (i === panel.active && closing.group != null) {
+    const sibling = [i - 1, i].find((j) => j >= 0 && j < tabs.length && panel.tabs[j < i ? j : j + 1]?.group === closing.group);
+    if (sibling != null) active = sibling;
+  }
   usePanels.setState((s) => ({ panels: { ...s.panels, [side]: { ...panel, tabs, active } } }));
   activateTab(side, active);
 }
@@ -669,12 +756,39 @@ export function patchTerm(key: number, patch: Partial<TermMeta>): void {
   if ("cwd" in patch) saveSession();
 }
 
+/** Última vista enfocada de cada grupo: al volver al grupo desde la tira se enfoca esa. */
+const groupFocus = new Map<number, number>();
+
+/** Activa la entrada `entry` de la tira: la pestaña, o la última vista enfocada de su grupo. */
+export function activateEntry(side: Side, entry: number): void {
+  const panel = usePanels.getState().panels[side];
+  const members = tabEntries(panel.tabs)[entry];
+  if (!members) return;
+  if (members.includes(panel.active)) return activateTab(side, panel.active);
+  const head = panel.tabs[members[0]];
+  const remembered = head.group != null ? members.find((i) => panel.tabs[i].key === groupFocus.get(head.group!)) : undefined;
+  activateTab(side, remembered ?? members[0]);
+}
+
+/** Cierra una entrada de la tira: la pestaña o todas las vistas de su grupo. */
+export function closeEntry(side: Side, entry: number): void {
+  const members = tabEntries(usePanels.getState().panels[side].tabs)[entry];
+  for (const i of [...(members ?? [])].reverse()) closeTab(side, i);
+}
+
 export function activateTab(side: Side, index: number): void {
   const panel = usePanels.getState().panels[side];
   const n = panel.tabs.length;
   const active = ((index % n) + n) % n;
   usePanels.setState((s) => ({ panels: { ...s.panels, [side]: { ...s.panels[side], active } } }));
   const tab = panel.tabs[active];
+  if (tab.group != null) {
+    groupFocus.set(tab.group, tab.key);
+    for (const m of panel.tabs) {
+      if (m.group === tab.group && m.key !== tab.key && !m.term && !m.listing && !m.loading) void navigate(side, m.key, { path: m.path });
+    }
+  }
+  applyMetrics(side);
   if (!tab.term && !tab.listing && !tab.loading) void navigate(side, tab.key, { path: tab.path }, { history: "push" });
   saveSession();
   syncWatch();
@@ -821,24 +935,43 @@ export async function initPanels(): Promise<void> {
     const title = baseName(path.replace(/[/\\]+$/, "")) || path;
     return { ...newTab(path), term: { title, remote: !!authorityOf(path), state: "starting", cwd: path } };
   };
-  const build = (paths: string[], active: number): PanelState => {
+  const ids = new Map<string, number>();
+  const build = (paths: string[], active: number, groups: string[]): PanelState => {
     const want = restore && paths.length ? paths : [roots.home];
     const at = Math.min(active, want.length - 1);
-    const tabs: Tab[] = [];
+    let tabs: Tab[] = [];
     let current = 0;
     want.forEach((entry, i) => {
       const tab = restored(entry);
       if (!tab) return;
       if (i === at) current = tabs.length;
+      const m = restore && paths.length ? /^(\d+):(row|column)$/.exec(groups[i] ?? "") : null;
+      if (m) {
+        const id = ids.get(m[1]) ?? newGroupId();
+        ids.set(m[1], id);
+        tab.group = id;
+        tab.split = m[2] as GroupSplit;
+      }
       tabs.push(tab);
     });
     if (tabs.length === 0) tabs.push(newTab(roots.home));
+    tabs = normalizeGroups(tabs);
     return { tabs, active: current, visibleRows: 20 };
   };
   usePanels.setState({
     roots,
-    panels: { left: build(session.left, session.left_active), right: build(session.right, session.right_active) },
+    panels: {
+      left: build(session.left, session.left_active, session.left_groups ?? []),
+      right: build(session.right, session.right_active, session.right_groups ?? []),
+    },
   });
+  for (const side of ["left", "right"] as Side[]) {
+    const p = usePanels.getState().panels[side];
+    const focused = p.tabs[p.active];
+    for (const t of p.tabs) {
+      if (focused.group != null && t.group === focused.group && !t.term && t.key !== focused.key) void navigate(side, t.key, { path: t.path });
+    }
+  }
   api.onChanged(onFoldersChanged);
   for (const side of ["left", "right"] as Side[]) {
     const tab = activeTab(side);

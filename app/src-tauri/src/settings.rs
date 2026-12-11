@@ -319,6 +319,9 @@ pub struct Session {
     pub right: Vec<String>,
     pub left_active: usize,
     pub right_active: usize,
+    /// Por cada pestaña de `left`, `""` o `<grupo>:<row|column>` si forma parte de un grupo de vistas divididas.
+    pub left_groups: Vec<String>,
+    pub right_groups: Vec<String>,
 }
 
 impl Default for Settings {
@@ -564,12 +567,26 @@ impl Settings {
             r.counter_digits = r.counter_digits.clamp(1, 20);
             !r.name.is_empty() && names.insert(r.name.to_lowercase())
         });
-        for tabs in [&mut self.session.left, &mut self.session.right] {
-            tabs.truncate(32);
-            tabs.retain(|t| !t.is_empty() && t.len() <= 4096);
+        let s = &mut self.session;
+        for (tabs, groups) in [(&mut s.left, &mut s.left_groups), (&mut s.right, &mut s.right_groups)] {
+            groups.resize(tabs.len(), String::new());
+            let (kept, marks): (Vec<String>, Vec<String>) = tabs
+                .drain(..)
+                .zip(groups.drain(..))
+                .take(32)
+                .filter(|(t, _)| !t.is_empty() && t.len() <= 4096)
+                .map(|(t, g)| (t, if valid_group_mark(&g) { g } else { String::new() }))
+                .unzip();
+            *tabs = kept;
+            *groups = if marks.iter().all(String::is_empty) { Vec::new() } else { marks };
         }
         self
     }
+}
+
+/// Marca de grupo de una pestaña guardada: `<número>:row` o `<número>:column`.
+fn valid_group_mark(mark: &str) -> bool {
+    mark.split_once(':').is_some_and(|(id, dir)| (1..=9).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()) && matches!(dir, "row" | "column"))
 }
 
 pub fn load(path: &Path) -> Settings {
@@ -610,6 +627,18 @@ mod tests {
         save(&path, &s).unwrap();
         assert_eq!(load(&path), s);
         assert!(!path.with_extension("toml.tmp").exists());
+    }
+
+    #[test]
+    fn grupos_de_la_sesion_siguen_alineados_con_sus_pestanas() {
+        let mut s = Settings::default();
+        s.session.left = vec!["/a".into(), "".into(), "/b".into(), "/c".into()];
+        s.session.left_groups = vec!["1:row".into(), "1:row".into(), "1:row".into(), "x:diag".into()];
+        s.session.right = vec!["/r".into()];
+        let s = s.normalized();
+        assert_eq!(s.session.left, vec!["/a", "/b", "/c"]);
+        assert_eq!(s.session.left_groups, vec!["1:row", "1:row", ""]);
+        assert!(s.session.right_groups.is_empty());
     }
 
     #[test]

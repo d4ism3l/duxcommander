@@ -51,13 +51,13 @@ export function BriefList({ side, tab, active }: Props) {
     const update = () => {
       const r = Math.max(1, Math.floor(el.clientHeight / rowHeight));
       setRows(r);
-      setVisibleRows(side, r);
+      setVisibleRows(side, r, tab.key);
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [side, rowHeight]);
+  }, [side, tab.key, rowHeight]);
 
   const items = virtualizer.getVirtualItems();
   const firstRow = (items[0]?.index ?? 0) * rows;
