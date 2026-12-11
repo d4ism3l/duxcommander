@@ -5,7 +5,7 @@ import { api, isTauri } from "./ipc";
 import { openOpDialog, startJob, startUndo, targetsOf, useOps } from "./store/ops";
 import { PALETTES } from "./palettes";
 import {
-  activateTab, activeTab, addTab, closeTab, entryIndexOfRow, getEntry, goHistory, goParent, goTo, makeDir, moveCursor, moveCursorColumn, setView, selectSameExt, saveSelection, restoreSelection, saveSelectionFile, loadSelectionFile, selectionFileDir, toggleTabLock, moveTab, toggleBranch, openRow, other,
+  activateTab, activeTab, addTab, closeTab, entryIndexOfRow, getEntry, goHistory, goParent, goTo, makeDir, moveCursor, moveCursorColumn, moveCursorRow, setView, selectSameExt, saveSelection, restoreSelection, saveSelectionFile, loadSelectionFile, selectionFileDir, toggleTabLock, moveTab, toggleBranch, openRow, other,
   navigate, refresh, rowCount, selectAll, selectByMask, setActiveSide, setCursor, setSort, swapPanels, targetEqualsSource,
   toggleSelectRow, usePanels,
 } from "./store/panels";
@@ -347,8 +347,8 @@ function nextPalette(): void {
 }
 
 export const COMMANDS: Command[] = [
-  { id: "dux.cursor.up", keys: ["Up"], internal: true, run: () => moveCursor(side(), -1) },
-  { id: "dux.cursor.down", keys: ["Down"], internal: true, run: () => moveCursor(side(), 1) },
+  { id: "dux.cursor.up", keys: ["Up"], internal: true, run: () => moveCursorRow(side(), -1) },
+  { id: "dux.cursor.down", keys: ["Down"], internal: true, run: () => moveCursorRow(side(), 1) },
   { id: "dux.cursor.pageUp", keys: ["PageUp"], internal: true, run: () => moveCursor(side(), -visible()) },
   { id: "dux.cursor.pageDown", keys: ["PageDown"], internal: true, run: () => moveCursor(side(), visible()) },
   { id: "dux.cursor.left", keys: ["Left"], internal: true, run: () => moveCursorColumn(side(), -1) },
@@ -439,6 +439,7 @@ export const COMMANDS: Command[] = [
     id: "dux.view.quick", keys: ["Ctrl+Q"],
     run: () => useUi.setState((u) => ({ quickView: u.quickView ? null : other(side()) })),
   },
+  { id: "dux.tab.list", keys: ["Ctrl+Shift+Space"], run: () => useUi.setState({ openMenu: `tabs-${side()}` }) },
   { id: "dux.tab.moveLeft", keys: ["Ctrl+Shift+PageUp"], run: () => moveTab(side(), -1) },
   { id: "dux.tab.moveRight", keys: ["Ctrl+Shift+PageDown"], run: () => moveTab(side(), 1) },
 
@@ -486,6 +487,13 @@ export const COMMANDS: Command[] = [
 
   { id: "dux.view.brief", keys: ["Ctrl+F1"], run: () => setView(side(), "brief") },
   { id: "dux.view.full", keys: ["Ctrl+F2"], run: () => setView(side(), "full") },
+  {
+    id: "dux.view.thumbs", keys: ["Ctrl+Shift+F1"],
+    run: () => {
+      if (useSettings.getState().settings.panels.thumbnails) setView(side(), "thumbs");
+      else toast(currentT()("view.thumbsOff"));
+    },
+  },
   {
     id: "dux.view.tree", keys: ["Ctrl+F8"],
     run: () => {
@@ -586,10 +594,10 @@ export const MENUS: MenuDef[] = [
     id: "commands", title: "menu.commands",
     items: ["dux.search.files", "dux.tools.multiRename", "dux.tools.syncDirs", "dux.tools.compareDirs", "dux.tools.diff", null, "dux.tools.checksumCreate", "dux.tools.checksumVerify", "dux.tools.split", "dux.tools.join", "dux.tools.encode", "dux.tools.decode", "dux.tools.diskUsage", "dux.tools.organize", null, "dux.nav.back", "dux.nav.forward", "dux.nav.parent", "dux.nav.home", "dux.nav.root", "dux.nav.editPath", "dux.nav.favorites", "dux.nav.recent", "dux.shelf.show", null, "dux.view.swapPanels", "dux.view.targetEqualsSource", "dux.app.palette"],
   },
-  { id: "net", title: "menu.net", items: ["dux.remote.menu", null, "dux.ssh.connect", "dux.ssh.catalog", "dux.ssh.keys", "dux.ssh.authorized", null, "dux.term.new", "dux.term.toggle", "dux.term.close", null, "dux.ftp.connect", null, "dux.link.send"] },
+  { id: "net", title: "menu.net", items: ["dux.remote.menu", null, "dux.ssh.connect", "dux.ssh.catalog", "dux.ssh.keys", "dux.ssh.authorized", null, "dux.term.new", "dux.term.newLocal", "dux.term.toggle", "dux.term.close", null, "dux.ftp.connect", null, "dux.link.send"] },
   {
     id: "view", title: "menu.view",
-    items: ["dux.view.brief", "dux.view.full", "dux.view.tree", "dux.view.branch", "dux.view.quick", "dux.view.columns", null, "dux.sort.name", "dux.sort.ext", "dux.sort.date", "dux.sort.size", null, "dux.view.refresh", "dux.view.toggleHidden", "dux.view.toggleLayout", null, "dux.tab.new", "dux.tab.close", "dux.tab.next", "dux.tab.prev", "dux.tab.lock", "dux.tab.moveLeft", "dux.tab.moveRight"],
+    items: ["dux.view.brief", "dux.view.full", "dux.view.thumbs", "dux.view.tree", "dux.view.branch", "dux.view.quick", "dux.view.columns", null, "dux.sort.name", "dux.sort.ext", "dux.sort.date", "dux.sort.size", null, "dux.view.refresh", "dux.view.toggleHidden", "dux.view.toggleLayout", null, "dux.tab.new", "dux.tab.close", "dux.tab.next", "dux.tab.prev", "dux.tab.lock", "dux.tab.list", "dux.tab.moveLeft", "dux.tab.moveRight"],
   },
   { id: "config", title: "menu.config", items: ["dux.app.settings", "dux.view.columns", "dux.user.editButtons", "dux.user.editMenu", null, "dux.backup.export", "dux.backup.restore", null, "dux.theme.toggle", "dux.theme.nextPalette"] },
   { id: "help", title: "menu.help", items: ["dux.app.palette", "dux.app.about"] },

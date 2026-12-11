@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { moveTab, reorderTab, usePanels, type Tab } from "./panels";
+import { moveCursorColumn, moveCursorRow, moveTab, reorderTab, setGridColumns, usePanels, type Tab } from "./panels";
 
 function setTabs(keys: number[], active: number): void {
   usePanels.setState((s) => ({
@@ -33,5 +33,23 @@ describe("reordenar pestañas", () => {
     expect(order()).toEqual({ keys: [2, 1, 3], activeKey: 1 });
     moveTab("left", -5);
     expect(order()).toEqual({ keys: [2, 1, 3], activeKey: 1 });
+  });
+});
+
+describe("cursor en la vista de miniaturas", () => {
+  it("arriba y abajo saltan una fila de la cuadrícula; los lados, una casilla", () => {
+    usePanels.setState((s) => ({
+      panels: { ...s.panels, left: { ...s.panels.left, active: 0, tabs: [{ ...s.panels.left.tabs[0], view: "thumbs", cursor: 0, listing: { id: 1, total: 20 } } as unknown as Tab] } },
+    }));
+    const cursor = () => usePanels.getState().panels.left.tabs[0].cursor;
+    setGridColumns("left", 4);
+    moveCursorRow("left", 1);
+    expect(cursor()).toBe(4);
+    moveCursorColumn("left", 1);
+    expect(cursor()).toBe(5);
+    moveCursorRow("left", -1);
+    expect(cursor()).toBe(1);
+    moveCursorColumn("left", -1);
+    expect(cursor()).toBe(0);
   });
 });

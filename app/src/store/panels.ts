@@ -7,7 +7,7 @@ import { authorityOf, autoReconnects, cancelReconnect, markConnected, reconnect,
 import { currentT, updateSettings, useSettings } from "./settings";
 
 export type Side = "left" | "right";
-export type ViewMode = "full" | "brief";
+export type ViewMode = "full" | "brief" | "thumbs";
 export const PAGE_SIZE = 200;
 
 /** Pestaña de terminal: no tiene listado; su shell vive en `features/term`. */
@@ -477,9 +477,26 @@ export function moveCursor(side: Side, delta: number): void {
   setCursor(side, activeTab(side).cursor + delta);
 }
 
-/** En vista breve las flechas laterales saltan una columna entera. */
+const gridColumns: Record<Side, number> = { left: 1, right: 1 };
+
+/** Columnas de la cuadrícula de miniaturas que se ven en el panel; las fija la propia vista. */
+export function setGridColumns(side: Side, columns: number): void {
+  gridColumns[side] = Math.max(1, columns);
+}
+
+/** Arriba y abajo: una fila; en la vista de miniaturas, una fila de la cuadrícula. */
+export function moveCursorRow(side: Side, delta: number): void {
+  const tab = activeTab(side);
+  setCursor(side, tab.cursor + (tab.view === "thumbs" ? delta * gridColumns[side] : delta));
+}
+
+/** En vista breve las flechas laterales saltan una columna entera; en miniaturas, una casilla. */
 export function moveCursorColumn(side: Side, delta: number): void {
   const tab = activeTab(side);
+  if (tab.view === "thumbs") {
+    setCursor(side, tab.cursor + delta);
+    return;
+  }
   if (tab.view !== "brief") return;
   const rows = usePanels.getState().panels[side].visibleRows;
   setCursor(side, tab.cursor + delta * rows);

@@ -17,6 +17,7 @@ mod organize;
 mod remote;
 mod sshkeys;
 mod term;
+mod thumbs;
 mod usercmd;
 mod view;
 
@@ -1004,6 +1005,34 @@ async fn dux_backup_restore(app: AppHandle, path: String, passphrase: Option<Str
     .await
 }
 
+/// Fichero local de la entrada que pide una URL `thumb://localhost/<listado>/<índice>`.
+fn thumb_target(app: &AppHandle, raw_path: &str) -> Result<PathBuf, u16> {
+    let decoded = percent_encoding::percent_decode_str(raw_path).decode_utf8_lossy();
+    let mut parts = decoded.trim_matches('/').split('/');
+    let id: u64 = parts.next().and_then(|v| v.parse().ok()).ok_or(400u16)?;
+    let index: usize = parts.next().and_then(|v| v.parse().ok()).ok_or(400u16)?;
+    let listing = app.state::<Listings>().get(id).map_err(|_| 404u16)?;
+    if !listing.is_local() {
+        return Err(404);
+    }
+    match listing::child_path(&listing, index) {
+        Ok((path, false)) => Ok(path),
+        _ => Err(404),
+    }
+}
+
+fn thumb_response(result: Result<Vec<u8>, u16>) -> tauri::http::Response<Vec<u8>> {
+    let builder = tauri::http::Response::builder();
+    match result {
+        Ok(png) => builder
+            .header(tauri::http::header::CONTENT_TYPE, "image/png")
+            .header(tauri::http::header::CACHE_CONTROL, "max-age=31536000, immutable")
+            .body(png),
+        Err(code) => builder.status(code).header(tauri::http::header::CACHE_CONTROL, "no-store").body(Vec::new()),
+    }
+    .unwrap_or_default()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1018,7 +1047,21 @@ pub fn run() {
         .manage(Arc::new(usage::Usage::default()))
         .manage(Arc::new(remote::Remotes::default()))
         .manage(Arc::new(term::Terms::default()))
+        .register_asynchronous_uri_scheme_protocol("thumb", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let query = request.uri().query().unwrap_or("").to_owned();
+            let reply: thumbs::Reply = Box::new(move |result| responder.respond(thumb_response(result)));
+            match thumb_target(&app, request.uri().path()) {
+                Ok(path) => app.state::<Arc<thumbs::Thumbs>>().request(path, thumbs::parse_opts(&query), reply),
+                Err(code) => reply(Err(code)),
+            }
+        })
         .setup(|app| {
+            let thumb_cache = match dirs::portable_root() {
+                Some(_) => dirs::cache_dir(app.handle()).ok().map(|d| d.join("thumbnails")),
+                None => Some(thumbs::shared_cache_root(&roots::home_dir())),
+            };
+            app.manage(thumbs::Thumbs::new(thumb_cache));
             app.manage(watch::Watcher::new(app.handle().clone()));
             app.manage(extras::Extras::load(dirs::data_dir(app.handle())));
             let own = [dirs::config_dir(app.handle()).ok(), dirs::data_dir(app.handle()), dirs::cache_dir(app.handle()).ok()].into_iter().flatten().collect();

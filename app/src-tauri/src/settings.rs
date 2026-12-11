@@ -222,6 +222,16 @@ pub struct Panels {
     pub show_parent_row: bool,
     /// Estado de Git junto a cada nombre, si la carpeta está en un repositorio.
     pub show_git: bool,
+    /// Vista de miniaturas disponible (Ctrl+Shift+F1). Desactivada no se genera ninguna miniatura.
+    pub thumbnails: bool,
+    /// Lado de la miniatura en píxeles.
+    pub thumb_size: u32,
+    /// Vídeo y otros formatos con los generadores del sistema (`/usr/share/thumbnailers`, `ffmpeg`).
+    pub thumb_external: bool,
+    /// Leer y guardar en la caché de miniaturas del escritorio (`~/.cache/thumbnails`).
+    pub thumb_cache: bool,
+    /// Imágenes más grandes que esto (MB) no se decodifican dentro de la aplicación.
+    pub thumb_max_mb: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -371,6 +381,11 @@ impl Default for Panels {
             date_format: "iso".into(),
             show_parent_row: true,
             show_git: true,
+            thumbnails: false,
+            thumb_size: 128,
+            thumb_external: true,
+            thumb_cache: true,
+            thumb_max_mb: 50,
         }
     }
 }
@@ -472,6 +487,8 @@ impl Settings {
         one_of(&mut p.sort, &["name", "ext", "size", "date"], &d.panels.sort);
         one_of(&mut p.size_format, &["short", "bytes"], &d.panels.size_format);
         one_of(&mut p.date_format, &["iso", "locale", "relative"], &d.panels.date_format);
+        p.thumb_size = p.thumb_size.clamp(64, 256);
+        p.thumb_max_mb = p.thumb_max_mb.clamp(1, 1024);
 
         one_of(&mut self.interface.language, &["es", "en"], &d.interface.language);
         one_of(&mut self.behavior.quick_search, &["typing", "ctrl_alt", "off"], &d.behavior.quick_search);

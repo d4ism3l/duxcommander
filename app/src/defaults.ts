@@ -33,6 +33,11 @@ export const DEFAULT_SETTINGS: Settings = {
     date_format: "iso",
     show_parent_row: true,
     show_git: true,
+    thumbnails: false,
+    thumb_size: 128,
+    thumb_external: true,
+    thumb_cache: true,
+    thumb_max_mb: 50,
   },
   interface: {
     language: "es",

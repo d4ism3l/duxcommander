@@ -37,6 +37,10 @@ notify = "8"
 tauri-plugin-clipboard-manager = "2"
 age = { version = "0.13", features = ["ssh"] }
 sha2 = "0.10"
+md-5 = "0.10"
+crc32fast = "1"
+percent-encoding = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 
 [dev-dependencies]
 tempfile = "3"

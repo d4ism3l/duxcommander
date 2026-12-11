@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Columns2, Command as CommandIcon, Eye, EyeOff, FolderPlus,
-  Home, Moon, Palette, RefreshCw, Search, Settings as SettingsIcon, SquareTerminal, Sun, type LucideIcon,
+  Home, Moon, Palette, RefreshCw, Search, Settings as SettingsIcon, SquareTerminal, Sun, Terminal, type LucideIcon,
 } from "lucide-react";
 import { safeName } from "../format";
 
@@ -177,6 +177,7 @@ export function Toolbar() {
       <span className="tool-sep" />
       <ToolButton id="dux.search.files" icon={Search} />
       <ToolButton id="dux.term.new" icon={SquareTerminal} />
+      <ToolButton id="dux.term.newLocal" icon={Terminal} />
       <RemoteMenu />
       <UserButtons />
       <span className="tool-spacer" />

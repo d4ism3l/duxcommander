@@ -1,7 +1,7 @@
-import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, Folder, FolderArchive, GitBranch, Globe, HardDrive, Home, Lock, Plus, SquareTerminal, Usb, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { ChevronRight, Folder, FolderArchive, GitBranch, Globe, HardDrive, Home, Lock, Plus, SquareTerminal, Terminal, Usb, X, List } from "lucide-react";
 
-import { newTerminal, TermPane } from "../features/term";
+import { newLocalTerminal, newTerminal, TermPane } from "../features/term";
 
 import { errorText } from "../errors";
 import { formatSize, baseName, isRemotePath, pathCrumbs, safeName } from "../format";
@@ -12,6 +12,7 @@ import { localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
 import { useDecor } from "../store/decor";
 import { BriefList } from "./BriefList";
+import { ThumbList } from "./ThumbList";
 import { TreeView } from "./TreeView";
 import { QuickView } from "./QuickView";
 import { FileList } from "./FileList";
@@ -26,6 +27,88 @@ function TabIcon({ tab, label }: { tab: Tab; label: string }) {
   if (tab.listing?.archive) return <FolderArchive className="tab-icon" data-kind="archive" size={14} aria-hidden />;
   if (tab.listing?.remote || isRemotePath(tab.path)) return <Globe className="tab-icon" data-kind="remote" size={14} aria-hidden />;
   return <Folder className="tab-icon" size={14} aria-hidden />;
+}
+
+/** Botón al final de la tira de pestañas: lista todas las pestañas abiertas en este lado para saltar a cualquiera o cerrarla. */
+function TabListMenu({ side }: { side: Side }) {
+  const t = useT();
+  const tabs = usePanels((s) => s.panels[side].tabs);
+  const current = usePanels((s) => s.panels[side].active);
+  const menu = `tabs-${side}`;
+  const open = useUi((s) => s.openMenu === menu);
+  const ref = useRef<HTMLDivElement>(null);
+  const close = () => useUi.setState({ openMenu: null });
+
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) useUi.setState({ openMenu: null });
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") useUi.setState({ openMenu: null });
+    };
+    window.addEventListener("mousedown", outside);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("mousedown", outside);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+
+  const title = t("tabs.list", { count: tabs.length });
+  return (
+    <div className="menu tab-list" ref={ref}>
+      <button
+        type="button"
+        className="tab-add tab-list-btn"
+        title={title}
+        aria-label={title}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        data-on={open || undefined}
+        onClick={() => useUi.setState({ openMenu: open ? null : menu })}
+      >
+        <List size={14} aria-hidden />
+        <span className="tab-list-count">{tabs.length}</span>
+      </button>
+      {open && (
+        <div className="menu-popup remote-popup tab-list-popup" role="menu" aria-label={title}>
+          <div className="menu-group">{title}</div>
+          {tabs.map((tb, i) => (
+            <div key={tb.key} className="remote-menu-row" data-on={i === current || undefined}>
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                onClick={() => {
+                  close();
+                  setActiveSide(side);
+                  activateTab(side, i);
+                }}
+              >
+                <TabIcon tab={tb} label={t("status.loading")} />
+                <span className="remote-text">
+                  <span className="remote-name">{safeName(tb.term?.title ?? (baseName(tb.path) || tb.path)) || "…"}</span>
+                  <span className="remote-sub">{safeName(tb.term ? (tb.term.cwd ?? tb.path) : tb.path)}</span>
+                </span>
+              </button>
+              {tabs.length > 1 && (
+                <button
+                  type="button"
+                  className="btn ghost icon"
+                  title={t("cmd.dux.tab.close")}
+                  aria-label={`${t("cmd.dux.tab.close")} ${safeName(tb.path)}`}
+                  onClick={() => closeTab(side, i)}
+                >
+                  <X size={14} aria-hidden />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** Hueco (0..n) de la tira de pestañas donde caería un puntero en la coordenada `x` del contenido de la tira. */
@@ -147,6 +230,7 @@ export function Panel({ side }: { side: Side }) {
       )}
 
       {ui.tab_bar && (
+        <div className="tab-bar">
         <div className="tab-strip" role="tablist" ref={tabDrag.strip} data-dragging={tabDrag.drag ? true : undefined}>
           {panel.tabs.map((tb, i) => (
             <div
@@ -195,6 +279,21 @@ export function Panel({ side }: { side: Side }) {
           >
             <SquareTerminal size={14} aria-hidden />
           </button>
+          {(tab.listing?.remote || tab.term?.remote) && (
+            <button
+              className="tab-add"
+              aria-label={t("cmd.dux.term.newLocal")}
+              title={`${t("cmd.dux.term.newLocal")} (Alt+Shift+T)`}
+              onClick={() => {
+                setActiveSide(side);
+                newLocalTerminal();
+              }}
+            >
+              <Terminal size={14} aria-hidden />
+            </button>
+          )}
+        </div>
+        <TabListMenu side={side} />
         </div>
       )}
 
@@ -237,6 +336,8 @@ export function Panel({ side }: { side: Side }) {
               <button className="btn" onClick={() => void goTo(side, roots?.home ?? "")}>{t("error.goHome")}</button>
             </div>
           </div>
+        ) : tab.view === "thumbs" && settings.panels.thumbnails ? (
+          <ThumbList side={side} tab={tab} active={active} />
         ) : tab.view === "brief" ? (
           <BriefList side={side} tab={tab} active={active} />
         ) : (

@@ -290,6 +290,11 @@ export interface Settings {
     date_format: "iso" | "locale" | "relative";
     show_parent_row: boolean;
     show_git: boolean;
+    thumbnails: boolean;
+    thumb_size: number;
+    thumb_external: boolean;
+    thumb_cache: boolean;
+    thumb_max_mb: number;
   };
   interface: {
     language: "es" | "en";
