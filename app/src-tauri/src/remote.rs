@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dux_ssh::catalog::{AuthMethod, Catalog, Connection};
+use dux_ssh::catalog::{AuthMethod, Catalog, Connection, ConnectionOptions};
 use dux_ssh::client::{ConnectOptions, HostKeyDecision, HostKeyPrompt, Hop, InteractivePrompt, Prompter, Session, Target};
 use dux_ssh::secrets::Secret;
 use dux_ssh::sftp::SftpVfs;
@@ -152,7 +152,7 @@ impl Remotes {
             .lock()
             .unwrap()
             .values()
-            .map(|c| ConnInfo { authority: c.authority.clone(), label: c.label.clone(), home: c.virtual_path(&c.home), closed: c.is_closed() })
+            .map(|c| ConnInfo { authority: c.authority.clone(), label: c.label.clone(), home: c.virtual_path(&c.home), closed: c.is_closed(), forward_agent_auto: false })
             .collect();
         out.sort_by(|a, b| a.label.cmp(&b.label));
         out
@@ -187,11 +187,15 @@ impl Remotes {
     pub fn connect_ssh(self: &Arc<Self>, app: &AppHandle, catalog: &Catalog, id: &str) -> Result<ConnInfo, String> {
         let resolved = catalog.resolve(id).map_err(|e| e.code())?;
         let conn = catalog.get(id).ok_or("catalog_not_found")?.clone();
-        let authority = if conn.port == 22 { format!("sftp://{}@{}", conn.user, conn.host) } else { format!("sftp://{}@{}:{}", conn.user, conn.host, conn.port) };
+        let authority = ssh_authority(&conn);
         if let Ok(existing) = self.get(&authority) {
-            return Ok(ConnInfo { authority, label: existing.label.clone(), home: existing.virtual_path(&existing.home), closed: false });
+            return Ok(ConnInfo { authority, label: existing.label.clone(), home: existing.virtual_path(&existing.home), closed: false, forward_agent_auto: false });
         }
-        let target = Target::from_resolved(&resolved).map_err(|e| e.code())?;
+        let mut target = Target::from_resolved(&resolved).map_err(|e| e.code())?;
+        let auto = conn.options.forward_agent.is_none() && forward_agent_from_ssh_config(&conn.host);
+        if auto {
+            target.forward_agent = true;
+        }
         let options = ConnectOptions::with_default_known_hosts().map_err(|e| e.code())?;
         let cancel = Arc::new(AtomicBool::new(false));
         self.connecting.lock().unwrap().insert(id.to_owned(), cancel.clone());
@@ -206,7 +210,7 @@ impl Remotes {
         };
         let sftp = Arc::new(sftp);
         let remote = Arc::new(RemoteConn { authority: authority.clone(), label: conn.name.clone(), home, vfs: sftp.clone(), link: Link::Ssh(session, sftp) });
-        let info = ConnInfo { authority: authority.clone(), label: remote.label.clone(), home: remote.virtual_path(&remote.home), closed: false };
+        let info = ConnInfo { authority: authority.clone(), label: remote.label.clone(), home: remote.virtual_path(&remote.home), closed: false, forward_agent_auto: auto };
         self.conns.lock().unwrap().insert(authority, remote);
         Ok(info)
     }
@@ -218,7 +222,7 @@ impl Remotes {
         let mut profile = catalog.store.lock().unwrap().get(id).cloned().ok_or("catalog_not_found")?;
         let authority = ftp_authority(&profile);
         if let Ok(existing) = self.get(&authority) {
-            return Ok(ConnInfo { authority, label: existing.label.clone(), home: existing.virtual_path(&existing.home), closed: false });
+            return Ok(ConnInfo { authority, label: existing.label.clone(), home: existing.virtual_path(&existing.home), closed: false, forward_agent_auto: false });
         }
         let password: Arc<dyn dux_ftp::PasswordSource> = Arc::new(UiPassword { app: app.clone(), remotes: self.clone(), cached: Mutex::new(None) });
         let vfs = loop {
@@ -241,9 +245,27 @@ impl Remotes {
         let home = vfs.initial_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let ftp = Arc::new(vfs);
         let remote = Arc::new(RemoteConn { authority: authority.clone(), label: profile.name.clone(), home, vfs: ftp.clone(), link: Link::Ftp(ftp) });
-        let info = ConnInfo { authority: authority.clone(), label: remote.label.clone(), home: remote.virtual_path(&remote.home), closed: false };
+        let info = ConnInfo { authority: authority.clone(), label: remote.label.clone(), home: remote.virtual_path(&remote.home), closed: false, forward_agent_auto: false };
         self.conns.lock().unwrap().insert(authority, remote);
         Ok(info)
+    }
+
+    /// Vuelve a conectar la conexión de `authority` tras una caída: cierra la que hubiera y
+    /// conecta de nuevo con la entrada del catálogo (SSH o FTP) que da esa misma autoridad.
+    pub fn reconnect(self: &Arc<Self>, app: &AppHandle, ssh: &SshCatalog, ftp: &FtpCatalog, authority: &str) -> Result<ConnInfo, String> {
+        let (authority, _) = split_remote(authority).ok_or("not_found")?;
+        let catalog = ssh.catalog.lock().unwrap().clone();
+        let id = catalog_id_for(&authority, &catalog, &ftp.store.lock().unwrap()).ok_or("catalog_not_found")?;
+        self.disconnect(&authority);
+        if authority.starts_with("sftp://") {
+            let info = self.connect_ssh(app, &catalog, &id)?;
+            if info.forward_agent_auto {
+                ssh.remember_forward_agent(&id);
+            }
+            Ok(info)
+        } else {
+            self.connect_ftp(app, ftp, &id)
+        }
     }
 
     fn ask(&self, app: &AppHandle, mut request: PromptRequest) -> Option<PromptAnswer> {
@@ -268,6 +290,9 @@ pub struct ConnInfo {
     /// Ruta virtual de la carpeta inicial.
     pub home: String,
     pub closed: bool,
+    /// El reenvío de agente se activó en esta conexión por el `ForwardAgent` de `~/.ssh/config`
+    /// (la conexión no lo tenía decidido); queda guardado y la interfaz lo avisa una vez.
+    pub forward_agent_auto: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -322,6 +347,24 @@ impl dux_ftp::PasswordSource for UiPassword {
             *cached = Some(zeroize::Zeroizing::new(std::mem::take(first)));
         }
         cached.as_ref().map(|s| dux_ftp::Secret::new(s.to_string()))
+    }
+}
+
+/// `ForwardAgent` de `~/.ssh/config` para `host` (como lo escribiría el usuario tras `ssh`).
+fn forward_agent_from_ssh_config(host: &str) -> bool {
+    dux_ssh::catalog::default_ssh_config_path().and_then(|path| dux_ssh::catalog::ssh_config_forward_agent(&path, host)).unwrap_or(false)
+}
+
+fn ssh_authority(c: &Connection) -> String {
+    if c.port == 22 { format!("sftp://{}@{}", c.user, c.host) } else { format!("sftp://{}@{}:{}", c.user, c.host, c.port) }
+}
+
+/// Id de la entrada del catálogo cuya autoridad es `authority` (`sftp://` en el de SSH, el resto en el de FTP).
+fn catalog_id_for(authority: &str, ssh: &Catalog, ftp: &dux_ftp::ProfileStore) -> Option<String> {
+    if authority.starts_with("sftp://") {
+        ssh.connections().iter().find(|c| ssh_authority(c) == authority).map(|c| c.id.clone())
+    } else {
+        ftp.profiles().iter().find(|p| ftp_authority(p) == authority).map(|p| p.id.clone())
     }
 }
 
@@ -384,6 +427,12 @@ impl FtpCatalog {
         let file = data_dir.map(|d| d.join("ftp-connections.toml"));
         let store = file.as_ref().filter(|f| f.exists()).and_then(|f| dux_ftp::ProfileStore::load(f).ok()).unwrap_or_default();
         Self { file, store: Mutex::new(store) }
+    }
+
+    /// Vuelve a leer el catálogo del disco, tras restaurar un respaldo.
+    pub fn reload(&self) {
+        let store = self.file.as_ref().filter(|f| f.exists()).and_then(|f| dux_ftp::ProfileStore::load(f).ok()).unwrap_or_default();
+        *self.store.lock().unwrap() = store;
     }
 
     fn save(&self, store: &dux_ftp::ProfileStore) -> Result<(), String> {
@@ -527,6 +576,10 @@ pub struct ConnDto {
     pub initial_dir: String,
     #[serde(default)]
     pub group: String,
+    /// Ofrecer el agente SSH local a las terminales de esta conexión; `None` (sin decidir)
+    /// sigue el `ForwardAgent` de `~/.ssh/config`.
+    #[serde(default)]
+    pub forward_agent: Option<bool>,
 }
 
 impl From<&Connection> for ConnDto {
@@ -547,6 +600,7 @@ impl From<&Connection> for ConnDto {
             key_path,
             initial_dir: c.initial_dir.clone().unwrap_or_default(),
             group: c.group.clone().unwrap_or_default(),
+            forward_agent: c.options.forward_agent,
         }
     }
 }
@@ -556,6 +610,12 @@ impl SshCatalog {
         let file = data_dir.map(|d| d.join("ssh-connections.toml"));
         let catalog = file.as_ref().filter(|f| f.exists()).and_then(|f| Catalog::load(f).ok()).map(|r| r.catalog).unwrap_or_default();
         Self { file, catalog: Mutex::new(catalog) }
+    }
+
+    /// Vuelve a leer el catálogo del disco, tras restaurar un respaldo.
+    pub fn reload(&self) {
+        let catalog = self.file.as_ref().filter(|f| f.exists()).and_then(|f| Catalog::load(f).ok()).map(|r| r.catalog).unwrap_or_default();
+        *self.catalog.lock().unwrap() = catalog;
     }
 
     fn save(&self, catalog: &Catalog) -> Result<(), String> {
@@ -583,6 +643,7 @@ impl SshCatalog {
         };
         conn.initial_dir = Some(dto.initial_dir.trim().to_owned()).filter(|d| !d.is_empty());
         conn.group = Some(dto.group.trim().to_owned()).filter(|g| !g.is_empty());
+        conn.options.forward_agent = dto.forward_agent;
         let mut catalog = self.catalog.lock().unwrap();
         if dto.id.is_empty() {
             catalog.add(conn).map_err(|e| e.code())?;
@@ -591,12 +652,25 @@ impl SshCatalog {
             if let Some(old) = catalog.get(&dto.id) {
                 conn.jump = old.jump.clone();
                 conn.tags = old.tags.clone();
-                conn.options = old.options;
+                conn.options = ConnectionOptions { forward_agent: dto.forward_agent, ..old.options };
             }
             catalog.update(conn).map_err(|e| e.code())?;
         }
         self.save(&catalog)?;
         Ok(catalog.connections().iter().map(ConnDto::from).collect())
+    }
+
+    /// Guarda como decidido «reenviar agente» en una conexión que no lo tenía decidido.
+    pub fn remember_forward_agent(&self, id: &str) {
+        let mut catalog = self.catalog.lock().unwrap();
+        let Some(mut conn) = catalog.get(id).cloned() else { return };
+        if conn.options.forward_agent.is_some() {
+            return;
+        }
+        conn.options.forward_agent = Some(true);
+        if catalog.update(conn).is_ok() {
+            let _ = self.save(&catalog);
+        }
     }
 
     pub fn remove(&self, id: &str) -> Result<Vec<ConnDto>, String> {
@@ -890,6 +964,29 @@ mod tests {
         let reopened = FtpCatalog::load(Some(tmp.path().to_path_buf()));
         assert_eq!(reopened.list().len(), 1);
         assert!(reopened.remove(&id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_catalog_entry_is_found_from_the_authority_of_a_tab() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ftp = FtpCatalog::load(Some(tmp.path().to_path_buf()));
+        let ftp_id = ftp.upsert(FtpDto { id: String::new(), name: "Web".into(), host: "ftp.example".into(), port: 2121, user: "ana".into(), tls: "none".into(), passive: true, initial_dir: String::new(), pinned: String::new() }).unwrap()[0].id.clone();
+        let ssh = SshCatalog::load(Some(tmp.path().to_path_buf()));
+        let ssh_list = ssh.upsert(ConnDto { id: String::new(), name: "Nas".into(), host: "nas".into(), port: 2222, user: "yo".into(), auth: "agent".into(), key_path: String::new(), initial_dir: String::new(), group: String::new(), forward_agent: Some(true) }).unwrap();
+        let ssh_id = ssh_list[0].id.clone();
+        assert_eq!(ssh_list[0].forward_agent, Some(true));
+        let undecided = ssh.upsert(ConnDto { forward_agent: None, ..ssh_list[0].clone() }).unwrap();
+        assert_eq!(undecided[0].forward_agent, None);
+        ssh.remember_forward_agent(&ssh_id);
+        assert_eq!(ssh.list()[0].forward_agent, Some(true));
+        let off = ssh.upsert(ConnDto { forward_agent: Some(false), ..ssh_list[0].clone() }).unwrap();
+        ssh.remember_forward_agent(&ssh_id);
+        assert!(off[0].forward_agent == Some(false) && ssh.list()[0].forward_agent == Some(false) && off[0].id == ssh_id, "una decisión del usuario no se pisa");
+        let catalog = ssh.catalog.lock().unwrap().clone();
+        let store = ftp.store.lock().unwrap();
+        assert_eq!(catalog_id_for("sftp://yo@nas:2222", &catalog, &store), Some(ssh_id));
+        assert_eq!(catalog_id_for("ftp://ana@ftp.example:2121", &catalog, &store), Some(ftp_id));
+        assert_eq!(catalog_id_for("sftp://yo@nas", &catalog, &store), None, "otro puerto es otra conexión");
     }
 
     #[test]

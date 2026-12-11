@@ -24,8 +24,8 @@ const mockSelFiles = new Map<string, string[]>();
 const mockTags = new Map<string, number[]>();
 const mockUsageRoot = new Map<number, string>();
 let mockSsh: import("./ipc").SshConn[] = [
-  { id: "c-demo", name: "Servidor demo", host: "servidor.local", port: 22, user: "demo", auth: "password", key_path: "", initial_dir: "", group: "Pruebas" },
-  { id: "c-caido", name: "Servidor caído", host: "caido.example", port: 2222, user: "root", auth: "agent", key_path: "", initial_dir: "", group: "" },
+  { id: "c-demo", name: "Servidor demo", host: "servidor.local", port: 22, user: "demo", auth: "password", key_path: "", initial_dir: "", group: "Pruebas", forward_agent: null },
+  { id: "c-caido", name: "Servidor caído", host: "caido.example", port: 2222, user: "root", auth: "agent", key_path: "", initial_dir: "", group: "", forward_agent: null },
 ];
 let mockFtp: import("./ipc").FtpConn[] = [
   { id: "ftp-demo", name: "Web corporativa", host: "ftp.demo.local", port: 21, user: "web", tls: "explicit", passive: true, initial_dir: "/public_html", pinned: "" },
@@ -33,6 +33,14 @@ let mockFtp: import("./ipc").FtpConn[] = [
 ];
 const mockKnownHosts = new Set<string>();
 const mockRemotes = new Map<string, string>();
+
+/** Simula la caída de una conexión (para probar la reconexión en el navegador). */
+if (typeof window !== "undefined") {
+  (window as unknown as { __duxDrop: (authority: string) => void }).__duxDrop = (authority) => {
+    mockRemotes.delete(authority);
+    window.dispatchEvent(new CustomEvent("dux-mock-drop", { detail: authority }));
+  };
+}
 const mockPrompts = new Map<number, (a: import("./ipc").PromptAnswer) => void>();
 let mockPromptHandler: ((p: import("./ipc").PromptRequest) => void) | null = null;
 function mockAsk(p: Partial<import("./ipc").PromptRequest>): Promise<import("./ipc").PromptAnswer | null> {
@@ -550,7 +558,7 @@ export const mockBackend: Backend = {
   },
   async sshImport() {
     if (mockSsh.some((c) => c.id === "sshconfig-bastion")) return 0;
-    mockSsh.push({ id: "sshconfig-bastion", name: "bastion", host: "bastion.example", port: 22, user: "dux", auth: "agent", key_path: "", initial_dir: "", group: "" });
+    mockSsh.push({ id: "sshconfig-bastion", name: "bastion", host: "bastion.example", port: 22, user: "dux", auth: "agent", key_path: "", initial_dir: "", group: "", forward_agent: true });
     return 1;
   },
   async sshConnect(id) {
@@ -623,6 +631,15 @@ export const mockBackend: Backend = {
   },
   async remoteDisconnect(authority) {
     return mockRemotes.delete(authority);
+  },
+  async remoteReconnect(authority) {
+    const key = /^(sftp|ftps?):\/\/[^/]+/.exec(authority)?.[0] ?? authority;
+    mockRemotes.delete(key);
+    const ssh = mockSsh.find((c) => (c.port === 22 ? `sftp://${c.user}@${c.host}` : `sftp://${c.user}@${c.host}:${c.port}`) === key);
+    if (ssh) return this.sshConnect(ssh.id);
+    const ftp = mockFtp.find((c) => `${c.tls === "none" ? "ftp" : "ftps"}://${c.user ? `${c.user}@` : ""}${c.host}${c.port === (c.tls === "implicit" ? 990 : 21) ? "" : `:${c.port}`}` === key);
+    if (ftp) return this.ftpConnect(ftp.id);
+    throw "catalog_not_found";
   },
   async decor(path, git) {
     const tags: Record<string, number[]> = {};
@@ -713,6 +730,8 @@ export const mockBackend: Backend = {
           panels: { ...base.panels, ...saved.panels },
           interface: { ...base.interface, ...saved.interface },
           behavior: { ...base.behavior, ...saved.behavior },
+          terminal: { ...base.terminal, ...saved.terminal },
+          connections: { ...base.connections, ...saved.connections },
           keys: saved.keys ?? {},
           favorites: saved.favorites ?? [],
           syncs: saved.syncs ?? [],

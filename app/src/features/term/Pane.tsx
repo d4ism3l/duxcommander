@@ -9,7 +9,7 @@ export function TermPane({ tab, focused }: { side: Side; tab: Tab; focused: bool
 
   useEffect(() => {
     const el = host.current!;
-    const session = attachTerminal(tab.key, tab.path, el);
+    const session = attachTerminal(tab.key, tab.path, tab.term?.cwd ?? null, el);
     const sizes = new ResizeObserver(() => session.fit());
     sizes.observe(el);
     return () => {

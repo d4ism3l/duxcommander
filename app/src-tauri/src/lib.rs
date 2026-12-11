@@ -1,4 +1,5 @@
 mod archive;
+mod backup;
 mod attrs;
 mod dirs;
 mod extras;
@@ -476,7 +477,11 @@ fn dux_ssh_import(catalog: State<'_, remote::SshCatalog>) -> Result<usize, Strin
 async fn dux_ssh_connect(app: AppHandle, id: String) -> Result<remote::ConnInfo, String> {
     blocking(move || {
         let catalog = app.state::<remote::SshCatalog>().catalog.lock().unwrap().clone();
-        app.state::<Arc<remote::Remotes>>().connect_ssh(&app, &catalog, &id)
+        let info = app.state::<Arc<remote::Remotes>>().connect_ssh(&app, &catalog, &id)?;
+        if info.forward_agent_auto {
+            app.state::<remote::SshCatalog>().remember_forward_agent(&id);
+        }
+        Ok(info)
     })
     .await
 }
@@ -515,6 +520,15 @@ fn dux_prompt_answer(remotes: State<'_, Arc<remote::Remotes>>, id: u64, answer: 
 #[tauri::command]
 fn dux_remote_list(remotes: State<'_, Arc<remote::Remotes>>) -> Vec<remote::ConnInfo> {
     remotes.list()
+}
+
+/// Reconecta la conexión de una ruta remota tras una caída, con la entrada del catálogo que le corresponde.
+#[tauri::command]
+async fn dux_remote_reconnect(app: AppHandle, authority: String) -> Result<remote::ConnInfo, String> {
+    blocking(move || {
+        app.state::<Arc<remote::Remotes>>().reconnect(&app, &app.state::<remote::SshCatalog>(), &app.state::<remote::FtpCatalog>(), &authority)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -952,6 +966,44 @@ async fn dux_settings_save(app: AppHandle, settings: Settings) -> Result<Setting
     .await
 }
 
+fn backup_dirs(app: &AppHandle) -> Result<backup::Dirs, String> {
+    Ok(backup::Dirs { config: dirs::config_dir(app)?, data: dirs::data_dir(app).ok_or("no_data_dir")? })
+}
+
+fn backup_key(app: &AppHandle) -> Result<PathBuf, String> {
+    let setting = settings::load(&settings_path(app)?).connections.backup_key;
+    backup::resolve_key(&setting, &roots::home_dir())
+}
+
+#[tauri::command]
+async fn dux_backup_key(app: AppHandle) -> Result<String, String> {
+    blocking(move || backup_key(&app).map(|k| k.to_string_lossy().into_owned())).await
+}
+
+#[tauri::command]
+async fn dux_backup_export(app: AppHandle, dest: String, overwrite: bool) -> Result<backup::Summary, String> {
+    blocking(move || backup::export(&backup_dirs(&app)?, &backup_key(&app)?, std::path::Path::new(&dest), overwrite)).await
+}
+
+#[tauri::command]
+async fn dux_backup_inspect(app: AppHandle, path: String, passphrase: Option<String>) -> Result<backup::Summary, String> {
+    blocking(move || backup::inspect(&backup_dirs(&app)?, std::path::Path::new(&path), &backup_key(&app)?, passphrase)).await
+}
+
+/// Restaura un respaldo y vuelve a cargar del disco los catálogos y almacenes; la interfaz recarga los ajustes.
+#[tauri::command]
+async fn dux_backup_restore(app: AppHandle, path: String, passphrase: Option<String>) -> Result<backup::Summary, String> {
+    blocking(move || {
+        let summary = backup::restore(&backup_dirs(&app)?, std::path::Path::new(&path), &backup_key(&app)?, passphrase)?;
+        app.state::<remote::SshCatalog>().reload();
+        app.state::<remote::FtpCatalog>().reload();
+        app.state::<extras::Extras>().reload();
+        app.state::<organize::Organizer>().reload();
+        Ok(summary)
+    })
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1045,6 +1097,7 @@ pub fn run() {
             dux_prompt_answer,
             dux_remote_list,
             dux_remote_disconnect,
+            dux_remote_reconnect,
             tools::dux_tools_rename_preview,
             tools::dux_tools_rename_apply,
             tools::dux_tools_rename_undo,
@@ -1078,6 +1131,10 @@ pub fn run() {
             dux_attrs_set,
             dux_link_create,
             dux_settings_load,
+            dux_backup_key,
+            dux_backup_export,
+            dux_backup_inspect,
+            dux_backup_restore,
             dux_settings_save,
         ])
         .build(tauri::generate_context!())

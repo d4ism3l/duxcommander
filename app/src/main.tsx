@@ -8,6 +8,7 @@ import { FEATURE_COMMANDS } from "./features/commands-all";
 import { initBackend } from "./ipc";
 import { loadPending } from "./store/ops";
 import { initPanels } from "./store/panels";
+import { startRemoteWatch } from "./store/remoteWatch";
 import { initSettings } from "./store/settings";
 
 async function start(): Promise<void> {
@@ -20,6 +21,7 @@ async function start(): Promise<void> {
     </React.StrictMode>,
   );
   await initPanels();
+  startRemoteWatch();
   void loadPending();
 }
 

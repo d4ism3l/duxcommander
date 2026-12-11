@@ -3,7 +3,8 @@ import { create } from "zustand";
 import { api, type EntryDto, type ListOptions, type ListingInfo, type MatchMode, type OpenTarget, type Roots, type SelectionSummary, type SortKey } from "../ipc";
 import { baseName } from "../format";
 import { copyDecor, dropDecor, loadDecor } from "./decor";
-import { updateSettings, useSettings } from "./settings";
+import { authorityOf, autoReconnects, cancelReconnect, markConnected, reconnect, wasConnected } from "./remote";
+import { currentT, updateSettings, useSettings } from "./settings";
 
 export type Side = "left" | "right";
 export type ViewMode = "full" | "brief";
@@ -13,8 +14,13 @@ export const PAGE_SIZE = 200;
 export interface TermMeta {
   title: string;
   remote: boolean;
-  state: "starting" | "running" | "closed";
+  state: "starting" | "running" | "reconnecting" | "closed";
+  /** Carpeta en la que está el shell (si se conoce): ahí se vuelve al reconectar o al arrancar. */
+  cwd: string | null;
 }
+
+/** Prefijo de las terminales en la sesión guardada: `term:<carpeta>`. */
+export const TERM_SESSION_PREFIX = "term:";
 
 export interface Tab {
   key: number;
@@ -154,10 +160,16 @@ function listOptions(tab: Tab, branch = tab.branch): ListOptions {
   return { sort: tab.sort, descending: tab.descending, dirs_first: p.dirs_first, show_hidden: p.show_hidden, branch };
 }
 
-function saveSession(): void {
+/** Lo que se guarda de una pestaña: su carpeta, o `term:<carpeta>` si es una terminal. */
+function sessionEntry(t: Tab): string {
+  return t.term ? `${TERM_SESSION_PREFIX}${t.term.cwd ?? t.path}` : t.path;
+}
+
+export function saveSession(): void {
   const { panels } = usePanels.getState();
-  const files = (side: Side) => panels[side].tabs.filter((t) => !t.term && t.path);
-  const paths = (side: Side) => files(side).map((t) => t.path);
+  const keepTerms = useSettings.getState().settings.connections.restore_terminals;
+  const files = (side: Side) => panels[side].tabs.filter((t) => t.path && (!t.term || keepTerms));
+  const paths = (side: Side) => files(side).map(sessionEntry);
   const activeOf = (side: Side) => Math.max(0, files(side).indexOf(panels[side].tabs[panels[side].active]));
   updateSettings((d) => {
     d.session = { left: paths("left"), right: paths("right"), left_active: activeOf("left"), right_active: activeOf("right") };
@@ -171,6 +183,8 @@ interface NavOptions {
   history?: "push" | "keep";
   /** No mostrar el error en el panel: lanzarlo para que lo trate quien llama. */
   quiet?: boolean;
+  /** Ya se intentó reconectar: si vuelve a fallar, se muestra el error. */
+  noRecover?: boolean;
 }
 
 export async function navigate(side: Side, tabKey: number, target: OpenTarget, opts: NavOptions = {}): Promise<boolean> {
@@ -212,6 +226,8 @@ export async function navigate(side: Side, tabKey: number, target: OpenTarget, o
       dropDecor(id);
       api.listClose(id).catch(() => undefined);
     }
+    const linked = listing.remote ? authorityOf(listing.path) : null;
+    if (linked) markConnected(linked);
     if (!listing.archive && !listing.branch && !listing.remote) {
       loadDecor(listing.id, listing.path, useSettings.getState().settings.panels.show_git);
       if (leaving || old == null) api.recentRecord(listing.path).catch(() => undefined);
@@ -254,6 +270,19 @@ export async function navigate(side: Side, tabKey: number, target: OpenTarget, o
       const password = await passwordPrompt(code === "bad_password");
       if (password) return navigate(side, tabKey, { ...target, password }, opts);
       return false;
+    }
+    const authority = authorityOf(target.path ?? tab.path);
+    if (authority && !opts.noRecover && autoReconnects(authority, code)) {
+      patchTab(side, tabKey, { loading: false, busy: { text: currentT()(wasConnected(authority) ? "remote.reconnecting" : "remote.connecting", { name: authority }), cancel: () => cancelReconnect(authority) } });
+      const ok = await reconnect(authority);
+      patchTab(side, tabKey, { busy: null });
+      if (seq.get(tabKey) !== token) return false;
+      if (!ok) {
+        if (opts.quiet) throw e;
+        patchTab(side, tabKey, { error: code });
+        return false;
+      }
+      return navigate(side, tabKey, target, { ...opts, noRecover: true });
     }
     if (opts.quiet) {
       patchTab(side, tabKey, { loading: false });
@@ -557,14 +586,22 @@ export function toggleTabLock(side: Side): void {
 }
 
 export function moveTab(side: Side, delta: number): void {
+  const panel = usePanels.getState().panels[side];
+  reorderTab(side, panel.active, panel.active + delta);
+}
+
+/** Lleva la pestaña `from` a la posición `to` del mismo panel; la pestaña activa sigue siendo la misma. */
+export function reorderTab(side: Side, from: number, to: number): void {
   usePanels.setState((s) => {
     const panel = s.panels[side];
-    const to = panel.active + delta;
-    if (to < 0 || to >= panel.tabs.length) return s;
+    const n = panel.tabs.length;
+    if (from === to || from < 0 || from >= n || to < 0 || to >= n) return s;
+    const activeKey = panel.tabs[panel.active]?.key;
     const tabs = [...panel.tabs];
-    const [moved] = tabs.splice(panel.active, 1);
+    const [moved] = tabs.splice(from, 1);
     tabs.splice(to, 0, moved);
-    return { panels: { ...s.panels, [side]: { ...panel, tabs, active: to } } };
+    const active = Math.max(0, tabs.findIndex((tb) => tb.key === activeKey));
+    return { panels: { ...s.panels, [side]: { ...panel, tabs, active } } };
   });
 }
 
@@ -601,6 +638,7 @@ export function addTerminalTab(side: Side, path: string, meta: TermMeta): number
     return { activeSide: side, panels: { ...s.panels, [side]: { ...panel, tabs, active: panel.active + 1 } } };
   });
   syncWatch();
+  saveSession();
   return tab.key;
 }
 
@@ -611,6 +649,7 @@ export function patchTerm(key: number, patch: Partial<TermMeta>): void {
       patchTab(side, key, (t) => ({ term: t.term ? { ...t.term, ...patch } : null }));
     }
   }
+  if ("cwd" in patch) saveSession();
 }
 
 export function activateTab(side: Side, index: number): void {
@@ -757,9 +796,27 @@ export async function initPanels(): Promise<void> {
   const roots = await api.roots().catch(() => ({ home: "", roots: [] }));
   const { session } = useSettings.getState().settings;
   const restore = useSettings.getState().settings.behavior.restore_tabs;
+  const terms = useSettings.getState().settings.connections.restore_terminals;
+  const restored = (entry: string): Tab | null => {
+    if (!entry.startsWith(TERM_SESSION_PREFIX)) return newTab(entry);
+    const path = entry.slice(TERM_SESSION_PREFIX.length);
+    if (!terms || !path) return null;
+    const title = baseName(path.replace(/[/\\]+$/, "")) || path;
+    return { ...newTab(path), term: { title, remote: !!authorityOf(path), state: "starting", cwd: path } };
+  };
   const build = (paths: string[], active: number): PanelState => {
-    const list = restore && paths.length ? paths : [roots.home];
-    return { tabs: list.map(newTab), active: Math.min(active, list.length - 1), visibleRows: 20 };
+    const want = restore && paths.length ? paths : [roots.home];
+    const at = Math.min(active, want.length - 1);
+    const tabs: Tab[] = [];
+    let current = 0;
+    want.forEach((entry, i) => {
+      const tab = restored(entry);
+      if (!tab) return;
+      if (i === at) current = tabs.length;
+      tabs.push(tab);
+    });
+    if (tabs.length === 0) tabs.push(newTab(roots.home));
+    return { tabs, active: current, visibleRows: 20 };
   };
   usePanels.setState({
     roots,
@@ -768,7 +825,8 @@ export async function initPanels(): Promise<void> {
   api.onChanged(onFoldersChanged);
   for (const side of ["left", "right"] as Side[]) {
     const tab = activeTab(side);
+    if (tab.term) continue;
     const ok = await navigate(side, tab.key, { path: tab.path });
-    if (!ok && tab.path !== roots.home) await navigate(side, tab.key, { path: roots.home });
+    if (!ok && tab.path !== roots.home && !authorityOf(tab.path)) await navigate(side, tab.key, { path: roots.home });
   }
 }

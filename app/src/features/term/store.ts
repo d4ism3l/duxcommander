@@ -12,10 +12,10 @@ export function newTerminal(): void {
     toast(currentT()("error.terminal_archive"), "error");
     return;
   }
-  const path = tab.term ? tab.path : (listing?.path ?? tab.path);
+  const path = tab.term ? (tab.term.cwd ?? tab.path) : (listing?.path ?? tab.path);
   if (!path) return;
   const title = path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || path;
-  addTerminalTab(side, path, { title, remote: tab.term ? tab.term.remote : !!listing?.remote, state: "starting" });
+  addTerminalTab(side, path, { title, remote: tab.term ? tab.term.remote : !!listing?.remote, state: "starting", cwd: null });
 }
 
 /** Desde una terminal, pasa al otro panel; desde los ficheros, va a la última terminal del panel o abre una. */

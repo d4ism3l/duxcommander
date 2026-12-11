@@ -11,8 +11,8 @@ use dux_extras::shelf::Shelf;
 use dux_extras::tags::{TagDef, TagStore};
 use serde::Serialize;
 
-const RECENT_CAPACITY: usize = 500;
-const RECENT_HALF_LIFE: u64 = 14 * 24 * 3600;
+pub(crate) const RECENT_CAPACITY: usize = 500;
+pub(crate) const RECENT_HALF_LIFE: u64 = 14 * 24 * 3600;
 
 pub struct Extras {
     dir: Option<PathBuf>,
@@ -71,6 +71,14 @@ impl Extras {
             .map(|f| Recents::load(&f, RECENT_CAPACITY, RECENT_HALF_LIFE, now_secs()).0)
             .unwrap_or_else(|| Recents::new(RECENT_CAPACITY, RECENT_HALF_LIFE));
         Self { dir, shelf: Mutex::new(shelf), tags: Mutex::new(tags), recents: Mutex::new(recents) }
+    }
+
+    /// Vuelve a leer los almacenes del disco, tras restaurar un respaldo.
+    pub fn reload(&self) {
+        let fresh = Self::load(self.dir.clone());
+        *self.shelf.lock().unwrap() = fresh.shelf.into_inner().unwrap();
+        *self.tags.lock().unwrap() = fresh.tags.into_inner().unwrap();
+        *self.recents.lock().unwrap() = fresh.recents.into_inner().unwrap();
     }
 
     fn file(&self, name: &str) -> Result<PathBuf, String> {

@@ -108,6 +108,15 @@ impl Organizer {
         Self { file, protected, rules: Mutex::new(rules), next: AtomicU64::new(0), plan: Mutex::new(None), undo: Mutex::new(Vec::new()) }
     }
 
+    /// Vuelve a leer las reglas del disco, tras restaurar un respaldo.
+    pub fn reload(&self) {
+        let rules = match &self.file {
+            Some(f) if f.exists() => RuleSet::load(f).0,
+            _ => RuleSet::factory(),
+        };
+        *self.rules.lock().unwrap() = rules;
+    }
+
     pub fn rules(&self) -> Vec<RuleView> {
         self.rules.lock().unwrap().rules.iter().map(|r| RuleView { problem: r.check().err(), rule: r.clone() }).collect()
     }

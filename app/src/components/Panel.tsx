@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronRight, Folder, FolderArchive, GitBranch, Globe, HardDrive, Home, Lock, Plus, SquareTerminal, Usb, X } from "lucide-react";
 
 import { newTerminal, TermPane } from "../features/term";
@@ -6,7 +6,7 @@ import { newTerminal, TermPane } from "../features/term";
 import { errorText } from "../errors";
 import { formatSize, baseName, isRemotePath, pathCrumbs, safeName } from "../format";
 import {
-  activateTab, addTab, closeTab, goTo, refresh, setActiveSide, usePanels, type Side, type Tab,
+  activateTab, addTab, closeTab, goTo, refresh, reorderTab, setActiveSide, usePanels, type Side, type Tab,
 } from "../store/panels";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
@@ -17,6 +17,7 @@ import { QuickView } from "./QuickView";
 import { FileList } from "./FileList";
 import { PanelLoading, useDelayed } from "./PanelLoading";
 import { QuickBar, QuickMenu } from "./QuickMenu";
+import { RemoteBar } from "./RemoteBar";
 
 /** Icono del tipo de pestaña: carpeta, comprimido, servidor o terminal (local o SSH). */
 function TabIcon({ tab, label }: { tab: Tab; label: string }) {
@@ -25,6 +26,78 @@ function TabIcon({ tab, label }: { tab: Tab; label: string }) {
   if (tab.listing?.archive) return <FolderArchive className="tab-icon" data-kind="archive" size={14} aria-hidden />;
   if (tab.listing?.remote || isRemotePath(tab.path)) return <Globe className="tab-icon" data-kind="remote" size={14} aria-hidden />;
   return <Folder className="tab-icon" size={14} aria-hidden />;
+}
+
+/** Hueco (0..n) de la tira de pestañas donde caería un puntero en la coordenada `x` del contenido de la tira. */
+function dropSlot(mids: number[], x: number): number {
+  const i = mids.findIndex((m) => x < m);
+  return i < 0 ? mids.length : i;
+}
+
+/**
+ * Reordenar pestañas arrastrándolas con el ratón dentro de su panel. Usa eventos de puntero, no el arrastre HTML5,
+ * para no chocar con el soltado de ficheros de la ventana. Escape cancela el arrastre.
+ */
+function useTabDrag(side: Side) {
+  const strip = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<{ from: number; slot: number; dx: number } | null>(null);
+
+  const start = useCallback((e: ReactPointerEvent<HTMLDivElement>, from: number) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close")) return;
+    const box = strip.current;
+    if (!box) return;
+    const tabs = Array.from(box.querySelectorAll<HTMLElement>(":scope > .tab"));
+    const mids = tabs.map((el) => el.offsetLeft + el.offsetWidth / 2);
+    const x0 = e.clientX;
+    const scroll0 = box.scrollLeft;
+    const id = e.pointerId;
+    let moving = false;
+    let slot = from;
+    const contentX = (clientX: number) => clientX - box.getBoundingClientRect().left + box.scrollLeft;
+    const stop = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey, true);
+      setDrag(null);
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return;
+      const dx = ev.clientX - x0 + box.scrollLeft - scroll0;
+      if (!moving && Math.abs(dx) < 5) return;
+      moving = true;
+      slot = dropSlot(mids, contentX(ev.clientX));
+      setDrag({ from, slot, dx });
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return;
+      stop();
+      if (moving) reorderTab(side, from, slot > from ? slot - 1 : slot);
+    };
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId === id) stop();
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape" || !moving) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      moving = false;
+      stop();
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey, true);
+  }, [side]);
+
+  const dropMark = (i: number, count: number): "before" | "after" | undefined => {
+    if (!drag || drag.slot === drag.from || drag.slot === drag.from + 1) return undefined;
+    if (drag.slot === i) return "before";
+    if (drag.slot === count && i === count - 1) return "after";
+    return undefined;
+  };
+
+  return { strip, drag, start, dropMark };
 }
 
 export function Panel({ side }: { side: Side }) {
@@ -46,6 +119,7 @@ export function Panel({ side }: { side: Side }) {
   const [quickMenu, setQuickMenu] = useState<{ x: number; y: number } | null>(null);
   const closeQuickMenu = useCallback(() => setQuickMenu(null), []);
   const gitBranch = useDecor((s) => (listing ? s.byListing[listing.id]?.git?.branch ?? null : null));
+  const tabDrag = useTabDrag(side);
 
   return (
     <section className="panel" data-active={active || undefined} data-side={side} onMouseDown={() => setActiveSide(side)}>
@@ -73,7 +147,7 @@ export function Panel({ side }: { side: Side }) {
       )}
 
       {ui.tab_bar && (
-        <div className="tab-strip" role="tablist">
+        <div className="tab-strip" role="tablist" ref={tabDrag.strip} data-dragging={tabDrag.drag ? true : undefined}>
           {panel.tabs.map((tb, i) => (
             <div
               key={tb.key}
@@ -83,6 +157,10 @@ export function Panel({ side }: { side: Side }) {
               data-on={i === panel.active || undefined}
               title={safeName(tb.path)}
               data-ended={tb.term?.state === "closed" || undefined}
+              data-dragging={tabDrag.drag?.from === i || undefined}
+              data-drop={tabDrag.dropMark(i, panel.tabs.length)}
+              style={tabDrag.drag?.from === i ? { transform: `translateX(${tabDrag.drag.dx}px)` } : undefined}
+              onPointerDown={(e) => tabDrag.start(e, i)}
               onMouseDown={(e) => {
                 if (e.button === 1) closeTab(side, i);
                 else activateTab(side, i);
@@ -119,6 +197,8 @@ export function Panel({ side }: { side: Side }) {
           </button>
         </div>
       )}
+
+      <RemoteBar side={side} tab={tab} />
 
       <div
         className="path-bar"

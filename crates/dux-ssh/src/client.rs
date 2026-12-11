@@ -10,7 +10,8 @@
 //! OpenSSH por su tubería con nombre y, si no está, Pageant), fichero de clave con frase de paso
 //! opcional (formatos OpenSSH, PKCS#8, PEM clásico y PPK), contraseña y teclado interactivo.
 //! Quedan fuera: certificados de usuario y de host, claves FIDO (`sk-*`), GSSAPI, `ProxyCommand`
-//! y el reenvío de agente o de puertos.
+//! y el reenvío de puertos. El reenvío de agente solo se ofrece a los shells de las conexiones
+//! que lo tienen activado (`ConnectionOptions::forward_agent`) y solo en Unix.
 //!
 //! Las credenciales se piden por `Prompter` en el hilo que llama a `connect`; el tiempo que el
 //! usuario tarda en contestar no cuenta para los tiempos máximos.
@@ -53,6 +54,8 @@ pub struct Target {
     pub jump: Option<Box<Target>>,
     pub keepalive_secs: u32,
     pub compression: bool,
+    /// Ofrecer el agente SSH local a los shells abiertos en esta sesión.
+    pub forward_agent: bool,
 }
 
 impl Target {
@@ -62,7 +65,7 @@ impl Target {
         if port == 0 {
             return Err(SshError::InvalidTarget("port"));
         }
-        Ok(Target { connection_id: None, host, port, user, auth, jump: None, keepalive_secs: 30, compression: false })
+        Ok(Target { connection_id: None, host, port, user, auth, jump: None, keepalive_secs: 30, compression: false, forward_agent: false })
     }
 
     pub fn with_jump(mut self, jump: Target) -> Self {
@@ -75,6 +78,7 @@ impl Target {
         target.connection_id = Some(c.id.clone());
         target.keepalive_secs = c.options.keepalive_secs;
         target.compression = c.options.compression;
+        target.forward_agent = c.options.forward_agent.unwrap_or(false);
         Ok(target)
     }
 
@@ -254,6 +258,8 @@ pub(crate) struct Handler {
     failure: Arc<Mutex<Option<SshError>>>,
     prompting: Arc<AtomicBool>,
     fingerprint: Arc<Mutex<String>>,
+    forward_agent: bool,
+    agent_socket: Option<PathBuf>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -311,6 +317,46 @@ impl client::Handler for Handler {
             }
         }
     }
+
+    /// El servidor abre un canal para hablar con el agente local (tras un `agent_forward` del
+    /// shell). Solo se atiende si la conexión lo tiene activado; si no, se rechaza.
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if !self.forward_agent {
+            reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
+            return Ok(());
+        }
+        match open_agent_stream(self.agent_socket.as_deref()).await {
+            Some(mut agent) => {
+                reply.accept().await;
+                tokio::spawn(async move {
+                    let mut remote = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut remote, &mut agent).await;
+                });
+            }
+            None => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
+        }
+        Ok(())
+    }
+}
+
+/// Conexión al agente SSH local para un canal reenviado: el socket indicado o `SSH_AUTH_SOCK`.
+#[cfg(unix)]
+async fn open_agent_stream(socket: Option<&Path>) -> Option<tokio::net::UnixStream> {
+    let path = match socket {
+        Some(path) => path.to_path_buf(),
+        None => PathBuf::from(std::env::var_os("SSH_AUTH_SOCK").filter(|v| !v.is_empty())?),
+    };
+    tokio::net::UnixStream::connect(path).await.ok()
+}
+
+#[cfg(not(unix))]
+async fn open_agent_stream(_socket: Option<&Path>) -> Option<tokio::io::DuplexStream> {
+    None
 }
 
 pub(crate) struct Inner {
@@ -320,6 +366,7 @@ pub(crate) struct Inner {
     pub(crate) rt: Arc<Runtime>,
     pub(crate) operation_timeout: Duration,
     fingerprint: String,
+    pub(crate) forward_agent: bool,
 }
 
 impl Inner {
@@ -597,6 +644,8 @@ impl Connector<'_> {
             failure: failure.clone(),
             prompting: prompting.clone(),
             fingerprint: fingerprint.clone(),
+            forward_agent: target.forward_agent,
+            agent_socket: self.options.agent_socket.clone(),
         };
         let config = Arc::new(client_config(target, self.options));
         let limits = Limits::timeout(self.options.connect_timeout).with_cancel(self.cancel).with_pause(&prompting);
@@ -630,7 +679,7 @@ impl Connector<'_> {
         let prompter: &dyn Prompter = self.prompter.as_ref();
         Authenticator { rt: self.rt, handle: &mut handle, target, options: self.options, prompter, cancel: self.cancel }.run()?;
         let fingerprint = lock(&fingerprint).clone();
-        Ok(Arc::new(Inner { handle, _via: via, rt: self.rt.clone(), operation_timeout: self.options.operation_timeout, fingerprint }))
+        Ok(Arc::new(Inner { handle, _via: via, rt: self.rt.clone(), operation_timeout: self.options.operation_timeout, fingerprint, forward_agent: target.forward_agent }))
     }
 }
 

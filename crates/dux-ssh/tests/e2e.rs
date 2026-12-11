@@ -1490,3 +1490,53 @@ fn interoperabilidad_con_openssh_sshd() {
     let tunneled = Session::connect(&through, &options, jump_prompt, &no_cancel()).unwrap();
     assert_eq!(tunneled.exec(b"echo tunel", 100, Duration::from_secs(10), &no_cancel()).unwrap().stdout, b"tunel\n");
 }
+
+/// Reenvío de agente con un `sshd` real: el shell de una conexión con `forward_agent` ve las
+/// claves de un `ssh-agent` local temporal; sin la opción, no ve ninguna.
+#[test]
+#[ignore = "necesita un sshd de OpenSSH instalado"]
+fn el_shell_ve_el_agente_local_solo_si_se_reenvia() {
+    use std::process::{Command, Stdio};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = fs::canonicalize(tmp.path()).unwrap();
+    let user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).expect("usuario del sistema");
+    let login = keys::generate_ed25519(&dir.join("cliente"), "id_cliente", "login", None).unwrap();
+    let authorized = dir.join("authorized_keys");
+    fs::write(&authorized, format!("{}\n", login.public_line)).unwrap();
+    let sshd = start_sshd(&dir, &authorized).expect("no se pudo lanzar sshd");
+
+    let socket = dir.join("agente.sock");
+    let mut agent = Command::new("ssh-agent").arg("-D").arg("-a").arg(&socket).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    for _ in 0..100 {
+        if socket.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let shared = keys::generate_ed25519(&dir.join("agente"), "id_agente", "reenviada", None).unwrap();
+    let added = Command::new("ssh-add").arg(dir.join("agente/id_agente")).env("SSH_AUTH_SOCK", &socket).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+    assert!(added.success());
+    let fingerprint = keys::fingerprint_of(&shared.public_line).unwrap();
+
+    let mut options = ConnectOptions::new(dir.join("known_hosts"));
+    options.connect_timeout = Duration::from_secs(15);
+    options.agent_socket = Some(socket.clone());
+    let shell_sees = |forward: bool, marker: &str| {
+        let mut target = Target::new("127.0.0.1", sshd.port, &user, vec![AuthMethod::KeyFile { path: dir.join("cliente/id_cliente") }]).unwrap();
+        target.forward_agent = forward;
+        let session = Session::connect(&target, &options, Arc::new(TestPrompt::new(HostKeyDecision::AcceptAndSave)), &no_cancel()).unwrap();
+        let (sender, events) = mpsc::channel();
+        let mut terminal = session.open_terminal(&TerminalOptions::default(), Box::new(move |event| drop(sender.send(event)))).unwrap();
+        terminal.write(format!("ssh-add -l 2>&1; echo {marker}-$((40+2))\n").as_bytes()).unwrap();
+        let mut seen = Vec::new();
+        wait_for(&events, &mut seen, &format!("{marker}-42"));
+        terminal.close();
+        String::from_utf8_lossy(&seen).into_owned()
+    };
+    let forwarded = shell_sees(true, "con");
+    let plain = shell_sees(false, "sin");
+    let _ = agent.kill();
+    let _ = agent.wait();
+    assert!(forwarded.contains(&fingerprint), "con reenvío se ve la clave del agente: {forwarded:?}");
+    assert!(!plain.contains(&fingerprint), "sin reenvío no se ve: {plain:?}");
+}

@@ -98,11 +98,15 @@ pub struct ConnectionOptions {
     /// Segundos entre mensajes de mantenimiento; 0 los desactiva.
     pub keepalive_secs: u32,
     pub compression: bool,
+    /// Ofrecer el agente SSH local a los shells de esta conexión. `None`: el usuario no lo ha
+    /// decidido y manda el `ForwardAgent` de `~/.ssh/config` para ese servidor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward_agent: Option<bool>,
 }
 
 impl Default for ConnectionOptions {
     fn default() -> Self {
-        ConnectionOptions { keepalive_secs: 30, compression: false }
+        ConnectionOptions { keepalive_secs: 30, compression: false, forward_agent: None }
     }
 }
 
@@ -507,6 +511,11 @@ fn read_connection(item: &toml::Value) -> Result<Connection, CatalogError> {
             Some(toml::Value::Boolean(on)) => options.compression = *on,
             Some(_) => return Err(CatalogError::Invalid("compression")),
         }
+        match table.get("forward_agent") {
+            None => {}
+            Some(toml::Value::Boolean(on)) => options.forward_agent = Some(*on),
+            Some(_) => return Err(CatalogError::Invalid("forward_agent")),
+        }
     }
     let host = text_field(item, "host")?.ok_or(CatalogError::Invalid("host_empty"))?;
     let id = match text_field(item, "id")? {
@@ -548,7 +557,7 @@ pub struct ImportedHost {
 
 const SSH_CONFIG_MAX_BYTES: u64 = 1024 * 1024;
 const SSH_CONFIG_UNDERSTOOD: &[&str] =
-    &["host", "hostname", "user", "port", "identityfile", "proxyjump", "proxycommand", "userknownhostsfile", "addkeystoagent", "stricthostkeychecking"];
+    &["host", "hostname", "user", "port", "identityfile", "proxyjump", "proxycommand", "userknownhostsfile", "addkeystoagent", "stricthostkeychecking", "forwardagent"];
 
 fn split_config_line(line: &str) -> Option<(String, &str)> {
     let line = line.trim();
@@ -612,6 +621,71 @@ fn canonical_ssh_config(contents: &str, ignored: &mut BTreeSet<String>) -> Strin
     out
 }
 
+/// Comodines de `ssh_config`: `*` es cualquier secuencia y `?` un carácter; sin distinguir
+/// mayúsculas. Recorrido lineal con vuelta atrás al último `*`.
+fn glob_matches(pattern: &[u8], text: &[u8]) -> bool {
+    let (mut p, mut t) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        match pattern.get(p) {
+            Some(b'*') => {
+                star = Some((p, t));
+                p += 1;
+            }
+            Some(c) if *c == b'?' || c.eq_ignore_ascii_case(&text[t]) => {
+                p += 1;
+                t += 1;
+            }
+            _ => match star {
+                Some((sp, st)) => {
+                    p = sp + 1;
+                    t = st + 1;
+                    star = Some((sp, st + 1));
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[p..].iter().all(|c| *c == b'*')
+}
+
+/// Una línea `Host` aplica si algún patrón coincide y ninguno negado (`!patrón`) lo hace.
+fn host_line_matches(patterns: &str, alias: &str) -> bool {
+    let mut matched = false;
+    for pattern in patterns.split_ascii_whitespace().map(|p| p.trim_matches('"')) {
+        match pattern.strip_prefix('!') {
+            Some(negated) if glob_matches(negated.as_bytes(), alias.as_bytes()) => return false,
+            Some(_) => {}
+            None => matched |= glob_matches(pattern.as_bytes(), alias.as_bytes()),
+        }
+    }
+    matched
+}
+
+/// Valor de `ForwardAgent` para `alias` en un `ssh_config` ya canónico: como en OpenSSH, manda
+/// el primer valor que aparezca en un bloque `Host` aplicable. Solo `yes` lo activa (una ruta de
+/// socket propia no se admite); `None` si ningún bloque aplicable lo menciona.
+fn forward_agent_for(canonical: &str, alias: &str) -> Option<bool> {
+    let mut applies = false;
+    for line in canonical.lines() {
+        let Some((key, value)) = split_config_line(line) else { continue };
+        match key.as_str() {
+            "host" => applies = host_line_matches(value, alias),
+            "forwardagent" if applies => return Some(value.trim_matches('"').eq_ignore_ascii_case("yes")),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `ForwardAgent` que da el `ssh_config` de `path` (normalmente `~/.ssh/config`, que solo se
+/// lee) para `alias`; `None` si el fichero no existe, no se puede leer o no lo dice.
+pub fn ssh_config_forward_agent(path: &Path, alias: &str) -> Option<bool> {
+    let bytes = fsutil::read_capped(path, SSH_CONFIG_MAX_BYTES).ok()?;
+    let mut ignored = BTreeSet::new();
+    forward_agent_for(&canonical_ssh_config(&String::from_utf8_lossy(&bytes), &mut ignored), alias)
+}
+
 fn import_id(alias: &str) -> String {
     let clean: String = alias.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     let mut id = format!("sshconfig-{clean}");
@@ -657,7 +731,7 @@ pub fn import_ssh_config_text(contents: &str, default_user: &str) -> SshConfigIm
             initial_dir: None,
             group: None,
             tags: Vec::new(),
-            options: ConnectionOptions::default(),
+            options: ConnectionOptions { forward_agent: forward_agent_for(&canonical, alias), ..ConnectionOptions::default() },
         };
         match normalize(connection) {
             Ok(connection) => hosts.push(ImportedHost { alias: alias.clone(), connection, warnings }),
@@ -703,7 +777,7 @@ mod tests {
         web.initial_dir = Some("/var/www".into());
         web.group = Some("Producción".into());
         web.tags = vec!["prod".into(), " web ".into(), "prod".into()];
-        web.options = ConnectionOptions { keepalive_secs: 15, compression: true };
+        web.options = ConnectionOptions { keepalive_secs: 15, compression: true, forward_agent: Some(true) };
         catalog.add(web).unwrap();
 
         let mut db = Connection::new("", "db.internal", "admin").unwrap();
@@ -1008,6 +1082,54 @@ Host *
         assert!(import.ignored_keys.contains(&"match".to_string()));
         assert!(import.ignored_keys.contains(&"compression".to_string()));
         assert!(import.hosts.iter().all(|h| h.connection.user != "deberia-ignorarse"));
+    }
+
+    #[test]
+    fn forward_agent_se_importa_como_openssh() {
+        let config = "
+ForwardAgent no
+Host *.priv !viejo.priv
+    ForwardAgent yes
+Host int1.priv viejo.priv otro
+    User ops
+Host GIT.priv
+    ForwardAgent no
+Host match-*
+Match host x
+    ForwardAgent yes
+";
+        let import = import_ssh_config_text(config, "local");
+        let forward = |alias: &str| import.hosts.iter().find(|h| h.alias == alias).unwrap().connection.options.forward_agent;
+        assert_eq!(forward("int1.priv"), Some(false), "el ForwardAgent global anterior manda");
+        let config = config.replacen("ForwardAgent no\n", "", 1);
+        let import = import_ssh_config_text(&config, "local");
+        let forward = |alias: &str| import.hosts.iter().find(|h| h.alias == alias).unwrap().connection.options.forward_agent;
+        assert_eq!(forward("int1.priv"), Some(true));
+        assert_eq!(forward("GIT.priv"), Some(true), "el primer bloque aplicable gana aunque otro diga no");
+        assert_eq!(forward("viejo.priv"), None, "un patrón negado excluye el host");
+        assert_eq!(forward("otro"), None);
+        assert!(!import.ignored_keys.contains(&"forwardagent".to_string()));
+
+        assert!(glob_matches(b"*.priv", b"INT1.priv") && glob_matches(b"i?t*", b"int1.priv") && !glob_matches(b"*.priv", b"priv"));
+        assert!(!glob_matches(b"*a*a*a*a*a*a*a*b", "a".repeat(200).as_bytes()));
+
+        let mut catalog = Catalog::new();
+        let mut connection = import.hosts.iter().find(|h| h.alias == "int1.priv").unwrap().connection.clone();
+        connection.id = "int1".into();
+        catalog.add(connection).unwrap();
+        let reloaded = Catalog::from_toml(&catalog.to_toml().unwrap()).unwrap();
+        assert!(reloaded.rejected.is_empty());
+        assert_eq!(reloaded.catalog.get("int1").unwrap().options.forward_agent, Some(true));
+
+        let file = tempfile::tempdir().unwrap();
+        let path = file.path().join("config");
+        std::fs::write(&path, "Host *.priv\n  ForwardAgent yes\n").unwrap();
+        assert_eq!(ssh_config_forward_agent(&path, "int1.priv"), Some(true));
+        assert_eq!(ssh_config_forward_agent(&path, "web.example"), None);
+        assert_eq!(ssh_config_forward_agent(&file.path().join("no-existe"), "int1.priv"), None);
+        let undecided = Catalog::from_toml("[[connections]]\nid = \"a\"\nhost = \"a\"\nuser = \"u\"\n").unwrap();
+        assert_eq!(undecided.catalog.get("a").unwrap().options.forward_agent, None);
+        assert!(!undecided.catalog.to_toml().unwrap().contains("forward_agent"));
     }
 
     #[test]

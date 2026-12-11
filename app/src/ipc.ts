@@ -199,6 +199,8 @@ export interface SshConn {
   key_path: string;
   initial_dir: string;
   group: string;
+  /** `null`: sin decidir, se sigue el `ForwardAgent` de `~/.ssh/config`. */
+  forward_agent: boolean | null;
 }
 
 export interface FtpConn {
@@ -220,6 +222,8 @@ export interface RemoteInfo {
   label: string;
   home: string;
   closed: boolean;
+  /** El reenvío de agente se activó por el `ForwardAgent` de `~/.ssh/config` (aviso de una vez). */
+  forward_agent_auto?: boolean;
 }
 
 export interface PromptRequest {
@@ -317,6 +321,8 @@ export interface Settings {
     max_jobs: number;
     copy_comments: boolean;
   };
+  terminal: TerminalSettings;
+  connections: ConnectionSettings;
   keys: Record<string, string>;
   favorites: Favorite[];
   syncs: SavedSync[];
@@ -331,6 +337,31 @@ export interface Settings {
     left_active: number;
     right_active: number;
   };
+}
+
+export type TermTheme = "app" | "dark" | "light" | "solarized_dark" | "solarized_light" | "nord" | "gruvbox" | "one_dark" | "high_contrast";
+
+export interface TerminalSettings {
+  font_family: string;
+  font_size: number;
+  /** Interlineado en porcentaje (100 = normal). */
+  line_height: number;
+  theme: TermTheme;
+  cursor_style: "block" | "bar" | "underline";
+  cursor_blink: boolean;
+  scrollback: number;
+  copy_on_select: boolean;
+}
+
+export interface ConnectionSettings {
+  auto_reconnect: boolean;
+  reconnect_attempts: number;
+  /** Segundos entre intentos. */
+  reconnect_delay: number;
+  restore_remote: boolean;
+  track_term_dir: boolean;
+  restore_terminals: boolean;
+  backup_key: string;
 }
 
 /** Columnas que se pueden poner en un juego; el nombre siempre va primero. */
@@ -615,6 +646,7 @@ export interface Backend {
   onPrompt(handler: (p: PromptRequest) => void): Promise<() => void>;
   remoteList(): Promise<RemoteInfo[]>;
   remoteDisconnect(authority: string): Promise<boolean>;
+  remoteReconnect(authority: string): Promise<RemoteInfo>;
   organizeRules(): Promise<OrgRule[]>;
   organizeSetRules(rules: OrgRule[]): Promise<OrgRule[]>;
   organizeReset(): Promise<OrgRule[]>;
@@ -738,6 +770,7 @@ const tauriBackend: Backend = {
   onPrompt: async (handler) => (await import("@tauri-apps/api/event")).listen<PromptRequest>("dux://prompt", (e) => handler(e.payload)),
   remoteList: () => invoke("dux_remote_list"),
   remoteDisconnect: (authority) => invoke("dux_remote_disconnect", { authority }),
+  remoteReconnect: (authority) => invoke("dux_remote_reconnect", { authority }),
   organizeRules: () => invoke("dux_organize_rules"),
   organizeSetRules: (rules) => invoke("dux_organize_set_rules", { rules: rules.map(({ problem: _p, ...r }) => r) }),
   organizeReset: () => invoke("dux_organize_reset"),
@@ -829,6 +862,7 @@ export const api: Backend = {
   onPrompt: (...a) => backend.onPrompt(...a),
   remoteList: () => backend.remoteList(),
   remoteDisconnect: (...a) => backend.remoteDisconnect(...a),
+  remoteReconnect: (...a) => backend.remoteReconnect(...a),
   organizeRules: () => backend.organizeRules(),
   organizeSetRules: (...a) => backend.organizeSetRules(...a),
   organizeReset: () => backend.organizeReset(),

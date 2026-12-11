@@ -67,11 +67,15 @@ impl Session {
         let inner = self.inner.clone();
         let handle = &inner.handle;
         let (cols, rows, term) = (side(options.cols), side(options.rows), options.term.clone());
+        let forward_agent = inner.forward_agent;
         let (channel, early) = runtime::block(&inner.rt, inner.limits(), async move {
             let mut channel = handle.channel_open_session().await.map_err(map_russh)?;
             let mut early = Vec::new();
             channel.request_pty(true, &term, cols, rows, 0, 0, &[]).await.map_err(map_russh)?;
             wait_reply(&mut channel, &mut early).await?;
+            if forward_agent {
+                channel.agent_forward(false).await.map_err(map_russh)?;
+            }
             channel.request_shell(true).await.map_err(map_russh)?;
             wait_reply(&mut channel, &mut early).await?;
             Ok::<_, SshError>((channel, early))

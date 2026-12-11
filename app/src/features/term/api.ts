@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-import { isTauri } from "../../ipc";
+import { api, isTauri } from "../../ipc";
 
 export type TermMsg = { kind: "data"; data: string } | { kind: "exit"; code: number | null } | { kind: "closed" };
 
@@ -44,6 +44,7 @@ const tauriBackend: TermBackend = {
 
 /** Shell de mentira para el modo simulado: eco, borrar, `ls`, `pwd`, `clear` y `exit`. */
 interface MockShell {
+  authority: string | null;
   cwd: string;
   line: string;
   on: (m: TermMsg) => void;
@@ -70,7 +71,12 @@ function mockRun(id: number, shell: MockShell): void {
     shell.on({ kind: "closed" });
     return;
   }
-  if (cmd === "clear") mockSay(shell, "\x1b[2J\x1b[H");
+  const cd = /^cd\s+(\S+)$/.exec(cmd);
+  if (cd) {
+    const target = cd[1];
+    shell.cwd = target.startsWith("/") ? target : `${shell.cwd.replace(/\/+$/, "")}/${target}`;
+    mockSay(shell, `\x1b]7;file://dux${shell.cwd}\x07`);
+  } else if (cmd === "clear") mockSay(shell, "\x1b[2J\x1b[H");
   else if (cmd === "pwd") mockSay(shell, `${shell.cwd}\r\n`);
   else if (cmd === "ls") mockSay(shell, "\x1b[34mDescargas\x1b[0m  \x1b[34mDocumentos\x1b[0m  notas.txt  informe.pdf  \x1b[32mscript.sh\x1b[0m\r\n");
   else if (cmd) mockSay(shell, `${cmd.split(" ")[0]}: orden no encontrada (simulador)\r\n`);
@@ -81,8 +87,10 @@ const mockBackend: TermBackend = {
   open: async (path, _cols, _rows, on) => {
     await new Promise((r) => setTimeout(r, 300));
     if (path.startsWith("ftp")) throw "terminal_ftp_unsupported";
+    const authority = /^sftp:\/\/[^/]+/.exec(path)?.[0] ?? null;
+    if (authority && !(await api.remoteList()).some((r) => r.authority === authority)) throw "remote_not_connected";
     const id = mockNext++;
-    const shell: MockShell = { cwd: path.replace(/^sftp:\/\/[^/]+/, "") || "/", line: "", on };
+    const shell: MockShell = { authority, cwd: path.replace(/^sftp:\/\/[^/]+/, "") || "/", line: "", on };
     mockShells.set(id, shell);
     mockSay(shell, `Terminal simulada en ${path}\r\n`);
     mockPrompt(shell);
@@ -111,5 +119,17 @@ const mockBackend: TermBackend = {
     mockShells.delete(id);
   },
 };
+
+/** Simulador: una caída de `authority` cierra sus shells como lo haría el servidor. */
+if (!isTauri && typeof window !== "undefined") {
+  window.addEventListener("dux-mock-drop", (e) => {
+    const authority = (e as CustomEvent<string>).detail;
+    for (const [id, shell] of mockShells) {
+      if (shell.authority !== authority) continue;
+      mockShells.delete(id);
+      shell.on({ kind: "closed" });
+    }
+  });
+}
 
 export const termApi: TermBackend = isTauri ? tauriBackend : mockBackend;

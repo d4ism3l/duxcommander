@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 pub const PALETTES: &[&str] =
     &["dux", "nord", "catppuccin", "tokyo", "gruvbox", "rosepine", "solarized", "oled"];
 
+/// Esquemas de color de la terminal; `app` sigue al tema de la aplicación.
+pub const TERM_THEMES: &[&str] =
+    &["app", "dark", "light", "solarized_dark", "solarized_light", "nord", "gruvbox", "one_dark", "high_contrast"];
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -18,6 +22,8 @@ pub struct Settings {
     pub panels: Panels,
     pub interface: Interface,
     pub behavior: Behavior,
+    pub terminal: TerminalSettings,
+    pub connections: Connections,
     pub keys: BTreeMap<String, String>,
     pub favorites: Vec<Favorite>,
     /// Sincronizaciones guardadas: las dos carpetas y las opciones de comparar.
@@ -260,6 +266,42 @@ pub struct Behavior {
     pub copy_comments: bool,
 }
 
+/// Aspecto de las terminales: fuente, tamaño, colores y cursor.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TerminalSettings {
+    /// Fuente monoespaciada; vacía = la monoespaciada de la aplicación.
+    pub font_family: String,
+    pub font_size: u8,
+    /// Interlineado en porcentaje (100 = normal).
+    pub line_height: u8,
+    pub theme: String,
+    pub cursor_style: String,
+    pub cursor_blink: bool,
+    pub scrollback: u32,
+    /// Copiar al portapapeles lo que se selecciona con el ratón.
+    pub copy_on_select: bool,
+}
+
+/// Conexiones remotas: reconexión automática y lo que se recuerda de cada pestaña.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Connections {
+    /// Ante una caída, reconectar solo y volver a la carpeta en la que se estaba.
+    pub auto_reconnect: bool,
+    pub reconnect_attempts: u8,
+    /// Segundos de espera entre intentos.
+    pub reconnect_delay: u8,
+    /// Al arrancar, reconectar las pestañas remotas guardadas en la sesión.
+    pub restore_remote: bool,
+    /// Seguir la carpeta del shell para volver a ella al reconectar o al reabrir la aplicación.
+    pub track_term_dir: bool,
+    /// Guardar las terminales en la sesión y reabrirlas al arrancar.
+    pub restore_terminals: bool,
+    /// Clave privada SSH con la que se cifra el respaldo; vacío: `~/.ssh/id_ed25519` o `~/.ssh/id_rsa`.
+    pub backup_key: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct Session {
@@ -276,6 +318,8 @@ impl Default for Settings {
             panels: Panels::default(),
             interface: Interface::default(),
             behavior: Behavior::default(),
+            terminal: TerminalSettings::default(),
+            connections: Connections::default(),
             keys: BTreeMap::new(),
             favorites: Vec::new(),
             syncs: Vec::new(),
@@ -371,6 +415,33 @@ impl Default for Behavior {
     }
 }
 
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            font_family: String::new(),
+            font_size: 13,
+            line_height: 100,
+            theme: "app".into(),
+            cursor_style: "block".into(),
+            cursor_blink: true,
+            scrollback: 5000,
+            copy_on_select: false,
+        }
+    }
+}
+
+impl Default for Connections {
+    fn default() -> Self {
+        Self { auto_reconnect: true, reconnect_attempts: 5, reconnect_delay: 3, restore_remote: true, track_term_dir: true, restore_terminals: true, backup_key: String::new() }
+    }
+}
+
+fn clean_font(font: &mut String) {
+    if font.len() > 120 || font.chars().any(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '<' | '>')) {
+        font.clear();
+    }
+}
+
 fn one_of(value: &mut String, allowed: &[&str], fallback: &str) {
     if !allowed.contains(&value.as_str()) {
         *value = fallback.to_owned();
@@ -390,9 +461,7 @@ impl Settings {
         if !a.accent.is_empty() && !is_hex_color(&a.accent) {
             a.accent.clear();
         }
-        if a.font_family.len() > 120 || a.font_family.chars().any(|c| matches!(c, ';' | '{' | '}' | '<' | '>')) {
-            a.font_family.clear();
-        }
+        clean_font(&mut a.font_family);
         a.font_size = a.font_size.clamp(10, 22);
         a.icon_size = a.icon_size.clamp(12, 32);
         a.row_height = a.row_height.clamp(18, 44);
@@ -411,6 +480,19 @@ impl Settings {
         one_of(&mut self.behavior.default_conflict, &["ask", "skip", "overwrite", "overwrite_older", "keep_both"], &d.behavior.default_conflict);
 
         self.behavior.max_jobs = self.behavior.max_jobs.min(16);
+
+        let term = &mut self.terminal;
+        clean_font(&mut term.font_family);
+        term.font_size = term.font_size.clamp(8, 32);
+        term.line_height = term.line_height.clamp(100, 200);
+        one_of(&mut term.theme, TERM_THEMES, &d.terminal.theme);
+        one_of(&mut term.cursor_style, &["block", "bar", "underline"], &d.terminal.cursor_style);
+        term.scrollback = term.scrollback.clamp(500, 100_000);
+        let conn = &mut self.connections;
+        conn.reconnect_attempts = conn.reconnect_attempts.clamp(1, 20);
+        conn.reconnect_delay = conn.reconnect_delay.clamp(1, 60);
+        let key = conn.backup_key.trim().to_owned();
+        conn.backup_key = if key.len() > 4096 || key.chars().any(char::is_control) { String::new() } else { key };
         let editor = self.behavior.editor.trim().to_owned();
         self.behavior.editor = if editor.len() > 4096 || editor.chars().any(char::is_control) { String::new() } else { editor };
 
@@ -511,6 +593,43 @@ mod tests {
         save(&path, &s).unwrap();
         assert_eq!(load(&path), s);
         assert!(!path.with_extension("toml.tmp").exists());
+    }
+
+    #[test]
+    fn terminal_y_conexiones_se_normalizan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.toml");
+        fs::write(
+            &path,
+            r##"
+[terminal]
+font_family = "Mono } body"
+font_size = 99
+line_height = 20
+theme = "arcoiris"
+cursor_style = "bar"
+cursor_blink = false
+scrollback = 1
+
+[connections]
+auto_reconnect = false
+reconnect_attempts = 0
+reconnect_delay = 200
+"##,
+        )
+        .unwrap();
+        let s = load(&path);
+        assert_eq!(s.terminal.font_family, "");
+        assert_eq!(s.terminal.font_size, 32);
+        assert_eq!(s.terminal.line_height, 100);
+        assert_eq!(s.terminal.theme, "app");
+        assert_eq!(s.terminal.cursor_style, "bar");
+        assert!(!s.terminal.cursor_blink);
+        assert_eq!(s.terminal.scrollback, 500);
+        assert!(!s.connections.auto_reconnect);
+        assert_eq!(s.connections.reconnect_attempts, 1);
+        assert_eq!(s.connections.reconnect_delay, 60);
+        assert!(s.connections.restore_remote, "lo que falta toma su valor por defecto");
     }
 
     #[test]

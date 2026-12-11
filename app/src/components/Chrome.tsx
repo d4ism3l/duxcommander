@@ -10,6 +10,7 @@ import { errorText } from "../errors";
 import { activeTab, goTo, usePanels } from "../store/panels";
 import { isDark, useSettings, useT } from "../store/settings";
 import { toast, useUi } from "../store/ui";
+import { focusTerminal, sendToTerminal } from "../features/term/sessions";
 import { RemoteMenu } from "./Remote";
 import { UserButtons, UserMenu } from "../features/user/Bar";
 import { commandIcon } from "../commandIcons";
@@ -191,6 +192,9 @@ export function CommandLine() {
   const t = useT();
   const side = usePanels((s) => s.activeSide);
   const path = usePanels((s) => activeTab(side, s).path);
+  const termKey = usePanels((s) => (activeTab(side, s).term ? activeTab(side, s).key : null));
+  const termDir = usePanels((s) => activeTab(side, s).term?.cwd ?? null);
+  const shown = termKey != null ? (termDir ?? path) : path;
   const focusTick = useUi((s) => s.cmdlineFocus);
   const [value, setValue] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -200,6 +204,16 @@ export function CommandLine() {
   }, [focusTick]);
 
   const submit = async () => {
+    if (termKey != null) {
+      if (!value.trim()) return;
+      if (!sendToTerminal(termKey, value)) {
+        toast(t("cmdline.termClosed"), "error");
+        return;
+      }
+      setValue("");
+      focusTerminal(termKey);
+      return;
+    }
     const text = value.trim();
     if (!text) return;
     const target = text.startsWith("cd ") ? text.slice(3).trim() : text;
@@ -218,12 +232,12 @@ export function CommandLine() {
 
   return (
     <div className="command-line">
-      <label htmlFor="dux-cmdline" className="cmd-path" title={safeName(path)}>{safeName(path)}&gt;</label>
+      <label htmlFor="dux-cmdline" className="cmd-path" title={safeName(shown)} data-term={termKey != null || undefined}>{safeName(shown)}{termKey != null ? "$" : ">"}</label>
       <input
         id="dux-cmdline"
         ref={input}
         value={value}
-        placeholder={t("cmdline.hint")}
+        placeholder={t(termKey != null ? "cmdline.termHint" : "cmdline.hint")}
         spellCheck={false}
         autoComplete="off"
         onChange={(e) => setValue(e.target.value)}
@@ -325,11 +339,12 @@ export function PromptDialog() {
           {request.multiline ? (
             <textarea
               autoFocus
-              rows={5}
+              rows={request.readOnly ? Math.min(16, value.split("\n").length + 3) : 5}
               value={value}
+              readOnly={request.readOnly}
               onChange={(e) => setValue(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey || request.readOnly)) {
                   e.preventDefault();
                   e.currentTarget.form?.requestSubmit();
                 }
@@ -340,7 +355,7 @@ export function PromptDialog() {
             <input autoFocus type={request.secret ? "password" : "text"} value={value} readOnly={request.readOnly} spellCheck={false} autoComplete="off" onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.currentTarget.select()} aria-invalid={error != null} />
           )}
         </label>
-        {request.multiline && <p className="muted tools-hint">{t("prompt.multilineHint")}</p>}
+        {request.multiline && !request.readOnly && <p className="muted tools-hint">{t("prompt.multilineHint")}</p>}
         {error && <p className="field-error" role="alert">{error}</p>}
         <div className="dialog-actions">
           <button type="button" className="btn" onClick={() => useUi.setState({ prompt: null })}>{t("common.cancel")}</button>

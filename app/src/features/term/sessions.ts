@@ -1,60 +1,77 @@
 import "@xterm/xterm/css/xterm.css";
 
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal, type ITheme } from "@xterm/xterm";
+import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 
 import { errorText } from "../../errors";
-import { comboFromEvent } from "../../format";
+import { baseName, comboFromEvent } from "../../format";
+import type { TerminalSettings } from "../../ipc";
 import { closeTab, patchTerm, usePanels, type Side } from "../../store/panels";
-import { currentT } from "../../store/settings";
-import { fromBase64, termApi } from "./api";
+import { authorityOf, autoReconnects, cancelReconnect, reconnect, wasConnected } from "../../store/remote";
+import { currentT, useSettings } from "../../store/settings";
+import { fromBase64, termApi, type TermMsg } from "./api";
+import { termFont, termTheme } from "./themes";
 
 /** Atajos que la terminal no se queda: los atiende la aplicación aunque el foco esté en ella. */
 export const TERM_PASS = new Set(["Ctrl+J", "Ctrl+Shift+T", "Ctrl+Shift+W", "Ctrl+Tab", "Ctrl+Shift+Tab"]);
 
-const LIGHT: ITheme = {
-  black: "#1e1e1e", red: "#c42b1c", green: "#107c10", yellow: "#8a6d00", blue: "#005fb8", magenta: "#8a3ffc", cyan: "#00788a", white: "#6e6e6e",
-  brightBlack: "#5a5a5a", brightRed: "#e0362c", brightGreen: "#0e9a0e", brightYellow: "#a58300", brightBlue: "#2b7bd6", brightMagenta: "#a05cff", brightCyan: "#0096ad", brightWhite: "#8a8a8a",
-};
-
-const DARK: ITheme = {
-  black: "#2c2c2c", red: "#ff7b72", green: "#7ee787", yellow: "#e3b341", blue: "#60cdff", magenta: "#d2a8ff", cyan: "#76e3ea", white: "#d0d0d0",
-  brightBlack: "#7a7a7a", brightRed: "#ffa198", brightGreen: "#aff5b4", brightYellow: "#f8e3a1", brightBlue: "#a5d6ff", brightMagenta: "#e2c5ff", brightCyan: "#b3f0ff", brightWhite: "#ffffff",
-};
-
-function cssVar(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-}
-
-/** Colores de la terminal sacados del tema activo de la aplicación. */
-function themeOf(): ITheme {
-  const dark = document.documentElement.dataset.theme === "dark";
-  return {
-    ...(dark ? DARK : LIGHT),
-    background: cssVar("--dux-panel"),
-    foreground: cssVar("--dux-text"),
-    cursor: cssVar("--dux-accent"),
-    cursorAccent: cssVar("--dux-panel"),
-    selectionBackground: dark ? "rgba(96, 205, 255, 0.3)" : "rgba(0, 95, 184, 0.22)",
-  };
-}
-
 /**
  * Una terminal viva. No pertenece a ningún componente: la pestaña solo coloca `el` en su sitio,
  * de modo que intercambiar paneles o mover la pestaña no reinicia el shell. Se destruye cuando
- * su pestaña desaparece de los dos paneles.
+ * su pestaña desaparece de los dos paneles. Si es SSH y la conexión se cae, se reconecta (según
+ * los ajustes) y vuelve a abrir el shell en la última carpeta conocida.
  */
 interface Session {
   key: number;
   el: HTMLDivElement;
   term: Terminal;
   fit: () => void;
+  /** Carpeta en la que se abrió la pestaña. */
+  path: string;
+  authority: string | null;
   id: number | null;
+  /** Cada apertura del shell tiene su número: los mensajes de una anterior se ignoran. */
+  gen: number;
   closed: boolean;
+  exited: boolean;
   disposed: boolean;
+  /** Última carpeta del shell, como ruta de DuxCommander (local o `sftp://…`). */
+  cwd: string | null;
+  /** Carpeta remota relativa a la personal (`~/x`), cuando el shell solo la da así. */
+  tilde: string | null;
+  /** El shell anuncia su carpeta con OSC 7: los títulos ya no se usan para deducirla. */
+  osc7: boolean;
+  /** Reconectando: lo que se teclea no va a ningún sitio. */
+  reconnecting: boolean;
+  /** La reconexión falló: Intro reintenta y Esc cierra la pestaña. */
+  failed: boolean;
 }
 
 const sessions = new Map<number, Session>();
+/** Líneas enviadas a una terminal cuyo shell aún no está listo (abriendo o reconectando). */
+const queued = new Map<number, string[]>();
+
+function termSettings(): TerminalSettings {
+  return useSettings.getState().settings.terminal;
+}
+
+function optionsOf(s: TerminalSettings): ITerminalOptions {
+  return {
+    fontFamily: termFont(s),
+    fontSize: s.font_size,
+    lineHeight: s.line_height / 100,
+    cursorStyle: s.cursor_style,
+    cursorBlink: s.cursor_blink,
+    scrollback: s.scrollback,
+    theme: termTheme(s.theme),
+  };
+}
+
+/** El hueco alrededor de la terminal toma el fondo de su esquema de colores. */
+function paint(s: Session): void {
+  const host = s.el.parentElement;
+  if (host) host.style.background = String(s.term.options.theme?.background ?? "");
+}
 
 function sideOf(key: number): Side | null {
   const { panels } = usePanels.getState();
@@ -62,22 +79,191 @@ function sideOf(key: number): Side | null {
   return null;
 }
 
-function create(key: number, path: string, host: HTMLElement): Session {
+function note(s: Session, text: string): void {
+  s.term.write(`\r\n\x1b[2m[${text}]\x1b[0m\r\n`);
+}
+
+/** Comillas de shell para un trozo de ruta. */
+function shellQuote(text: string): string {
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Guarda la carpeta del shell si ha cambiado (y si los ajustes piden seguirla). */
+function setCwd(s: Session, cwd: string | null, tilde: string | null): void {
+  if (!useSettings.getState().settings.connections.track_term_dir) return;
+  s.tilde = tilde;
+  if (cwd === s.cwd && !tilde) return;
+  s.cwd = cwd;
+  const shown = cwd ?? tilde;
+  const title = shown ? baseName(shown.replace(/\/+$/, "")) || shown : null;
+  patchTerm(s.key, cwd ? { cwd, ...(title ? { title } : {}) } : title ? { title } : {});
+}
+
+/** OSC 7 (`file://equipo/ruta`): la forma exacta en que muchos shells anuncian su carpeta. */
+function onOsc7(s: Session, data: string): boolean {
+  const m = /^file:\/\/[^/]*(\/.*)$/.exec(data);
+  if (!m) return false;
+  let path: string;
+  try {
+    path = decodeURIComponent(m[1]);
+  } catch {
+    return false;
+  }
+  s.osc7 = true;
+  setCwd(s, s.authority ? `${s.authority}${path}` : path, null);
+  return true;
+}
+
+/** Título con la forma habitual `usuario@equipo: carpeta` (el de bash en Debian/Ubuntu). */
+function onTitle(s: Session, data: string): boolean {
+  if (s.osc7) return false;
+  const m = /^[^\s@:]+@[^\s:]+:\s*(.+?)\s*$/.exec(data);
+  if (!m) return false;
+  const dir = m[1];
+  if (dir.startsWith("/")) setCwd(s, s.authority ? `${s.authority}${dir}` : dir, null);
+  else if (dir === "~" || dir.startsWith("~/")) {
+    const home = usePanels.getState().roots?.home;
+    if (s.authority) setCwd(s, null, dir);
+    else if (home) setCwd(s, `${home.replace(/\/+$/, "")}${dir.slice(1)}`, null);
+  }
+  return false;
+}
+
+/** Abre (o vuelve a abrir) el shell de la sesión en `where`. */
+function openShell(s: Session, where: string): void {
+  const t = currentT();
+  const gen = ++s.gen;
+  s.closed = false;
+  s.exited = false;
+  const live = () => !s.disposed && s.gen === gen;
+
+  const onMsg = (msg: TermMsg) => {
+    if (!live()) return;
+    if (msg.kind === "data") s.term.write(fromBase64(msg.data));
+    else if (msg.kind === "exit") {
+      s.exited = true;
+      if (msg.code) s.term.write(`\r\n\x1b[2m[${t("term.exitCode", { code: msg.code })}]\x1b[0m`);
+    } else if (msg.kind === "closed") onClosed(s, gen);
+  };
+
+  termApi
+    .open(where, s.term.cols, s.term.rows, onMsg)
+    .then((info) => {
+      if (!live()) {
+        void termApi.close(info.id);
+        return;
+      }
+      s.id = info.id;
+      patchTerm(s.key, { remote: info.remote, state: s.closed ? "closed" : "running", ...(s.cwd ? {} : { title: info.title }) });
+      if (s.term.cols && s.term.rows) void termApi.resize(info.id, s.term.cols, s.term.rows).catch(() => {});
+      if (s.authority && s.tilde) {
+        const rest = s.tilde.slice(2);
+        void termApi.write(info.id, ` cd ~${rest ? `/${shellQuote(rest)}` : ""} && clear\r`).catch(() => {});
+      }
+      flush(s);
+    })
+    .catch((e) => {
+      if (!live()) return;
+      const code = String(e);
+      if (s.authority && autoReconnects(s.authority, code)) {
+        void recover(s, false);
+        return;
+      }
+      s.term.write(`\x1b[31m${errorText(t, e)}\x1b[0m\r\n`);
+      end(s, t("term.ended"));
+    });
+}
+
+/** Escribe en el shell las líneas que esperaban a que estuviera listo. */
+function flush(s: Session): void {
+  const lines = queued.get(s.key);
+  if (!lines || s.id == null) return;
+  queued.delete(s.key);
+  const id = s.id;
+  for (const line of lines) void termApi.write(id, `${line}\r`).catch(() => end(s, currentT()("term.ended")));
+}
+
+/**
+ * Inyecta `line` en el shell de la terminal `key` como si se tecleara y se pulsara Intro. Si el
+ * shell aún se está abriendo o reconectando, la línea espera y se envía en cuanto esté listo.
+ * Devuelve `false` si la terminal ya terminó y no puede recibirla.
+ */
+export function sendToTerminal(key: number, line: string): boolean {
+  const s = sessions.get(key);
+  if (s && (s.closed || s.failed) && !s.reconnecting) return false;
+  if (s && s.id != null && !s.reconnecting) {
+    void termApi.write(s.id, `${line}\r`).catch(() => end(s, currentT()("term.ended")));
+    return true;
+  }
+  queued.set(key, [...(queued.get(key) ?? []), line]);
+  return true;
+}
+
+function end(s: Session, text: string): void {
+  queued.delete(s.key);
+  if (s.closed || s.disposed) return;
+  s.closed = true;
+  s.id = null;
+  note(s, text);
+  patchTerm(s.key, { state: "closed" });
+}
+
+/** El shell terminó: si fue una caída de SSH (sin `exit`), se intenta reconectar. */
+function onClosed(s: Session, gen: number): void {
+  if (s.disposed || s.gen !== gen) return;
+  s.id = null;
+  if (s.authority && !s.exited && autoReconnects(s.authority, "connection_lost")) {
+    void recover(s, false);
+    return;
+  }
+  end(s, currentT()("term.ended"));
+}
+
+/** Reconecta el servidor de la sesión y vuelve a abrir el shell en la última carpeta conocida. */
+async function recover(s: Session, manual: boolean): Promise<void> {
+  const t = currentT();
+  if (!s.authority) return;
+  s.closed = true;
+  s.id = null;
+  s.reconnecting = true;
+  s.failed = false;
+  const again = wasConnected(s.authority);
+  patchTerm(s.key, { state: "reconnecting" });
+  note(s, t(again ? "term.reconnecting" : "term.connecting"));
+  const ok = await reconnect(s.authority, manual);
+  s.reconnecting = false;
+  if (s.disposed) return;
+  if (!ok) {
+    s.closed = false;
+    s.failed = true;
+    end(s, t("term.reconnectFailed"));
+    return;
+  }
+  s.failed = false;
+  note(s, t(again ? "term.reconnected" : "term.connected"));
+  openShell(s, s.cwd ?? s.path);
+}
+
+function create(key: number, path: string, cwd: string | null, host: HTMLElement): Session {
   const el = document.createElement("div");
   el.className = "term-view";
   host.appendChild(el);
-  const term = new Terminal({ fontFamily: cssVar("--dux-mono") || "monospace", fontSize: 13, cursorBlink: true, scrollback: 5000, theme: themeOf() });
+  const term = new Terminal(optionsOf(termSettings()));
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.open(el);
   const s: Session = {
-    key, el, term, id: null, closed: false, disposed: false,
+    key, el, term, path, authority: authorityOf(path), id: null, gen: 0, closed: false, exited: false, disposed: false,
+    cwd, tilde: null, osc7: false, reconnecting: false, failed: false,
     fit: () => {
       if (el.offsetWidth > 0 && el.offsetHeight > 0) fitAddon.fit();
     },
   };
   s.fit();
-  const t = currentT();
+
+  term.parser.registerOscHandler(7, (data) => onOsc7(s, data));
+  term.parser.registerOscHandler(0, (data) => onTitle(s, data));
+  term.parser.registerOscHandler(2, (data) => onTitle(s, data));
 
   term.attachCustomKeyEventHandler((ev) => {
     const combo = comboFromEvent(ev);
@@ -94,53 +280,40 @@ function create(key: number, path: string, host: HTMLElement): Session {
     return true;
   });
 
-  const end = (note: string) => {
-    if (s.closed || s.disposed) return;
-    s.closed = true;
-    term.write(`\r\n\x1b[2m[${note}]\x1b[0m\r\n`);
-    patchTerm(key, { state: "closed" });
-  };
-
-  termApi
-    .open(path, term.cols, term.rows, (msg) => {
-      if (s.disposed) return;
-      if (msg.kind === "data") term.write(fromBase64(msg.data));
-      else if (msg.kind === "exit" && msg.code) term.write(`\r\n\x1b[2m[${t("term.exitCode", { code: msg.code })}]\x1b[0m`);
-      else if (msg.kind === "closed") end(t("term.ended"));
-    })
-    .then((info) => {
-      if (s.disposed) {
-        void termApi.close(info.id);
-        return;
-      }
-      s.id = info.id;
-      patchTerm(key, { title: info.title, remote: info.remote, state: s.closed ? "closed" : "running" });
-      if (term.cols && term.rows) void termApi.resize(info.id, term.cols, term.rows).catch(() => {});
-    })
-    .catch((e) => {
-      if (s.disposed) return;
-      term.write(`\x1b[31m${errorText(t, e)}\x1b[0m\r\n`);
-      end(t("term.ended"));
-    });
+  term.onSelectionChange(() => {
+    if (termSettings().copy_on_select && term.hasSelection()) void navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+  });
 
   term.onData((data) => {
+    if (s.reconnecting) return;
+    if (s.failed) {
+      if (data === "\r") restartTerminal(key);
+      else if (data === "\x1b") {
+        const side = sideOf(key);
+        if (side) closeTab(side, usePanels.getState().panels[side].tabs.findIndex((tb) => tb.key === key));
+      }
+      return;
+    }
     if (s.closed) {
       const side = sideOf(key);
       if (side) closeTab(side, usePanels.getState().panels[side].tabs.findIndex((tb) => tb.key === key));
-    } else if (s.id != null) void termApi.write(s.id, data).catch(() => end(t("term.ended")));
+    } else if (s.id != null) void termApi.write(s.id, data).catch(() => end(s, currentT()("term.ended")));
   });
   term.onResize(({ cols, rows }) => {
     if (s.id != null) void termApi.resize(s.id, cols, rows).catch(() => {});
   });
   sessions.set(key, s);
+  paint(s);
+  openShell(s, cwd ?? path);
   return s;
 }
 
 /** Coloca la terminal de la pestaña `key` dentro de `host`, creándola la primera vez. */
-export function attachTerminal(key: number, path: string, host: HTMLElement): Session {
+export function attachTerminal(key: number, path: string, cwd: string | null, host: HTMLElement): Session {
   const existing = sessions.get(key);
-  if (!existing) return create(key, path, host);
+  if (!existing) return create(key, path, cwd, host);
   if (existing.el.parentElement !== host) host.appendChild(existing.el);
+  paint(existing);
   existing.fit();
   return existing;
 }
@@ -158,8 +331,39 @@ export function focusTerminal(key: number): void {
   s.term.focus();
 }
 
+/**
+ * Vuelve a abrir el shell de la pestaña `key` en su última carpeta. En SSH reconecta antes el
+ * servidor (a petición del usuario: un intento); en local abre un shell nuevo.
+ */
+export function restartTerminal(key: number): void {
+  const s = sessions.get(key);
+  if (!s) return;
+  if (s.id != null) void termApi.close(s.id);
+  s.gen++;
+  s.id = null;
+  if (s.authority) {
+    void recover(s, true);
+    return;
+  }
+  s.term.reset();
+  openShell(s, s.cwd ?? s.path);
+}
+
+/** Deja de reintentar la reconexión de la terminal `key`. */
+export function stopReconnect(key: number): void {
+  const s = sessions.get(key);
+  if (s?.authority) cancelReconnect(s.authority);
+}
+
+/** Carpeta actual de la terminal `key` (o la de apertura, si el shell no la ha dicho). */
+export function terminalDir(key: number): string | null {
+  const s = sessions.get(key);
+  return s ? (s.cwd ?? s.path) : null;
+}
+
 function dispose(s: Session): void {
   s.disposed = true;
+  queued.delete(s.key);
   if (s.id != null) void termApi.close(s.id);
   s.term.dispose();
   s.el.remove();
@@ -174,10 +378,27 @@ usePanels.subscribe((state) => {
   for (const s of [...sessions.values()]) if (!alive.has(s.key)) dispose(s);
 });
 
-const themes = new MutationObserver(() => {
-  for (const s of sessions.values()) s.term.options.theme = themeOf();
+function applyOptions(): void {
+  const opts = optionsOf(termSettings());
+  for (const s of sessions.values()) {
+    for (const [k, v] of Object.entries(opts)) (s.term.options as Record<string, unknown>)[k] = v;
+    paint(s);
+    s.fit();
+  }
+}
+
+let lastTerminal = useSettings.getState().settings.terminal;
+useSettings.subscribe((state) => {
+  if (state.settings.terminal === lastTerminal) return;
+  lastTerminal = state.settings.terminal;
+  applyOptions();
 });
-themes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style", "class"] });
+
+if (typeof MutationObserver !== "undefined") {
+  new MutationObserver(() => {
+    if (termSettings().theme === "app" || termSettings().font_family === "") applyOptions();
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style", "class"] });
+}
 
 export function focusInTerminal(): boolean {
   return !!(document.activeElement as HTMLElement | null)?.closest?.(".term-pane");

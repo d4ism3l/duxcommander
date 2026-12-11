@@ -1,22 +1,24 @@
 import { useEffect, useState } from "react";
-import { Info, Keyboard, LayoutPanelLeft, MousePointerClick, Paintbrush, PanelsTopLeft, Search, X, type LucideIcon } from "lucide-react";
+import { Info, Keyboard, LayoutPanelLeft, MousePointerClick, Paintbrush, PanelsTopLeft, PlugZap, Search, SquareTerminal, X, type LucideIcon } from "lucide-react";
 
 import { COMMANDS, buildKeymap, keysOf } from "../commands";
 import { DEFAULT_SETTINGS } from "../defaults";
 import { comboFromEvent } from "../format";
 import type { Settings } from "../ipc";
 import { ACCENTS, PALETTES, contrast, resolveTokens } from "../palettes";
+import { TERM_THEMES, termFont, termTheme } from "../features/term/themes";
 import { isDark, resetSection, setSetting, updateSettings, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
 import { useDialog } from "./Chrome";
 
-type Section = "appearance" | "panels" | "interface" | "behavior";
+type Section = "appearance" | "panels" | "interface" | "behavior" | "terminal" | "connections";
 
 type Item =
   | { kind: "bool"; key: string }
   | { kind: "select"; key: string; options: string[] }
-  | { kind: "range"; key: string; min: number; max: number; unit: string }
-  | { kind: "text"; key: string }
+  | { kind: "range"; key: string; min: number; max: number; unit: string; step?: number }
+  | { kind: "text"; key: string; mono?: boolean }
+  | { kind: "termTheme"; key: string }
   | { kind: "program"; key: string }
   | { kind: "palette"; key: string }
   | { kind: "accent"; key: string };
@@ -103,11 +105,41 @@ const PAGES: Page[] = [
       { kind: "bool", key: "confirm_overwrite" },
     ],
   },
+  {
+    id: "terminal", icon: SquareTerminal,
+    items: [
+      { kind: "termTheme", key: "theme" },
+      { kind: "text", key: "font_family", mono: true },
+      { kind: "range", key: "font_size", min: 8, max: 32, unit: "px" },
+      { kind: "range", key: "line_height", min: 100, max: 200, unit: "%", step: 5 },
+      { kind: "select", key: "cursor_style", options: ["block", "bar", "underline"] },
+      { kind: "bool", key: "cursor_blink" },
+      { kind: "range", key: "scrollback", min: 500, max: 100000, unit: "", step: 500 },
+      { kind: "bool", key: "copy_on_select" },
+    ],
+  },
+  {
+    id: "connections", icon: PlugZap,
+    items: [
+      { kind: "bool", key: "auto_reconnect" },
+      { kind: "range", key: "reconnect_attempts", min: 1, max: 20, unit: "" },
+      { kind: "range", key: "reconnect_delay", min: 1, max: 60, unit: "s" },
+      { kind: "bool", key: "restore_remote" },
+      { kind: "bool", key: "track_term_dir" },
+      { kind: "bool", key: "restore_terminals" },
+      { kind: "text", key: "backup_key", mono: true },
+    ],
+  },
 ];
 
 const FONT_SUGGESTIONS = [
   "Inter", "Segoe UI", "Ubuntu", "Noto Sans", "Cantarell", "Roboto", "DejaVu Sans", "Liberation Sans", "Open Sans",
   "JetBrains Mono", "Cascadia Mono", "Fira Code", "DejaVu Sans Mono", "Ubuntu Mono", "Consolas",
+];
+
+const MONO_SUGGESTIONS = [
+  "JetBrains Mono", "Cascadia Code", "Cascadia Mono", "Fira Code", "Fira Mono", "Source Code Pro", "Hack", "Iosevka",
+  "DejaVu Sans Mono", "Ubuntu Mono", "Liberation Mono", "Noto Sans Mono", "Menlo", "Consolas", "monospace",
 ];
 
 const LANGUAGE_NAMES: Record<string, string> = { es: "Español", en: "English" };
@@ -154,6 +186,44 @@ function AccentPicker({ value, onPick }: { value: string; onPick: (hex: string) 
   );
 }
 
+/** Elección del esquema de color con una muestra de cada uno y una vista previa con la fuente y el tamaño. */
+function TermThemePicker({ value, onPick }: { value: string; onPick: (id: string) => void }) {
+  const t = useT();
+  const term = useSettings((s) => s.settings.terminal);
+  useSettings(isDark);
+  const current = termTheme(term.theme);
+  const ansi = ["red", "green", "yellow", "blue", "magenta", "cyan"] as const;
+  return (
+    <div className="term-themes">
+      <div className="term-theme-grid" role="radiogroup">
+        {TERM_THEMES.map((id) => {
+          const k = termTheme(id);
+          return (
+            <button key={id} type="button" role="radio" aria-checked={value === id} className="term-theme" data-on={value === id || undefined} onClick={() => onPick(id)}>
+              <span className="term-swatch" style={{ background: k.background, color: k.foreground }}>
+                <span>$_</span>
+                <span className="term-dots">
+                  {ansi.map((c) => <i key={c} style={{ background: k[c] }} />)}
+                </span>
+              </span>
+              <span className="palette-name">{t(`opt.term.${id}`)}</span>
+            </button>
+          );
+        })}
+      </div>
+      <pre
+        className="term-preview"
+        aria-label={t("set.terminal.preview")}
+        style={{ background: current.background, color: current.foreground, fontFamily: termFont(term), fontSize: term.font_size, lineHeight: term.line_height / 100 }}
+      >
+        <span style={{ color: current.green }}>yo@servidor</span>:<span style={{ color: current.blue }}>~/proyectos</span>$ ls -la{"\n"}
+        <span style={{ color: current.blue }}>docs</span>  <span style={{ color: current.green }}>build.sh</span>  notas.txt  <span style={{ color: current.red }}>error.log</span>{"\n"}
+        <span style={{ color: current.green }}>yo@servidor</span>:<span style={{ color: current.blue }}>~/proyectos</span>$ <span className="term-preview-cursor" data-style={term.cursor_style} style={{ background: term.cursor_style === "block" ? current.cursor : undefined, borderColor: current.cursor }}>{" "}</span>
+      </pre>
+    </div>
+  );
+}
+
 function ItemRow({ page, item }: { page: Section; item: Item }) {
   const t = useT();
   const section = useSettings((s) => s.settings[page]) as unknown as Record<string, string | number | boolean>;
@@ -164,7 +234,7 @@ function ItemRow({ page, item }: { page: Section; item: Item }) {
   const id = `set-${page}-${item.key}`;
   const set = (v: string | number | boolean) =>
     setSetting(page, item.key as keyof Settings[Section], v as never);
-  const stacked = item.kind === "palette" || item.kind === "accent";
+  const stacked = item.kind === "palette" || item.kind === "accent" || item.kind === "termTheme";
 
   return (
     <div className="setting" data-stacked={stacked || undefined}>
@@ -179,21 +249,21 @@ function ItemRow({ page, item }: { page: Section; item: Item }) {
         {item.kind === "select" && (
           <select id={id} value={String(value)} onChange={(e) => set(e.target.value)}>
             {item.options.map((o) => (
-              <option key={o} value={o}>{item.key === "language" ? LANGUAGE_NAMES[o] : t(`opt.${o}`)}</option>
+              <option key={o} value={o}>{item.key === "language" ? LANGUAGE_NAMES[o] : t(`opt.${page === "terminal" ? "cursor." : ""}${o}`)}</option>
             ))}
           </select>
         )}
         {item.kind === "range" && (
           <>
-            <input id={id} type="range" min={item.min} max={item.max} value={Number(value)} onChange={(e) => set(Number(e.target.value))} />
+            <input id={id} type="range" min={item.min} max={item.max} step={item.step ?? 1} value={Number(value)} onChange={(e) => set(Number(e.target.value))} />
             <output htmlFor={id}>{String(value)} {item.unit}</output>
           </>
         )}
         {item.kind === "text" && (
           <>
-            <input id={id} type="text" list={`${id}-list`} value={String(value)} maxLength={120} spellCheck={false} placeholder="system-ui" onChange={(e) => set(e.target.value.replace(/[;{}<>]/g, ""))} />
+            <input id={id} type="text" list={`${id}-list`} value={String(value)} maxLength={120} spellCheck={false} placeholder={item.mono ? t("set.terminal.font_family.placeholder") : "system-ui"} onChange={(e) => set(e.target.value.replace(/[;{}<>"]/g, ""))} />
             <datalist id={`${id}-list`}>
-              {FONT_SUGGESTIONS.map((f) => <option key={f} value={f} />)}
+              {(item.mono ? MONO_SUGGESTIONS : FONT_SUGGESTIONS).map((f) => <option key={f} value={f} />)}
             </datalist>
           </>
         )}
@@ -202,6 +272,7 @@ function ItemRow({ page, item }: { page: Section; item: Item }) {
         )}
         {item.kind === "palette" && <PalettePicker value={String(value)} onPick={set} />}
         {item.kind === "accent" && <AccentPicker value={String(value)} onPick={set} />}
+        {item.kind === "termTheme" && <TermThemePicker value={String(value)} onPick={set} />}
       </div>
     </div>
   );

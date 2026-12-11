@@ -5,6 +5,7 @@ import { errorText } from "../errors";
 import { safeName } from "../format";
 import { api, type FtpConn, type RemoteInfo, type SshConn } from "../ipc";
 import { goTo, setBusy, usePanels, type Side } from "../store/panels";
+import { disconnectRemote, markConnected } from "../store/remote";
 import type { Translate } from "../i18n";
 import { useSettings, useT } from "../store/settings";
 import { keysOf, runCommand } from "../commands";
@@ -14,7 +15,7 @@ import { useDialog } from "./Chrome";
 type Kind = "ssh" | "ftp";
 type Conn = SshConn | FtpConn;
 
-const EMPTY_SSH: SshConn = { id: "", name: "", host: "", port: 22, user: "", auth: "agent", key_path: "", initial_dir: "", group: "" };
+const EMPTY_SSH: SshConn = { id: "", name: "", host: "", port: 22, user: "", auth: "agent", key_path: "", initial_dir: "", group: "", forward_agent: null };
 const EMPTY_FTP: FtpConn = { id: "", name: "", host: "", port: 21, user: "", tls: "explicit", passive: true, initial_dir: "", pinned: "" };
 const FTP_PORT = { explicit: 21, implicit: 990, none: 21 } as const;
 
@@ -35,6 +36,7 @@ export async function connectInPanel(side: Side, kind: Kind, conn: { id: string;
   try {
     const info = kind === "ssh" ? await api.sshConnect(conn.id) : await api.ftpConnect(conn.id);
     if (cancelled) return;
+    markConnected(info.authority, info);
     setBusy(side, null);
     await goTo(side, info.home);
   } catch (e) {
@@ -144,6 +146,13 @@ export function RemoteDialog() {
       {c.auth === "key_file" && field("key_path", t("ssh.f.key"), { required: true, maxLength: 4096, placeholder: "~/.ssh/id_ed25519", spellCheck: false })}
       {field("initial_dir", t("ssh.f.dir"), { maxLength: 4096, placeholder: t("ssh.f.dir.hint"), spellCheck: false })}
       {field("group", t("ssh.f.group"), { maxLength: 64 })}
+      <label className="remote-check remote-wide" title={t("ssh.f.forwardAgent.hint")}>
+        <input type="checkbox" checked={c.forward_agent === true} onChange={(e) => setEdit({ ...c, forward_agent: e.target.checked })} />
+        <span>{t("ssh.f.forwardAgent")}</span>
+      </label>
+      <p className="remote-wide muted remote-hint">
+        {t("ssh.f.forwardAgent.hint")} {c.forward_agent === null && t("ssh.f.forwardAgent.auto")}
+      </p>
     </>
   );
 
@@ -245,7 +254,7 @@ export function RemoteDialog() {
                         </span>
                       </button>
                       <span className="remote-actions">
-                        <button type="button" className="btn ghost icon" title={t("cmd.dux.remote.disconnect")} aria-label={t("cmd.dux.remote.disconnect")} onClick={() => api.remoteDisconnect(r.authority).then(reload)}>
+                        <button type="button" className="btn ghost icon" title={t("cmd.dux.remote.disconnect")} aria-label={t("cmd.dux.remote.disconnect")} onClick={() => disconnectRemote(r.authority).then(reload)}>
                           <Unplug size={15} aria-hidden />
                         </button>
                       </span>
@@ -372,7 +381,7 @@ export function RemoteMenu() {
                     className="btn ghost icon"
                     title={t("cmd.dux.remote.disconnect")}
                     aria-label={`${t("cmd.dux.remote.disconnect")} ${safeName(r.label)}`}
-                    onClick={() => api.remoteDisconnect(r.authority).then(() => api.remoteList().then(setActive))}
+                    onClick={() => disconnectRemote(r.authority).then(() => api.remoteList().then(setActive))}
                   >
                     <Unplug size={14} aria-hidden />
                   </button>,
