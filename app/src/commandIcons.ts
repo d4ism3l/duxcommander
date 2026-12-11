@@ -32,7 +32,7 @@ export const COMMAND_ICONS: Record<string, LucideIcon> = {
   "dux.term.close": X, "dux.term.new": SquareTerminal, "dux.term.toggle": PanelRight,
   "dux.theme.nextPalette": Palette, "dux.theme.toggle": Moon,
   "dux.tools.checksumCreate": Hash, "dux.tools.checksumVerify": FileCheck2, "dux.tools.compareDirs": GitCompare,
-  "dux.tools.decode": FileText, "dux.tools.diff": Diff, "dux.tools.diskUsage": LayoutGrid, "dux.tools.encode": FileKey,
+  "dux.tools.decode": FileText, "dux.tools.diff": Diff, "dux.tools.diskUsage": LayoutGrid, "dux.view.thumbs": LayoutGrid, "dux.tools.encode": FileKey,
   "dux.tools.join": Combine, "dux.tools.multiRename": Replace, "dux.tools.organize": Sparkles, "dux.tools.split": Scissors,
   "dux.tools.syncDirs": FolderInput,
   "dux.user.editButtons": Wrench, "dux.user.editMenu": ListChecks, "dux.user.menu": List,

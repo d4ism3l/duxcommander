@@ -498,7 +498,8 @@ export const COMMANDS: Command[] = [
   {
     id: "dux.view.thumbs", keys: ["Ctrl+Shift+F1"],
     run: () => {
-      if (useSettings.getState().settings.panels.thumbnails) setView(side(), "thumbs");
+      if (activeTab(side()).view === "thumbs") setView(side(), "full");
+      else if (useSettings.getState().settings.panels.thumbnails) setView(side(), "thumbs");
       else toast(currentT()("view.thumbsOff"));
     },
   },

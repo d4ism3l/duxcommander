@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Columns2, Command as CommandIcon, Eye, EyeOff, FolderPlus,
-  Home, Moon, Palette, RefreshCw, Search, Settings as SettingsIcon, SquareTerminal, Sun, Terminal, type LucideIcon,
+  Home, Moon, Palette, RefreshCw, Search, Settings as SettingsIcon, SquareTerminal, Sun, Terminal, type LucideIcon, LayoutGrid, List,
 } from "lucide-react";
 import { safeName } from "../format";
 
@@ -162,6 +162,9 @@ function ToolButton({ id, icon: Icon, on }: { id: string; icon: LucideIcon; on?:
 export function Toolbar() {
   const dark = useSettings(isDark);
   const hidden = useSettings((s) => s.settings.panels.show_hidden);
+  const thumbView = usePanels((s) => activeTab(s.activeSide, s).view === "thumbs");
+  const thumbsOn = useSettings((s) => s.settings.panels.thumbnails);
+  const thumbs = thumbView && thumbsOn;
   return (
     <div className="toolbar" role="toolbar">
       <ToolButton id="dux.nav.back" icon={ArrowLeft} />
@@ -172,6 +175,7 @@ export function Toolbar() {
       <span className="tool-sep" />
       <ToolButton id="dux.ops.mkdir" icon={FolderPlus} />
       <ToolButton id="dux.view.toggleHidden" icon={hidden ? Eye : EyeOff} on={hidden} />
+      <ToolButton id="dux.view.thumbs" icon={thumbs ? List : LayoutGrid} on={thumbs} />
       <ToolButton id="dux.view.swapPanels" icon={ArrowLeftRight} />
       <ToolButton id="dux.view.toggleLayout" icon={Columns2} />
       <span className="tool-sep" />
