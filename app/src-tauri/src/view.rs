@@ -194,10 +194,28 @@ pub fn markdown(view: &View) -> Result<FullTextDto, String> {
     Ok(FullTextDto { text: dux_view::markdown_html(&text), truncated })
 }
 
-/// Miniatura PNG como URL `data:`; la imagen original nunca llega al webview.
-pub fn image_data_url(view: &View, max_px: u32) -> Result<String, String> {
-    let png = dux_view::thumbnail(&view.path, max_px, &Limits::default()).map_err(|e| e.code())?;
-    Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
+#[derive(Debug, Serialize)]
+pub struct PictureDto {
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    pub shown_width: u32,
+    pub shown_height: u32,
+    pub format: &'static str,
+}
+
+/// Copia PNG reducida como URL `data:`, con las dimensiones del original; la imagen original
+/// nunca llega al webview.
+pub fn image_data_url(view: &View, max_px: u32) -> Result<PictureDto, String> {
+    let pic = dux_view::picture(&view.path, max_px, &Limits::default()).map_err(|e| e.code())?;
+    Ok(PictureDto {
+        url: format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&pic.png)),
+        width: pic.info.width,
+        height: pic.info.height,
+        shown_width: pic.width,
+        shown_height: pic.height,
+        format: pic.info.format.mime(),
+    })
 }
 
 #[cfg(test)]
@@ -252,7 +270,9 @@ mod tests {
         let views = Views::default();
         let image = views.open(&png, None).unwrap();
         assert_eq!(image.kind, "image");
-        assert!(image_data_url(&views.get(image.id).unwrap(), 16).unwrap().starts_with("data:image/png;base64,iVBOR"));
+        let pic = image_data_url(&views.get(image.id).unwrap(), 16).unwrap();
+        assert!(pic.url.starts_with("data:image/png;base64,iVBOR"));
+        assert_eq!((pic.width, pic.height, pic.shown_width, pic.shown_height), (40, 20, 16, 8));
 
         let vector = views.open(&svg, None).unwrap();
         assert_eq!(vector.kind, "text");

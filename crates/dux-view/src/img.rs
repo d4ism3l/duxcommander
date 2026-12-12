@@ -9,7 +9,8 @@
 use std::io::{BufReader, Cursor, Seek, SeekFrom};
 use std::path::Path;
 
-use image::{ImageError, ImageReader};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageError, ImageReader};
 
 use crate::detect::image_format;
 use crate::io::Source;
@@ -103,20 +104,28 @@ pub fn image_info(path: &Path, limits: &Limits) -> Result<ImageInfo, ViewError> 
     info_of(&Source::open(path)?, limits)
 }
 
-/// Miniatura en PNG que cabe en un cuadrado de `max_px` (tope `Limits::max_thumbnail_px`),
-/// conservando la proporción. Una imagen más pequeña no se amplía. De un GIF o un WebP
-/// animados se usa el primer fotograma.
-pub fn thumbnail(path: &Path, max_px: u32, limits: &Limits) -> Result<Vec<u8>, ViewError> {
+/// Imagen ya reducida y codificada en PNG, con las dimensiones del original y las de la copia.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    pub png: Vec<u8>,
+    pub info: ImageInfo,
+    pub width: u32,
+    pub height: u32,
+}
+
+fn fit_png(path: &Path, max_px: u32, cap: u32, limits: &Limits) -> Result<Picture, ViewError> {
     let src = Source::open(path)?;
     let info = info_of(&src, limits)?;
-    let mut reader = reader(&src, info.format)?;
+    let mut decoder = reader(&src, info.format)?.into_decoder().map_err(convert)?;
     let mut caps = image::Limits::default();
     caps.max_image_width = Some(limits.max_image_dimension);
     caps.max_image_height = Some(limits.max_image_dimension);
     caps.max_alloc = Some(limits.max_image_alloc);
-    reader.limits(caps);
-    let img = reader.decode().map_err(convert)?;
-    let max = max_px.clamp(1, limits.max_thumbnail_px.max(1));
+    decoder.set_limits(caps).map_err(convert)?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder).map_err(convert)?;
+    img.apply_orientation(orientation);
+    let max = max_px.clamp(1, cap.max(1));
     let img = if img.width() > max || img.height() > max {
         img.thumbnail(max, max)
     } else {
@@ -125,5 +134,34 @@ pub fn thumbnail(path: &Path, max_px: u32, limits: &Limits) -> Result<Vec<u8>, V
     let mut out = Cursor::new(Vec::new());
     img.write_to(&mut out, image::ImageFormat::Png)
         .map_err(convert)?;
-    Ok(out.into_inner())
+    let info = match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => ImageInfo {
+            width: info.height,
+            height: info.width,
+            ..info
+        },
+        _ => info,
+    };
+    Ok(Picture {
+        png: out.into_inner(),
+        info,
+        width: img.width(),
+        height: img.height(),
+    })
+}
+
+/// Miniatura en PNG que cabe en un cuadrado de `max_px` (tope `Limits::max_thumbnail_px`),
+/// conservando la proporción. Una imagen más pequeña no se amplía. De un GIF o un WebP
+/// animados se usa el primer fotograma. La orientación EXIF ya viene aplicada.
+pub fn thumbnail(path: &Path, max_px: u32, limits: &Limits) -> Result<Vec<u8>, ViewError> {
+    Ok(fit_png(path, max_px, limits.max_thumbnail_px, limits)?.png)
+}
+
+/// Como `thumbnail`, para el visor: el tope es `Limits::max_view_px` y devuelve además las
+/// dimensiones del original (ya orientado) y las de la copia.
+pub fn picture(path: &Path, max_px: u32, limits: &Limits) -> Result<Picture, ViewError> {
+    fit_png(path, max_px, limits.max_view_px, limits)
 }

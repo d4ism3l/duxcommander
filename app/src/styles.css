@@ -2178,15 +2178,57 @@ kbd {
 }
 
 .viewer-body[data-mode="image"] {
-  display: grid;
-  place-items: center;
+  display: flex;
+  padding: 8px;
   cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.viewer-body[data-mode="image"][data-pan] {
+  cursor: grab;
+}
+
+.viewer-body[data-mode="image"][data-pan]:active {
+  cursor: grabbing;
+}
+
+.viewer-image-box {
+  position: relative;
+  flex: none;
+  margin: auto;
 }
 
 .viewer-image {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  max-width: none;
+  background: repeating-conic-gradient(var(--dux-hover) 0 25%, transparent 0 50%) 0 0 / 16px 16px;
+}
+
+.viewer-image[data-pixelated] {
+  image-rendering: pixelated;
+}
+
+.viewer-tools .btn.ghost.wide {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+.viewer-tools .btn[aria-pressed="true"] {
+  background: var(--dux-pressed);
+}
+
+.viewer-zoom {
+  min-width: 5ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .viewer-msg {

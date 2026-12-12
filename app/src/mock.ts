@@ -341,8 +341,12 @@ export const mockBackend: Backend = {
     const line = s.backward ? Math.max(0, Math.floor(s.from / 24 / 97) * 97 - 97) : (Math.floor(s.from / 24 / 97) + 1) * 97;
     return { offset: line * 24, len: s.pattern.length, line };
   },
-  async viewImage() {
-    return "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#6a8"/><circle cx="160" cy="100" r="60" fill="#fc5"/></svg>');
+  async viewImage(_id, maxPx) {
+    const [w, h] = [1600, 1000];
+    const k = Math.min(1, maxPx / Math.max(w, h));
+    const [sw, sh] = [Math.round(w * k), Math.round(h * k)];
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${sw}" height="${sh}" viewBox="0 0 ${w} ${h}"><rect width="${w}" height="${h}" fill="#6a8"/><circle cx="800" cy="500" r="300" fill="#fc5"/><rect x="40" y="40" width="200" height="120" fill="#c33"/><text x="60" y="115" font-size="56" fill="#fff">${sw}px</text></svg>`;
+    return { url: "data:image/svg+xml;utf8," + encodeURIComponent(svg), width: w, height: h, shown_width: sw, shown_height: sh, format: "image/png" };
   },
   async viewClose() {},
   async watchSet() {},

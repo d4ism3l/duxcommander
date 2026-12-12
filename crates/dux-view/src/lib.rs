@@ -25,7 +25,7 @@ pub use detect::{Detected, FileKind, detect};
 pub use diff::{BinaryDiff, DiffLimits, DiffOptions, DiffOutcome, DiffRow, DiffSide, RowKind, TextDiff, diff_files};
 pub use encoding::{EncodingGuess, LineEnding, TextEncoding, detect_encoding, detect_line_ending};
 pub use hex::{HexDoc, HexMatch, HexRow};
-pub use img::{ImageFormat, ImageInfo, image_info, thumbnail};
+pub use img::{ImageFormat, ImageInfo, Picture, image_info, picture, thumbnail};
 pub use markdown::markdown_html;
 pub use search::{Direction, Pattern, SearchProgress, parse_hex};
 pub use text::{IndexProgress, TextChunk, TextDoc, TextLine, TextMatch, TextPosition};
@@ -115,6 +115,8 @@ pub struct Limits {
     pub max_image_alloc: u64,
     /// Lado máximo de una miniatura.
     pub max_thumbnail_px: u32,
+    /// Lado máximo de la copia que se envía al visor de imágenes.
+    pub max_view_px: u32,
 }
 
 impl Default for Limits {
@@ -137,6 +139,7 @@ impl Default for Limits {
             max_image_pixels: 64_000_000,
             max_image_alloc: 512 * 1024 * 1024,
             max_thumbnail_px: 1024,
+            max_view_px: 4096,
         }
     }
 }

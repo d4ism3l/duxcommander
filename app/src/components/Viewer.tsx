@@ -9,6 +9,7 @@ import { api, type HexRow, type ViewInfo } from "../ipc";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
 import { useDialog } from "./Chrome";
+import { ImageView } from "./ViewerImage";
 import { RICH, RichView } from "./ViewerRich";
 
 type Mode = "rich" | "text" | "hex" | "image";
@@ -40,7 +41,6 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
   const [complete, setComplete] = useState(false);
   const [base, setBase] = useState(0);
   const [version, setVersion] = useState(0);
-  const [image, setImage] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [regex, setRegex] = useState(false);
   const [caseSensitive, setCaseSensitive] = useState(false);
@@ -109,11 +109,6 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
       stop = true;
     };
   }, [id, complete]);
-
-  useEffect(() => {
-    if (id == null || mode !== "image" || image) return;
-    api.viewImage(id, 1024).then(setImage).catch((e) => setError(String(e)));
-  }, [id, mode, image]);
 
   const totalRows = mode === "hex" ? Math.ceil((info?.size ?? 0) / 16) : lineCount;
   const rows = Math.max(0, Math.min(WINDOW_ROWS, totalRows - base));
@@ -196,7 +191,7 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
     <div className="viewer-layout" onKeyDown={onKeyDown}>
       <header className="viewer-head">
         <strong className="viewer-name" title={info?.path ? safeName(info.path) : undefined}>{info?.name ? safeName(info.name) : "…"}</strong>
-        {info && <span className="muted">{formatSize(info.size, "short", locale)} · {info.encoding}</span>}
+        {info && <span className="muted">{formatSize(info.size, "short", locale)}{info.kind === "text" ? ` · ${info.encoding}` : ""}</span>}
         <div className="seg" role="tablist">
           {modes.map((m) => (
             <button key={m} type="button" role="tab" aria-selected={mode === m} data-on={mode === m || undefined} onClick={() => { setMode(m); setHit(null); setBase(0); setNotice(""); }}>
@@ -252,14 +247,14 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
         </div>
       )}
 
-      {mode === "rich" && id != null && language ? (
+      {mode === "image" && id != null ? (
+        <ImageView viewId={id} name={info?.name ?? ""} />
+      ) : mode === "rich" && id != null && language ? (
         <RichView viewId={id} language={language} onNotice={setNotice} />
       ) : (
       <div ref={scroller} className="viewer-body" data-mode={mode} tabIndex={0}>
         {error && <p className="field-error viewer-msg" role="alert">{errorText(t, error)}</p>}
-        {mode === "image" ? (
-          image && <img className="viewer-image" src={image} alt={info?.name ?? ""} draggable={false} />
-        ) : (
+        {(
           <div className="file-list-sizer" style={{ height: virtualizer.getTotalSize() }}>
             {items.map((item) => {
               const data = row(item.index);

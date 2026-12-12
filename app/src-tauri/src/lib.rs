@@ -854,7 +854,7 @@ async fn dux_view_search(
 }
 
 #[tauri::command]
-async fn dux_view_image(app: AppHandle, id: u64, max_px: u32) -> Result<String, String> {
+async fn dux_view_image(app: AppHandle, id: u64, max_px: u32) -> Result<view::PictureDto, String> {
     blocking(move || view::image_data_url(&*app.state::<view::Views>().get(id)?, max_px)).await
 }
 

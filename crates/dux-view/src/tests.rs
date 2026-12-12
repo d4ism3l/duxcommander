@@ -1148,6 +1148,44 @@ fn una_miniatura_cabe_en_el_tamano_pedido_y_conserva_la_proporcion() {
 }
 
 #[test]
+fn el_visor_recibe_una_copia_con_las_dimensiones_del_original_y_su_propio_tope() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "foto.png", &png(200, 100));
+    let pic = picture(&path, 50, &Limits::default()).unwrap();
+    assert_eq!((pic.info.width, pic.info.height, pic.width, pic.height), (200, 100, 50, 25));
+    let capped = Limits {
+        max_view_px: 40,
+        max_thumbnail_px: 10,
+        ..Limits::default()
+    };
+    let pic = picture(&path, 4000, &capped).unwrap();
+    assert_eq!((pic.width, pic.height), (40, 20), "el visor usa su tope, no el de las miniaturas");
+}
+
+#[test]
+fn la_orientacion_exif_de_una_foto_se_aplica() {
+    use image::ImageEncoder;
+    let dir = TempDir::new().unwrap();
+    let tiff: Vec<u8> = [
+        &b"MM\0*\0\0\0\x08"[..],
+        &[0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0],
+    ]
+    .concat();
+    let mut bytes = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+    enc.set_exif_metadata(tiff).unwrap();
+    let img = image::RgbImage::from_pixel(60, 20, image::Rgb([10, 200, 10]));
+    enc.write_image(&img, 60, 20, image::ExtendedColorType::Rgb8).unwrap();
+    let path = file(&dir, "girada.jpg", &bytes);
+
+    let pic = picture(&path, 4000, &Limits::default()).unwrap();
+    assert_eq!((pic.info.width, pic.info.height), (20, 60));
+    assert_eq!((pic.width, pic.height), (20, 60));
+    let thumb = image::load_from_memory(&thumbnail(&path, 30, &Limits::default()).unwrap()).unwrap();
+    assert_eq!((thumb.width(), thumb.height()), (10, 30));
+}
+
+#[test]
 fn una_imagen_con_dimensiones_declaradas_enormes_se_rechaza_sin_decodificar() {
     let dir = TempDir::new().unwrap();
     let limits = Limits::default();

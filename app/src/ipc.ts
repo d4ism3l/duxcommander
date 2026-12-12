@@ -550,6 +550,15 @@ export interface SearchBatch {
   truncated: boolean;
 }
 
+export interface Picture {
+  url: string;
+  width: number;
+  height: number;
+  shown_width: number;
+  shown_height: number;
+  format: string;
+}
+
 export interface ViewInfo {
   id: number;
   name: string;
@@ -624,7 +633,7 @@ export interface Backend {
   viewLines(id: number, first: number, count: number): Promise<ViewLines>;
   viewHex(id: number, offset: number, len: number): Promise<HexRow[]>;
   viewSearch(id: number, search: ViewSearch): Promise<ViewMatch | null>;
-  viewImage(id: number, maxPx: number): Promise<string>;
+  viewImage(id: number, maxPx: number): Promise<Picture>;
   viewText(id: number): Promise<FullText>;
   viewMarkdown(id: number): Promise<FullText>;
   openUrl(url: string): Promise<void>;
