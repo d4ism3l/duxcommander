@@ -469,6 +469,19 @@ export interface EntryProps {
   hidden: boolean;
 }
 
+/** Aplicación instalada que puede abrir un fichero. */
+export interface OpenWithApp {
+  id: string;
+  name: string;
+  comment: string | null;
+  default: boolean;
+}
+
+export interface OpenWithList {
+  mime: string;
+  apps: OpenWithApp[];
+}
+
 export interface PropsInfo {
   single: EntryProps | null;
   count: number;
@@ -789,6 +802,8 @@ export interface Backend {
   propsGet(id: number, indices: number[]): Promise<PropsInfo>;
   propsCount(id: number, indices: number[], onEvent: (m: PropsCountMsg) => void): Promise<number>;
   propsCancel(id: number): Promise<void>;
+  openWithList(id: number, indices: number[]): Promise<OpenWithList>;
+  openWith(id: number, indices: number[], appId: string): Promise<void>;
   linkCreate(id: number, index: number, destId: number, name: string, symbolic: boolean): Promise<string>;
   makeDir(id: number, name: string): Promise<string>;
   rename(id: number, index: number, name: string): Promise<string>;
@@ -902,6 +917,8 @@ const tauriBackend: Backend = {
     return invoke("dux_props_count", { id, indices, onEvent: channel });
   },
   propsCancel: (id) => invoke("dux_props_cancel", { id }),
+  openWithList: (id, indices) => invoke("dux_open_with_list", { id, indices }),
+  openWith: (id, indices, appId) => invoke("dux_open_with", { id, indices, appId }),
   linkCreate: (id, index, destId, name, symbolic) => invoke("dux_link_create", { id, index, destId, name, symbolic }),
   makeDir: (id, name) => invoke("dux_make_dir", { id, name }),
   rename: (id, index, name) => invoke("dux_rename", { id, index, name }),
@@ -1035,6 +1052,8 @@ export const api: Backend = {
   propsGet: (...a) => backend.propsGet(...a),
   propsCount: (...a) => backend.propsCount(...a),
   propsCancel: (...a) => backend.propsCancel(...a),
+  openWithList: (...a) => backend.openWithList(...a),
+  openWith: (...a) => backend.openWith(...a),
   linkCreate: (...a) => backend.linkCreate(...a),
   makeDir: (...a) => backend.makeDir(...a),
   rename: (...a) => backend.rename(...a),

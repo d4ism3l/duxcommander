@@ -14,6 +14,7 @@ mod settings;
 mod tools;
 mod tree;
 mod usage;
+mod openwith;
 mod organize;
 mod props;
 mod remote;
@@ -338,6 +339,32 @@ fn dux_props_count(app: AppHandle, id: u64, indices: Vec<u32>, on_event: tauri::
 #[tauri::command]
 fn dux_props_cancel(counts: State<'_, Arc<props::Counts>>, id: u64) {
     counts.cancel(id);
+}
+
+/// Aplicaciones instaladas que abren las entradas `indices` (Linux y BSD).
+#[tauri::command]
+async fn dux_open_with_list(app: AppHandle, id: u64, indices: Vec<u32>) -> Result<openwith::OpenWithDto, String> {
+    if cfg!(any(windows, target_os = "macos")) {
+        return Err("unsupported".to_owned());
+    }
+    blocking(move || {
+        let (_, paths) = local_paths(&app, id, &indices)?;
+        openwith::list(&openwith::Dirs::system(), &paths)
+    })
+    .await
+}
+
+/// Abre las entradas `indices` con la aplicación `app_id`, que se vuelve a buscar entre las instaladas.
+#[tauri::command]
+async fn dux_open_with(app: AppHandle, id: u64, indices: Vec<u32>, app_id: String) -> Result<(), String> {
+    if cfg!(any(windows, target_os = "macos")) {
+        return Err("unsupported".to_owned());
+    }
+    blocking(move || {
+        let (dir, paths) = local_paths(&app, id, &indices)?;
+        openwith::launch(&openwith::Dirs::system(), &app_id, &paths, &dir)
+    })
+    .await
 }
 
 /// Crea en la carpeta del listado `dest_id` un enlace `name` a la entrada `index` del listado `id`.
@@ -1292,6 +1319,8 @@ pub fn run() {
             dux_props_get,
             dux_props_count,
             dux_props_cancel,
+            dux_open_with_list,
+            dux_open_with,
             dux_link_create,
             dux_settings_load,
             dux_backup_key,

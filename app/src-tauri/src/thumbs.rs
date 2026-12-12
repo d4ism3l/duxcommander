@@ -259,7 +259,7 @@ struct System {
     ffmpeg: Option<PathBuf>,
 }
 
-fn data_dirs() -> Vec<PathBuf> {
+pub(crate) fn data_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     match std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
         Some(home) => dirs.push(PathBuf::from(home)),
@@ -270,7 +270,7 @@ fn data_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn find_program(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
     if name.contains('/') {
         return Some(PathBuf::from(name)).filter(|p| p.is_file());
     }
@@ -338,6 +338,11 @@ fn split_exec(line: &str) -> Vec<String> {
         args.push(current);
     }
     args
+}
+
+/// Tipo MIME por la extensión (`globs2` del sistema), en minúsculas.
+pub(crate) fn mime_of_ext(ext: &str) -> Option<String> {
+    system().mime_by_ext.get(&ext.to_lowercase()).cloned()
 }
 
 fn system() -> &'static System {

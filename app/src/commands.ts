@@ -532,6 +532,7 @@ export const COMMANDS: Command[] = [
 
   { id: "dux.search.files", keys: ["Alt+F7", "Ctrl+Shift+F"], run: () => useUi.setState({ searchOpen: true, openMenu: null }) },
   { id: "dux.ops.attrs", run: () => useUi.setState({ attrs: true, openMenu: null }) },
+  { id: "dux.entry.openWith", keys: ["Shift+Enter"], run: () => useUi.setState({ openWith: true, openMenu: null }) },
   { id: "dux.file.properties", keys: ["Alt+Enter"], run: () => useUi.setState({ props: true, openMenu: null }) },
   { id: "dux.ops.symlink", keys: ["Ctrl+Shift+F5"], run: () => promptLink(true) },
   { id: "dux.ops.hardlink", run: () => promptLink(false) },
@@ -599,7 +600,7 @@ export interface MenuDef {
 export const MENUS: MenuDef[] = [
   {
     id: "files", title: "menu.files",
-    items: ["dux.entry.open", "dux.entry.view", "dux.entry.edit", null, "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.mkdir", "dux.ops.delete", "dux.ops.deletePermanent", null, "dux.file.properties", "dux.ops.attrs", "dux.file.comment", "dux.ops.symlink", "dux.ops.hardlink", null, "dux.ops.undo", "dux.ops.redo", null, "dux.archive.pack", "dux.archive.unpack", null, "dux.app.quit"],
+    items: ["dux.entry.open", "dux.entry.openWith", "dux.entry.view", "dux.entry.edit", null, "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.mkdir", "dux.ops.delete", "dux.ops.deletePermanent", null, "dux.file.properties", "dux.ops.attrs", "dux.file.comment", "dux.ops.symlink", "dux.ops.hardlink", null, "dux.ops.undo", "dux.ops.redo", null, "dux.archive.pack", "dux.archive.unpack", null, "dux.app.quit"],
   },
   { id: "mark", title: "menu.mark", items: ["dux.select.toggle", "dux.select.mask", "dux.select.unmask", "dux.select.all", "dux.select.none", "dux.select.invert", "dux.select.sameExt", "dux.select.unsameExt", null, "dux.select.save", "dux.select.restore", "dux.select.saveFile", "dux.select.loadFile", null, "dux.shelf.add", "dux.tag.1", "dux.tag.2", "dux.tag.3", "dux.tag.4", "dux.tag.5", "dux.tag.6", "dux.tag.7", null, "dux.clip.copyNames", "dux.clip.copyPaths", null, "dux.tools.compareDirs"] },
   {
@@ -616,7 +617,7 @@ export const MENUS: MenuDef[] = [
 ];
 
 export const CONTEXT_MENU: (string | null)[] = [
-  "dux.entry.open", "dux.entry.view", "dux.entry.edit", null, "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.delete", null,
+  "dux.entry.open", "dux.entry.openWith", "dux.entry.view", "dux.entry.edit", null, "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.delete", null,
   "dux.clip.copyNames", "dux.clip.copyPaths", null, "dux.ops.mkdir", "dux.nav.addFavorite", "dux.view.refresh", null, "dux.file.properties",
 ];
 

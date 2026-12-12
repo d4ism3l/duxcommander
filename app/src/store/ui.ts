@@ -37,6 +37,7 @@ interface UiState {
   pack: "pack" | "unpack" | null;
   attrs: boolean;
   props: boolean;
+  openWith: boolean;
   contextMenu: { x: number; y: number } | null;
   prompt: PromptRequest | null;
   toasts: Toast[];
@@ -64,6 +65,7 @@ export const useUi = create<UiState>(() => ({
   pack: null,
   attrs: false,
   props: false,
+  openWith: false,
   contextMenu: null,
   prompt: null,
   toasts: [],

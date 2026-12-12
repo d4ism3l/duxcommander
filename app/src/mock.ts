@@ -523,6 +523,21 @@ export const mockBackend: Backend = {
     setTimeout(tick, 60);
     return job;
   },
+  async openWithList(id, indices) {
+    const e = need(id).entries[indices[0]];
+    if (!e) throw "index_out_of_range";
+    if (e.dir) return { mime: "inode/directory", apps: [{ id: "nemo.desktop", name: "Archivos", comment: "Acceder y organizar los archivos", default: true }] };
+    return {
+      mime: e.cat === "image" ? "image/png" : "text/plain",
+      apps: [
+        { id: "xed.desktop", name: "Editor de texto", comment: "Editar archivos de texto", default: true },
+        { id: "code.desktop", name: "Visual Studio Code", comment: "Editor de código", default: false },
+        { id: "libreoffice-writer.desktop", name: "LibreOffice Writer", comment: null, default: false },
+        { id: "firefox.desktop", name: "Navegador web Firefox", comment: "Navegar por la web", default: false },
+      ],
+    };
+  },
+  async openWith() {},
   async propsCancel(id) {
     mockCounts.delete(id);
   },

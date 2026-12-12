@@ -8,6 +8,7 @@ import { JobsPanel, OpDialog } from "./components/Ops";
 import { PackDialog } from "./components/Pack";
 import { AttrsDialog } from "./components/Attrs";
 import { PropsDialog } from "./components/Props";
+import { OpenWithDialog } from "./components/OpenWith";
 import { PlacesDialog } from "./components/Places";
 import { DiskUsageDialog } from "./components/DiskUsage";
 import { OrganizeDialog } from "./components/Organize";
@@ -105,6 +106,7 @@ export function App() {
       <PackDialog />
       <AttrsDialog />
       <PropsDialog />
+      <OpenWithDialog />
       <PlacesDialog />
       <DiskUsageDialog />
       <ColumnSetsDialog />

@@ -3599,3 +3599,27 @@ html[data-theme="dark"] .organize-row[data-conflict] .organize-rule { color: #f0
 .props-actions {
   display: flex; gap: 8px; margin: 0; padding: 12px 20px; background: var(--dux-bar); border-top: 1px solid var(--dux-divider);
 }
+
+.open-with { width: min(500px, 94vw); padding: 0; overflow: hidden; }
+.open-with form { display: flex; flex-direction: column; max-height: min(80vh, 640px); }
+.open-with-head { padding: 18px 20px 10px; }
+.open-with-head p { margin: 3px 0 0; color: var(--dux-text2); overflow-wrap: anywhere; }
+.open-with-search {
+  display: flex; align-items: center; gap: 8px; margin: 0 20px 10px; padding: 0 10px;
+  color: var(--dux-text3); background: var(--dux-panel); border: 1px solid var(--dux-border); border-radius: var(--dux-radius);
+}
+.open-with-search:focus-within { border-color: var(--dux-accent); }
+.open-with-search input { flex: 1; min-width: 0; padding: 7px 0; color: var(--dux-text); background: none; border: 0; outline: 0; font: inherit; }
+.open-with-msg { margin: 0; padding: 6px 20px 14px; }
+.open-with-list { flex: 1; min-height: 0; margin: 0; padding: 0 12px 12px; overflow: auto; list-style: none; }
+.open-with-list li {
+  display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: var(--dux-radius); cursor: default;
+}
+.open-with-list li[aria-selected="true"] { background: var(--dux-selection); box-shadow: inset 3px 0 0 var(--dux-accent); }
+.open-with-icon {
+  display: grid; place-items: center; flex: none; width: 34px; height: 34px; color: var(--dux-accent);
+  background: var(--dux-panel); border: 1px solid var(--dux-border); border-radius: 9px;
+}
+.open-with-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.open-with-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.open-with-comment { overflow: hidden; color: var(--dux-text3); font-size: 0.88em; text-overflow: ellipsis; white-space: nowrap; }
