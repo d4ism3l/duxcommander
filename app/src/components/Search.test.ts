@@ -36,6 +36,8 @@ describe("filtros de la búsqueda", () => {
     expect([q.min_size, q.max_size]).toEqual([2048, 10240]);
     expect([q.modified_from_ms, q.modified_to_ms]).toEqual([new Date(2026, 0, 1).getTime(), null]);
     expect([q.attr_readonly, q.attr_hidden, q.include_hidden, q.newer_amount]).toEqual([false, true, true, null]);
+    expect(buildSearchQuery({ ...EMPTY_FORM, archives: true }, "/r").archives).toBe(true);
+    expect(buildSearchQuery({ ...EMPTY_FORM, archives: true, text: "x" }, "/r").archives).toBe(false);
     const n = buildSearchQuery({ ...EMPTY_FORM, date_mode: "newer", newer_amount: 3, newer_unit: "weeks", date_from: "2026-01-01" }, "/r");
     expect([n.newer_amount, n.newer_unit, n.modified_from_ms, n.attr_readonly, n.attr_hidden]).toEqual([3, "weeks", null, null, null]);
   });

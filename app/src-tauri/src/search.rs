@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dux_search::{Age, AgeUnit, ContentQuery, DupOptions, DupPhase, Event, KindFilter, NameMask, NamePattern, Query};
+use dux_archive::{Archive, OpenOptions};
+use dux_search::{Age, AgeUnit, ArchiveItem, ArchiveLister, ContentQuery, DupOptions, DupPhase, Event, KindFilter, NameMask, NamePattern, Query};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
@@ -46,6 +47,35 @@ pub struct QueryDto {
     pub attr_hidden: Option<bool>,
     #[serde(default)]
     pub attr_readonly: Option<bool>,
+    #[serde(default)]
+    pub archives: bool,
+}
+
+const ARCHIVE_EXTS: &[&str] = &[
+    ".zip", ".jar", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tbz", ".tar.zst", ".tzst",
+];
+
+/// Lector de comprimidos del disco para buscar dentro de ellos, con las contraseñas que el
+/// usuario ya dio en esta sesión. Un comprimido cifrado sin contraseña conocida se lista si sus
+/// nombres van en claro y, si no, da un error que la búsqueda cuenta y salta.
+pub struct DiskArchives {
+    pub passwords: HashMap<PathBuf, String>,
+}
+
+impl ArchiveLister for DiskArchives {
+    fn wants(&self, name: &str) -> bool {
+        let lower = name.to_lowercase();
+        ARCHIVE_EXTS.iter().any(|ext| lower.ends_with(ext))
+    }
+
+    fn list(&self, path: &std::path::Path, cancel: &AtomicBool) -> Result<Vec<ArchiveItem>, String> {
+        let options = OpenOptions { password: self.passwords.get(path).cloned(), ..OpenOptions::default() };
+        let archive = Archive::open(path, &options, cancel).map_err(|e| e.code())?;
+        Ok(archive
+            .entries()
+            .map(|e| ArchiveItem { path: e.path.clone(), is_dir: e.is_dir, size: e.size, modified_ms: e.mtime_ms })
+            .collect())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -230,7 +260,7 @@ impl Searches {
     }
 
 
-    pub fn start(self: &Arc<Self>, query: Query, on_batch: Channel<BatchDto>) -> u64 {
+    pub fn start(self: &Arc<Self>, query: Query, archives: Option<DiskArchives>, on_batch: Channel<BatchDto>) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = Arc::new(AtomicBool::new(false));
         self.running.lock().unwrap().insert(id, cancel.clone());
@@ -240,7 +270,8 @@ impl Searches {
             let mut last = Instant::now();
             let mut sent = 0u64;
             let mut truncated = false;
-            let outcome = dux_search::search(&query, &cancel, &mut |event| {
+            let lister = archives.as_ref().map(|a| a as &dyn ArchiveLister);
+            let outcome = dux_search::search_with(&query, lister, &cancel, &mut |event| {
                 match event {
                     Event::Match { path, is_dir, size, modified_ms, line } => {
                         if sent + batch.matches.len() as u64 >= MAX_RESULTS {
@@ -296,7 +327,7 @@ mod tests {
             include_hidden: true, kind: "both".into(), min_size: None, max_size: None, modified_from_ms: None,
             modified_to_ms: None, text: String::new(), text_regex: false, text_case_sensitive: false,
             whole_word: false, text_invert: false, newer_amount: None, newer_unit: String::new(), attr_hidden: None,
-            attr_readonly: None,
+            attr_readonly: None, archives: false,
         }
     }
 
@@ -381,7 +412,7 @@ mod tests {
             Ok(())
         });
         let query = build_query(QueryDto { name: "*.txt".into(), text: "CLAVE".into(), ..dto(&tmp.path().to_string_lossy()) }).unwrap();
-        Arc::new(Searches::default()).start(query, channel);
+        Arc::new(Searches::default()).start(query, None, channel);
 
         let mut found = Vec::new();
         loop {
@@ -397,5 +428,33 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert!(found[0].0.ends_with("nota.txt"));
         assert_eq!(found[0].1, Some(1));
+    }
+
+    #[test]
+    fn busca_dentro_de_un_zip_real_con_el_lector_del_disco() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("proyecto");
+        std::fs::create_dir_all(src.join("docs")).unwrap();
+        std::fs::write(src.join("docs/leeme.md"), "hola").unwrap();
+        std::fs::write(src.join("main.rs"), "fn main() {}").unwrap();
+        let zip = tmp.path().join("copia.ZIP");
+        dux_archive::create(&[src.clone()], &zip, &crate::archive::create_options("zip", None, None).unwrap(), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        std::fs::write(tmp.path().join("falso.zip"), "no soy un zip").unwrap();
+
+        let query = build_query(QueryDto { name: "*.md".into(), ..dto(&tmp.path().to_string_lossy()) }).unwrap();
+        let lister = DiskArchives { passwords: HashMap::new() };
+        let mut found = Vec::new();
+        let mut errors = 0;
+        dux_search::search_with(&query, Some(&lister), &AtomicBool::new(false), &mut |e| match e {
+            Event::Match { path, .. } => found.push(path),
+            Event::Error { .. } => errors += 1,
+            Event::Progress { .. } => {}
+        })
+        .unwrap();
+        assert_eq!(found.len(), 2, "el del disco y el del comprimido: {found:?}");
+        assert!(found.contains(&src.join("docs").join("leeme.md")));
+        assert!(found.contains(&zip.join("proyecto").join("docs").join("leeme.md")), "la extensión se compara sin mayúsculas: {found:?}");
+        assert_eq!(errors, 1, "un .zip que no lo es se cuenta como error y se sigue");
+        assert!(crate::archive::split_virtual(&found.iter().find(|p| p.starts_with(&zip)).unwrap().clone()).is_some_and(|(file, inner)| file == zip && inner == "proyecto/docs/leeme.md"));
     }
 }

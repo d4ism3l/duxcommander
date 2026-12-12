@@ -753,10 +753,12 @@ async fn dux_rename(app: AppHandle, id: u64, index: usize, name: String) -> Resu
 #[tauri::command]
 fn dux_search_start(
     searches: State<'_, Arc<search::Searches>>,
+    archives: State<'_, archive::Archives>,
     query: search::QueryDto,
     on_batch: tauri::ipc::Channel<search::BatchDto>,
 ) -> Result<u64, String> {
-    Ok(searches.start(search::build_query(query)?, on_batch))
+    let lister = query.archives.then(|| search::DiskArchives { passwords: archives.passwords() });
+    Ok(searches.start(search::build_query(query)?, lister, on_batch))
 }
 
 #[tauri::command]

@@ -24,7 +24,7 @@ const ROW_H = 26;
 export const EMPTY_FORM: SearchForm = {
   root: "", mask: "", mask_regex: false, text: "", text_regex: false, text_case: false, whole_word: false,
   invert: false, depth: null, hidden: false, kind: "both", dupes: false, min_size: null, max_size: null, size_unit: "KB",
-  date_mode: "any", newer_amount: null, newer_unit: "days", date_from: "", date_to: "", readonly: "any", only_hidden: false,
+  date_mode: "any", newer_amount: null, newer_unit: "days", date_from: "", date_to: "", readonly: "any", only_hidden: false, archives: false,
 };
 
 const AGE_UNITS: AgeUnit[] = ["minutes", "hours", "days", "weeks", "months", "years"];
@@ -76,6 +76,7 @@ export function buildSearchQuery(f: SearchForm, root: string): SearchQuery {
     text: f.text, text_regex: f.text_regex, text_case_sensitive: f.text_case, whole_word: f.whole_word, text_invert: f.invert,
     newer_amount: newer, newer_unit: f.newer_unit,
     attr_hidden: f.only_hidden ? true : null, attr_readonly: f.readonly === "any" ? null : f.readonly === "yes",
+    archives: f.archives && !f.text,
   };
 }
 
@@ -349,6 +350,11 @@ export function SearchDialog() {
                 {[1, 2, 3, 5].map((n) => <option key={n} value={n}>{t("search.depth.n", { n })}</option>)}
               </select>
             </label>
+            {!form.dupes && (
+              <label title={form.text ? t("search.archives.noText") : undefined}>
+                <input type="checkbox" checked={form.archives && !form.text} disabled={!!form.text} onChange={(e) => set("archives", e.target.checked)} /> {t("search.archives")}
+              </label>
+            )}
             {!form.dupes && (
               <label>
                 {t("search.kind")}{" "}

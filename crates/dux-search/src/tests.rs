@@ -905,3 +905,68 @@ fn rendimiento_con_veinte_mil_ficheros() {
     let report = dupes(&[root.to_path_buf()], &DupOptions::default());
     println!("duplicados: {:?} — {} grupos de {} ficheros", started.elapsed(), report.groups.len(), report.files_scanned);
 }
+
+/// Lector de prueba: cualquier `.zip` trae el mismo índice; `roto.zip` falla.
+struct FakeArchives;
+
+impl ArchiveLister for FakeArchives {
+    fn wants(&self, name: &str) -> bool {
+        name.ends_with(".zip")
+    }
+
+    fn list(&self, path: &Path, _cancel: &AtomicBool) -> Result<Vec<ArchiveItem>, String> {
+        if path.ends_with("roto.zip") {
+            return Err("corrupt".into());
+        }
+        let item = |path: &str, is_dir: bool, size: u64| ArchiveItem { path: path.into(), is_dir, size, modified_ms: Some(1_000) };
+        Ok(vec![
+            item("src", true, 0),
+            item("src/main.rs", false, 10),
+            item("src/grande.rs", false, 5_000),
+            item(".oculta/x.rs", false, 1),
+            item("leeme.txt", false, 3),
+        ])
+    }
+}
+
+fn in_archives(root: &Path, query: &Query) -> (Vec<String>, u64) {
+    let mut out = Vec::new();
+    let mut errors = 0;
+    search_with(query, Some(&FakeArchives), &AtomicBool::new(false), &mut |e| match e {
+        Event::Match { path, .. } => out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")),
+        Event::Error { .. } => errors += 1,
+        Event::Progress { .. } => {}
+    })
+    .unwrap();
+    out.sort();
+    (out, errors)
+}
+
+#[test]
+fn busca_dentro_de_los_comprimidos_con_los_mismos_filtros() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join("a.zip"), "x");
+    write(&root.join("sub/b.zip"), "x");
+    write(&root.join("roto.zip"), "x");
+    write(&root.join("otro.rs"), "x");
+
+    let (found, errors) = in_archives(root, &Query { include_hidden: false, ..masked(root, "*.rs") });
+    assert_eq!(found, ["a.zip/src/grande.rs", "a.zip/src/main.rs", "otro.rs", "sub/b.zip/src/grande.rs", "sub/b.zip/src/main.rs"]);
+    assert_eq!(errors, 1, "el comprimido ilegible se avisa y la búsqueda sigue");
+
+    let small = Query { max_size: Some(100), include_hidden: true, ..masked(root, "*.rs") };
+    assert_eq!(in_archives(root, &small).0, ["a.zip/.oculta/x.rs", "a.zip/src/main.rs", "otro.rs", "sub/b.zip/.oculta/x.rs", "sub/b.zip/src/main.rs"]);
+
+    let shallow = Query { max_depth: Some(1), ..masked(root, "*") };
+    let found = in_archives(root, &shallow).0;
+    assert!(found.contains(&"a.zip/leeme.txt".to_owned()) && found.contains(&"a.zip/src".to_owned()));
+    assert!(!found.iter().any(|p| p.starts_with("a.zip/src/") || p.starts_with("sub/b.zip/")), "la profundidad cuenta el comprimido como una carpeta: {found:?}");
+
+    let dirs = Query { kind: KindFilter::Dirs, ..masked(root, "src") };
+    assert_eq!(in_archives(root, &dirs).0, ["a.zip/src", "sub/b.zip/src"]);
+
+    let content = with_content(root, ContentQuery::literal("x"));
+    assert!(in_archives(root, &content).0.iter().all(|p| !p.contains(".zip/")), "el contenido no se busca dentro");
+    assert!(names(root, &masked(root, "*.rs")).iter().all(|p| !p.contains(".zip/")), "sin lector no se entra");
+}

@@ -18,7 +18,7 @@ use regex::Regex;
 use crate::content::{self, ContentMatcher, Outcome, Scratch};
 use crate::pattern::build_regex;
 use crate::{
-    AgeUnit, Event, KindFilter, NameMask, NamePattern, Query, SearchError, Summary, io_code, is_hidden, modified_ms,
+    AgeUnit, ArchiveItem, ArchiveLister, Event, KindFilter, NameMask, NamePattern, Query, SearchError, Summary, io_code, is_hidden, modified_ms,
     worker_count,
 };
 
@@ -102,6 +102,45 @@ impl Compiled {
     fn files_only(&self) -> bool {
         self.min_size.is_some() || self.max_size.is_some() || self.content.is_some()
     }
+
+    fn kind_ok(&self, is_dir: bool) -> bool {
+        match self.kind {
+            KindFilter::Files => !is_dir,
+            KindFilter::Dirs => is_dir,
+            KindFilter::Both => true,
+        }
+    }
+
+    /// Tamaño, fecha y solo lectura, comunes al disco y a los comprimidos.
+    fn keeps(&self, size: u64, modified: Option<i64>, readonly: bool) -> bool {
+        !(self.attr_readonly.is_some_and(|wanted| wanted != readonly)
+            || self.min_size.is_some_and(|min| size < min)
+            || self.max_size.is_some_and(|max| size > max)
+            || self.from_ms.is_some_and(|from| modified.is_none_or(|m| m < from))
+            || self.to_ms.is_some_and(|to| modified.is_none_or(|m| m > to)))
+    }
+
+    /// Si una entrada de comprimido a `depth` del comprimido (1 = primer nivel) es resultado.
+    /// Las entradas se tratan como de solo lectura y ocultas si su nombre empieza por punto.
+    fn archive_item_matches(&self, item: &ArchiveItem, archive_depth: u32) -> bool {
+        let parts: Vec<&str> = item.path.split('/').collect();
+        let Some((name, dirs)) = parts.split_last() else { return false };
+        let inner_depth = u32::try_from(parts.len()).unwrap_or(u32::MAX);
+        if self.max_depth.is_some_and(|max| archive_depth.saturating_add(inner_depth) > max + 1) {
+            return false;
+        }
+        let hidden_dir = dirs.iter().any(|d| d.starts_with('.'));
+        let hidden = name.starts_with('.');
+        if (!self.include_hidden && (hidden || hidden_dir)) || dirs.iter().any(|d| self.prunes_dir(d)) {
+            return false;
+        }
+        self.content.is_none()
+            && self.kind_ok(item.is_dir)
+            && !(item.is_dir && self.files_only())
+            && self.name_matches(name, item.is_dir)
+            && self.attr_hidden.is_none_or(|wanted| wanted == hidden)
+            && self.keeps(if item.is_dir { 0 } else { item.size }, item.modified_ms, true)
+    }
 }
 
 fn now_ms() -> i64 {
@@ -120,6 +159,7 @@ struct Pending {
 
 struct Shared<'a> {
     compiled: &'a Compiled,
+    archives: Option<&'a dyn ArchiveLister>,
     cancel: &'a AtomicBool,
     /// El receptor desapareció (el callback entró en pánico): no tiene sentido seguir.
     orphaned: AtomicBool,
@@ -260,14 +300,17 @@ impl Worker<'_, '_> {
             }
         } else {
             self.shared.files_scanned.fetch_add(1, Ordering::Relaxed);
+            if let Some(lister) = self.shared.archives
+                && compiled.content.is_none()
+                && file_type.is_file()
+                && compiled.max_depth.is_none_or(|max| depth < max)
+                && lister.wants(&name)
+            {
+                self.scan_archive(lister, &item.path(), depth);
+            }
         }
 
-        let kind_ok = match compiled.kind {
-            KindFilter::Files => !is_dir,
-            KindFilter::Dirs => is_dir,
-            KindFilter::Both => true,
-        };
-        if !kind_ok || (is_dir && compiled.files_only()) || !compiled.name_matches(&name, is_dir) {
+        if !compiled.kind_ok(is_dir) || (is_dir && compiled.files_only()) || !compiled.name_matches(&name, is_dir) {
             return;
         }
         if compiled.attr_hidden.is_some_and(|wanted| wanted != hidden) {
@@ -279,12 +322,7 @@ impl Worker<'_, '_> {
         };
         let size = if is_dir { 0 } else { meta.len() };
         let modified = modified_ms(meta);
-        if compiled.attr_readonly.is_some_and(|wanted| wanted != meta.permissions().readonly())
-            || compiled.min_size.is_some_and(|min| size < min)
-            || compiled.max_size.is_some_and(|max| size > max)
-            || compiled.from_ms.is_some_and(|from| modified.is_none_or(|m| m < from))
-            || compiled.to_ms.is_some_and(|to| modified.is_none_or(|m| m > to))
-        {
+        if !compiled.keeps(size, modified, meta.permissions().readonly()) {
             return;
         }
 
@@ -303,6 +341,31 @@ impl Worker<'_, '_> {
             }
         }
         self.send(Event::Match { path, is_dir, size, modified_ms: modified, line });
+    }
+}
+
+impl Worker<'_, '_> {
+    /// Entrega las entradas del comprimido `archive`, que está en una carpeta de profundidad
+    /// `depth`, que cumplen la consulta.
+    fn scan_archive(&mut self, lister: &dyn ArchiveLister, archive: &Path, depth: u32) {
+        let items = match lister.list(archive, self.shared.cancel) {
+            Ok(items) => items,
+            Err(code) => return self.fail(archive.to_path_buf(), code),
+        };
+        let compiled = self.shared.compiled;
+        for item in items {
+            if self.shared.stopped() {
+                return;
+            }
+            if !item.is_dir {
+                self.shared.files_scanned.fetch_add(1, Ordering::Relaxed);
+            }
+            if compiled.archive_item_matches(&item, depth + 1) {
+                let path = item.path.split('/').fold(archive.to_path_buf(), |p, part| p.join(part));
+                let size = if item.is_dir { 0 } else { item.size };
+                self.send(Event::Match { path, is_dir: item.is_dir, size, modified_ms: item.modified_ms, line: None });
+            }
+        }
     }
 }
 
@@ -338,6 +401,17 @@ fn resolve_roots(roots: &[PathBuf], on_event: &mut dyn FnMut(Event), errors: &mu
 ///
 /// Solo devuelve error si la consulta es inválida (`invalid_pattern`, `no_roots`).
 pub fn search(query: &Query, cancel: &AtomicBool, on_event: &mut dyn FnMut(Event)) -> Result<Summary, SearchError> {
+    search_with(query, None, cancel, on_event)
+}
+
+/// Como [`search`], y además busca dentro de los comprimidos que `archives` acepte. Con una
+/// búsqueda de contenido no se entra en ellos.
+pub fn search_with(
+    query: &Query,
+    archives: Option<&dyn ArchiveLister>,
+    cancel: &AtomicBool,
+    on_event: &mut dyn FnMut(Event),
+) -> Result<Summary, SearchError> {
     let compiled = Compiled::new(query)?;
     if query.roots.is_empty() {
         return Err(SearchError::NoRoots);
@@ -346,6 +420,7 @@ pub fn search(query: &Query, cancel: &AtomicBool, on_event: &mut dyn FnMut(Event
     let roots = resolve_roots(&query.roots, on_event, &mut summary.errors);
     let shared = Shared {
         compiled: &compiled,
+        archives,
         cancel,
         orphaned: AtomicBool::new(false),
         pending: Mutex::new(Pending { stack: roots, active: 0 }),

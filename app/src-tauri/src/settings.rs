@@ -182,6 +182,8 @@ pub struct SavedSearch {
     /// `any`, `yes` o `no`.
     pub readonly: String,
     pub only_hidden: bool,
+    /// Buscar también dentro de los comprimidos (por nombre, no por contenido).
+    pub archives: bool,
 }
 
 impl Default for SavedSearch {
@@ -210,6 +212,7 @@ impl Default for SavedSearch {
             date_to: String::new(),
             readonly: "any".into(),
             only_hidden: false,
+            archives: false,
         }
     }
 }

@@ -292,6 +292,16 @@ export const mockBackend: Backend = {
         mockJobs.delete(id);
       }
     }, 120);
+    if (query.archives && !query.text) {
+      const inside = ["fotos.zip/2026/playa.jpg", "fotos.zip/2026/notas.md", "copia.7z/src/main.rs", "copia.7z/docs/leeme.md"]
+        .filter((p) => p.toLowerCase().includes(needle));
+      if (inside.length) {
+        onBatch({
+          matches: inside.map((p, i) => ({ path: `${query.root}/sub${i % 2}/${p}`, dir: false, size: 2048 * (i + 1), mtime: Date.now() - i * 864e5, line: null })),
+          dirs_scanned: 0, files_scanned: 0, current: query.root, errors: 0, done: false, cancelled: false, truncated: false,
+        });
+      }
+    }
     return id;
   },
   async dupesStart(query, onBatch) {

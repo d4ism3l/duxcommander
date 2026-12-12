@@ -534,6 +534,7 @@ export interface SearchQuery {
   newer_unit: AgeUnit;
   attr_hidden: boolean | null;
   attr_readonly: boolean | null;
+  archives: boolean;
 }
 
 export type SizeUnit = "KB" | "MB" | "GB" | "TB";
@@ -567,6 +568,8 @@ export interface SavedSearch {
   date_to: string;
   readonly: "any" | "yes" | "no";
   only_hidden: boolean;
+  /** Buscar también dentro de los comprimidos (por nombre, no por contenido). */
+  archives: boolean;
 }
 
 export interface DupesQuery {

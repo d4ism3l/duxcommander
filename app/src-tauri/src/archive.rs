@@ -52,6 +52,11 @@ impl Archives {
         self.passwords.lock().unwrap().insert(file.to_path_buf(), password);
     }
 
+    /// Copia de las contraseñas conocidas, para una búsqueda dentro de comprimidos.
+    pub fn passwords(&self) -> HashMap<PathBuf, String> {
+        self.passwords.lock().unwrap().clone()
+    }
+
     pub fn password(&self, file: &Path) -> Option<String> {
         self.passwords.lock().unwrap().get(file).cloned()
     }

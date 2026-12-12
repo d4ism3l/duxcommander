@@ -16,10 +16,11 @@ mod mask;
 mod pattern;
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 pub use dupes::{DupGroup, DupOptions, DupPhase, DupProgress, DupReport, find_duplicates};
-pub use engine::search;
+pub use engine::{search, search_with};
 pub use mask::NameMask;
 
 /// Longitud máxima, en bytes, de una máscara o de una expresión regular del usuario.
@@ -179,6 +180,26 @@ impl Query {
     pub fn validate(&self) -> Result<(), SearchError> {
         engine::Compiled::new(self).map(|_| ())
     }
+}
+
+/// Una entrada de un comprimido, como la entrega un [`ArchiveLister`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveItem {
+    /// Ruta interna con `/`, sin barra inicial ni final.
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_ms: Option<i64>,
+}
+
+/// Lee el índice de los comprimidos para buscar también dentro de ellos, por nombre, tamaño,
+/// fecha y atributos (no por contenido). Los resultados llevan la ruta del comprimido seguida
+/// de la interna, como `/datos/a.zip/src/main.rs`. No se entra en comprimidos anidados.
+pub trait ArchiveLister: Sync {
+    /// Si el fichero, por su nombre, merece abrirse. Se llama con cada fichero: debe ser barato.
+    fn wants(&self, name: &str) -> bool;
+    /// Entradas del comprimido; el error es un código corto que se entrega como [`Event::Error`].
+    fn list(&self, path: &Path, cancel: &AtomicBool) -> Result<Vec<ArchiveItem>, String>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
