@@ -71,7 +71,8 @@ pub struct Options<'a> {
     /// `fsync` de cada fichero y de su carpeta antes de darlo por terminado. `None`: activado
     /// solo cuando hay diario.
     pub sync: Option<bool>,
-    /// No escribir los bloques que son todo ceros, para que el destino quede disperso.
+    /// No escribir los bloques que son todo ceros, para que el destino quede disperso. Con un
+    /// origen que ya es disperso se hace siempre.
     pub sparse: bool,
     /// Cada cuántos bytes de un fichero grande se anota en el diario un punto desde el que
     /// reanudar.

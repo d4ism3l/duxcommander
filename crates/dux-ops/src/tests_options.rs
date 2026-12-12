@@ -262,6 +262,37 @@ fn la_copia_dispersa_no_escribe_los_bloques_de_ceros() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn un_origen_disperso_se_copia_disperso_sin_pedirlo() {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::unix::fs::MetadataExt;
+    let (_tmp, a, b) = dirs();
+    let mut file = fs::File::create(a.join("vm.img")).unwrap();
+    file.write_all(&noise(4096, 3)).unwrap();
+    file.seek(SeekFrom::Start(16 * 1024 * 1024)).unwrap();
+    file.write_all(&noise(4096, 4)).unwrap();
+    drop(file);
+    let src_meta = fs::metadata(a.join("vm.img")).unwrap();
+    if !crate::copy::is_sparse(&src_meta) {
+        return; // el sistema de ficheros de pruebas no admite huecos
+    }
+    let dense = vec![7u8; 256 * 1024];
+    fs::write(a.join("lleno.bin"), &dense).unwrap();
+    assert!(!crate::copy::is_sparse(&fs::metadata(a.join("lleno.bin")).unwrap()));
+
+    let end = quiet(
+        Job::Copy { sources: vec![a.join("vm.img"), a.join("lleno.bin")], dest_dir: b.clone(), conflict: Conflict::Skip },
+        Options { verify: true, ..Options::default() },
+    );
+    assert!(end.progress.errors.is_empty(), "{:?}", end.progress.errors);
+    assert_eq!(fs::read(b.join("vm.img")).unwrap(), fs::read(a.join("vm.img")).unwrap());
+    let copied = fs::metadata(b.join("vm.img")).unwrap();
+    assert_eq!(copied.len(), src_meta.len());
+    assert!(copied.blocks() * 512 < 2 * 1024 * 1024, "16 MiB con huecos ocupan {} bytes", copied.blocks() * 512);
+    assert_eq!(fs::read(b.join("lleno.bin")).unwrap(), dense);
+}
+
 #[test]
 fn se_puede_pedir_que_no_se_conserven_los_atributos() {
     let (_tmp, a, b) = dirs();

@@ -537,6 +537,19 @@ fn resume_offset(ctx: &mut Ctx<'_>, src: &Path, target: &Path, tmp: &Path, meta:
 /// Copia a un temporal y lo renombra al final. Si se cancela o falla, el temporal se borra y
 /// el destino queda como estaba. Si el trabajo se aborta (corte simulado), todo se queda tal
 /// cual para poder reanudar.
+/// Si el fichero ocupa en disco claramente menos que su tamaño (tiene huecos): su copia se hace
+/// dispersa aunque no se pida, como `cp --sparse=auto`.
+#[cfg(unix)]
+pub(crate) fn is_sparse(meta: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_file() && meta.len() >= 64 * 1024 && meta.blocks().saturating_mul(512) < meta.len() / 8 * 7
+}
+
+#[cfg(not(unix))]
+pub(crate) fn is_sparse(_meta: &Metadata) -> bool {
+    false
+}
+
 fn copy_file(ctx: &mut Ctx<'_>, src: &Path, target: &Path, meta: &Metadata, parent: Option<DirId>) -> Result<Result<(), String>, Halt> {
     let tmp = temp_path(target);
     let start_bytes = ctx.progress.bytes_done;
@@ -692,6 +705,7 @@ fn write_temp(ctx: &mut Ctx<'_>, src: &Path, tmp: &Path, meta: &Metadata, offset
         ctx.log(Rec::Part { src: src.to_path_buf(), bytes: offset });
     }
 
+    let sparse = ctx.sparse || is_sparse(meta);
     let mut hole = false;
     let mut since_checkpoint = 0u64;
     loop {
@@ -709,7 +723,7 @@ fn write_temp(ctx: &mut Ctx<'_>, src: &Path, tmp: &Path, meta: &Metadata, offset
         if let Some(hasher) = hasher.as_mut() {
             hasher.update(data);
         }
-        hole = ctx.sparse && data.iter().all(|byte| *byte == 0);
+        hole = sparse && data.iter().all(|byte| *byte == 0);
         if hole {
             item_try!(output.seek(SeekFrom::Current(n as i64)));
         } else {
