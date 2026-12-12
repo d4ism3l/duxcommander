@@ -34,15 +34,15 @@ enum NameMatcher {
 /// La consulta ya validada: patrones compilados y fechas resueltas.
 pub(crate) struct Compiled {
     name: NameMatcher,
-    max_depth: Option<u32>,
+    pub(crate) max_depth: Option<u32>,
     kind: KindFilter,
     min_size: Option<u64>,
     max_size: Option<u64>,
     from_ms: Option<i64>,
     to_ms: Option<i64>,
-    attr_hidden: Option<bool>,
+    pub(crate) attr_hidden: Option<bool>,
     attr_readonly: Option<bool>,
-    include_hidden: bool,
+    pub(crate) include_hidden: bool,
     content: Option<ContentMatcher>,
 }
 
@@ -87,7 +87,7 @@ impl Compiled {
         })
     }
 
-    fn name_matches(&self, name: &str, is_dir: bool) -> bool {
+    pub(crate) fn name_matches(&self, name: &str, is_dir: bool) -> bool {
         match &self.name {
             NameMatcher::Mask(mask) if is_dir => mask.matches_dir(name),
             NameMatcher::Mask(mask) => mask.matches(name),
@@ -95,15 +95,15 @@ impl Compiled {
         }
     }
 
-    fn prunes_dir(&self, name: &str) -> bool {
+    pub(crate) fn prunes_dir(&self, name: &str) -> bool {
         matches!(&self.name, NameMatcher::Mask(mask) if mask.excludes_dir(name))
     }
 
-    fn files_only(&self) -> bool {
+    pub(crate) fn files_only(&self) -> bool {
         self.min_size.is_some() || self.max_size.is_some() || self.content.is_some()
     }
 
-    fn kind_ok(&self, is_dir: bool) -> bool {
+    pub(crate) fn kind_ok(&self, is_dir: bool) -> bool {
         match self.kind {
             KindFilter::Files => !is_dir,
             KindFilter::Dirs => is_dir,
@@ -112,7 +112,7 @@ impl Compiled {
     }
 
     /// Tamaño, fecha y solo lectura, comunes al disco y a los comprimidos.
-    fn keeps(&self, size: u64, modified: Option<i64>, readonly: bool) -> bool {
+    pub(crate) fn keeps(&self, size: u64, modified: Option<i64>, readonly: bool) -> bool {
         !(self.attr_readonly.is_some_and(|wanted| wanted != readonly)
             || self.min_size.is_some_and(|min| size < min)
             || self.max_size.is_some_and(|max| size > max)

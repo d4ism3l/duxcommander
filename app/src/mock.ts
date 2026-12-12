@@ -82,6 +82,10 @@ const SAMPLES: Record<string, string> = {
 const mockViews = new Map<number, string>();
 let stored: Settings = structuredClone(DEFAULT_SETTINGS);
 
+/** Índice de nombres simulado: tarda 2,5 s en construirse desde que se activa. */
+const mockIndex = { started: 0, updated: 0 };
+const indexReady = () => mockIndex.started > 0 && Date.now() - mockIndex.started >= 2500;
+
 function hash(s: string): number {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
@@ -274,6 +278,17 @@ export const mockBackend: Backend = {
       && (query.min_size == null || e.size >= query.min_size) && (query.max_size == null || e.size <= query.max_size)
       && (query.modified_from_ms == null || (e.mtime ?? 0) >= query.modified_from_ms) && (query.modified_to_ms == null || (e.mtime ?? 0) <= query.modified_to_ms)
       && (since == null || (e.mtime ?? 0) >= since));
+    const indexed = query.use_index && !query.text && !query.archives && stored.search.index_enabled && indexReady() ? mockIndex.updated : null;
+    if (indexed != null) {
+      setTimeout(() => {
+        onBatch({
+          matches: hits.map((e, i) => ({ path: `${query.root}/sub${i % 3}/${fullName(e)}`, dir: false, size: e.size, mtime: e.mtime, line: null })),
+          dirs_scanned: 1, files_scanned: hits.length, current: query.root, errors: 0, done: true, cancelled: false, truncated: false, indexed_ms: indexed,
+        });
+        mockJobs.delete(id);
+      }, 30);
+      return id;
+    }
     let sent = 0;
     const timer = setInterval(() => {
       const chunk = hits.slice(sent, sent + 15);
@@ -285,7 +300,7 @@ export const mockBackend: Backend = {
           line: query.text ? [i + 1, `… ${query.text} …`] : null,
         })),
         dirs_scanned: Math.ceil(sent / 5), files_scanned: sent * 3, current: `${query.root}/sub${sent % 3}`,
-        errors: 0, done, cancelled: state.cancelled, truncated: false,
+        errors: 0, done, cancelled: state.cancelled, truncated: false, indexed_ms: null,
       });
       if (done) {
         clearInterval(timer);
@@ -298,7 +313,7 @@ export const mockBackend: Backend = {
       if (inside.length) {
         onBatch({
           matches: inside.map((p, i) => ({ path: `${query.root}/sub${i % 2}/${p}`, dir: false, size: 2048 * (i + 1), mtime: Date.now() - i * 864e5, line: null })),
-          dirs_scanned: 0, files_scanned: 0, current: query.root, errors: 0, done: false, cancelled: false, truncated: false,
+          dirs_scanned: 0, files_scanned: 0, current: query.root, errors: 0, done: false, cancelled: false, truncated: false, indexed_ms: null,
         });
       }
     }
@@ -333,6 +348,25 @@ export const mockBackend: Backend = {
   async searchCancel(id) {
     const job = mockJobs.get(id);
     if (job) job.cancelled = true;
+  },
+  async indexStatus() {
+    if (!stored.search.index_enabled) {
+      mockIndex.started = 0;
+      return [];
+    }
+    if (!mockIndex.started) mockIndex.started = Date.now();
+    const roots = stored.search.index_roots.length ? stored.search.index_roots : ["/home/usuario"];
+    const ready = indexReady();
+    if (ready && !mockIndex.updated) mockIndex.updated = mockIndex.started + 2500;
+    return roots.map((root) => ({
+      root, entries: ready ? 1_899_255 : 0, names: ready ? 657_553 : 0, memory: ready ? 81_056_440 : 0,
+      built_ms: ready ? mockIndex.updated : null, updated_ms: ready ? mockIndex.updated : null,
+      building: !ready, scanned: ready ? 0 : Math.round(((Date.now() - mockIndex.started) / 2500) * 1_899_255), error: null,
+    }));
+  },
+  async indexRebuild() {
+    mockIndex.started = Date.now();
+    mockIndex.updated = 0;
   },
   async viewOpen(id, index) {
     const e = need(id).entries[index];
@@ -828,6 +862,7 @@ export const mockBackend: Backend = {
           user_menu: saved.user_menu ?? [],
           rename_presets: saved.rename_presets ?? [],
           searches: saved.searches ?? [],
+          search: { ...base.search, ...saved.search },
           session: { ...base.session, ...saved.session },
         };
       }

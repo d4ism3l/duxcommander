@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { activeFilters, buildSearchQuery, dayMs, EMPTY_FORM, flattenGroups, rangeError, toBytes, wastedBytes } from "./Search";
+import { activeFilters, buildSearchQuery, dayMs, EMPTY_FORM, flattenGroups, rangeError, toBytes, wastedBytes, renamableFiles } from "./Search";
+import { renamedPairs } from "../features/tools/Rename";
 
 describe("duplicados en la búsqueda", () => {
   const groups = [
@@ -38,6 +39,10 @@ describe("filtros de la búsqueda", () => {
     expect([q.attr_readonly, q.attr_hidden, q.include_hidden, q.newer_amount]).toEqual([false, true, true, null]);
     expect(buildSearchQuery({ ...EMPTY_FORM, archives: true }, "/r").archives).toBe(true);
     expect(buildSearchQuery({ ...EMPTY_FORM, archives: true, text: "x" }, "/r").archives).toBe(false);
+    expect(buildSearchQuery(EMPTY_FORM, "/r").use_index).toBe(false);
+    expect(buildSearchQuery(EMPTY_FORM, "/r", true).use_index).toBe(true);
+    expect(buildSearchQuery({ ...EMPTY_FORM, text: "x" }, "/r", true).use_index).toBe(false);
+    expect(buildSearchQuery({ ...EMPTY_FORM, archives: true }, "/r", true).use_index).toBe(false);
     const n = buildSearchQuery({ ...EMPTY_FORM, date_mode: "newer", newer_amount: 3, newer_unit: "weeks", date_from: "2026-01-01" }, "/r");
     expect([n.newer_amount, n.newer_unit, n.modified_from_ms, n.attr_readonly, n.attr_hidden]).toEqual([3, "weeks", null, null, null]);
   });
@@ -59,5 +64,23 @@ describe("filtros de la búsqueda", () => {
     expect(activeFilters(EMPTY_FORM)).toBe(0);
     expect(activeFilters({ ...EMPTY_FORM, date_mode: "newer" })).toBe(0);
     expect(activeFilters({ ...EMPTY_FORM, max_size: 1, date_mode: "between", date_to: "2026-01-01", readonly: "yes", only_hidden: true })).toBe(4);
+  });
+});
+
+describe("renombrar la lista de resultados", () => {
+  it("solo entran los ficheros, y en duplicados todos los del grupo", () => {
+    const m = (path: string, dir = false) => ({ path, dir, size: 3, mtime: 5, line: null });
+    expect(renamableFiles([m("/a/x.txt"), m("/a/sub", true), m("/b/y.txt")], null).map((f) => f.path)).toEqual(["/a/x.txt", "/b/y.txt"]);
+    expect(renamableFiles([], [{ size: 9, files: ["/a/1", "/b/1"] }])).toEqual([
+      { path: "/a/1", dir: false, size: 9, mtime: null },
+      { path: "/b/1", dir: false, size: 9, mtime: null },
+    ]);
+  });
+
+  it("los pares renombrados salen de las filas ok, y ninguno si se quedó a medias", () => {
+    const rows = [{ to: "uno-x.txt", status: "ok" }, { to: "y.txt", status: "unchanged" }, { to: "dos-z.txt", status: "ok" }];
+    const paths = ["/d/uno/x.txt", "/d/y.txt", "/d/dos/z.txt"];
+    expect(renamedPairs(paths, rows, 2)).toEqual([["/d/uno/x.txt", "/d/uno/uno-x.txt"], ["/d/dos/z.txt", "/d/dos/dos-z.txt"]]);
+    expect(renamedPairs(paths, rows, 1)).toEqual([]);
   });
 });

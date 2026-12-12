@@ -4,11 +4,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use dux_archive::{Archive, OpenOptions};
-use dux_search::{Age, AgeUnit, ArchiveItem, ArchiveLister, ContentQuery, DupOptions, DupPhase, Event, KindFilter, NameMask, NamePattern, Query};
+use dux_search::{Age, AgeUnit, ArchiveItem, ArchiveLister, ContentQuery, DupOptions, DupPhase, Event, KindFilter, NameIndex, NameMask, NamePattern, Query};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
@@ -49,6 +49,8 @@ pub struct QueryDto {
     pub attr_readonly: Option<bool>,
     #[serde(default)]
     pub archives: bool,
+    #[serde(default)]
+    pub use_index: bool,
 }
 
 const ARCHIVE_EXTS: &[&str] = &[
@@ -97,6 +99,8 @@ pub struct BatchDto {
     pub done: bool,
     pub cancelled: bool,
     pub truncated: bool,
+    /// Momento de la última puesta al día del índice de nombres usado; `None` si se recorrió el disco.
+    pub indexed_ms: Option<i64>,
 }
 
 pub fn build_query(dto: QueryDto) -> Result<Query, String> {
@@ -260,7 +264,7 @@ impl Searches {
     }
 
 
-    pub fn start(self: &Arc<Self>, query: Query, archives: Option<DiskArchives>, on_batch: Channel<BatchDto>) -> u64 {
+    pub fn start(self: &Arc<Self>, query: Query, archives: Option<DiskArchives>, index: Option<Arc<RwLock<NameIndex>>>, on_batch: Channel<BatchDto>) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = Arc::new(AtomicBool::new(false));
         self.running.lock().unwrap().insert(id, cancel.clone());
@@ -271,7 +275,9 @@ impl Searches {
             let mut sent = 0u64;
             let mut truncated = false;
             let lister = archives.as_ref().map(|a| a as &dyn ArchiveLister);
-            let outcome = dux_search::search_with(&query, lister, &cancel, &mut |event| {
+            let guard = index.as_ref().and_then(|ix| ix.read().ok());
+            batch.indexed_ms = guard.as_ref().map(|ix| ix.stats().updated_ms);
+            let mut on_event = |event| {
                 match event {
                     Event::Match { path, is_dir, size, modified_ms, line } => {
                         if sent + batch.matches.len() as u64 >= MAX_RESULTS {
@@ -294,7 +300,12 @@ impl Searches {
                     let _ = on_batch.send(batch.clone());
                     batch.matches.clear();
                 }
-            });
+            };
+            let outcome = match &guard {
+                Some(ix) => ix.search(&query, &cancel, &mut on_event),
+                None => dux_search::search_with(&query, lister, &cancel, &mut on_event),
+            };
+            drop(guard);
             searches.running.lock().unwrap().remove(&id);
             if let Ok(summary) = &outcome {
                 batch.dirs_scanned = summary.dirs_scanned;
@@ -327,7 +338,7 @@ mod tests {
             include_hidden: true, kind: "both".into(), min_size: None, max_size: None, modified_from_ms: None,
             modified_to_ms: None, text: String::new(), text_regex: false, text_case_sensitive: false,
             whole_word: false, text_invert: false, newer_amount: None, newer_unit: String::new(), attr_hidden: None,
-            attr_readonly: None, archives: false,
+            attr_readonly: None, archives: false, use_index: false,
         }
     }
 
@@ -412,7 +423,7 @@ mod tests {
             Ok(())
         });
         let query = build_query(QueryDto { name: "*.txt".into(), text: "CLAVE".into(), ..dto(&tmp.path().to_string_lossy()) }).unwrap();
-        Arc::new(Searches::default()).start(query, None, channel);
+        Arc::new(Searches::default()).start(query, None, None, channel);
 
         let mut found = Vec::new();
         loop {
@@ -431,6 +442,42 @@ mod tests {
     }
 
     #[test]
+    fn con_indice_la_busqueda_sale_de_el_y_lo_dice_en_los_lotes() {
+        use std::sync::mpsc;
+        use tauri::ipc::InvokeResponseBody;
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("sub")).unwrap();
+        std::fs::write(tmp.path().join("sub/nota.txt"), "x").unwrap();
+        std::fs::write(tmp.path().join("otro.md"), "x").unwrap();
+        let index = NameIndex::build(tmp.path(), &dux_search::BuildOptions::default(), &AtomicBool::new(false), &AtomicU64::new(0)).unwrap();
+        let updated = index.stats().updated_ms;
+        // lo creado después de indexar no está hasta releer la carpeta: prueba que no se recorrió el disco
+        std::fs::write(tmp.path().join("sub/tarde.txt"), "x").unwrap();
+
+        let (tx, rx) = mpsc::channel::<String>();
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(json) = body {
+                let _ = tx.send(json);
+            }
+            Ok(())
+        });
+        let query = build_query(QueryDto { name: "*.txt".into(), use_index: true, ..dto(&tmp.path().to_string_lossy()) }).unwrap();
+        Arc::new(Searches::default()).start(query, None, Some(Arc::new(RwLock::new(index))), channel);
+        let mut found = Vec::new();
+        loop {
+            let batch: serde_json::Value = serde_json::from_str(&rx.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
+            assert_eq!(batch["indexed_ms"], updated);
+            found.extend(batch["matches"].as_array().unwrap().iter().map(|m| m["path"].as_str().unwrap().to_owned()));
+            if batch["done"] == true {
+                break;
+            }
+        }
+        assert_eq!(found.len(), 1);
+        assert!(found[0].ends_with("nota.txt"));
+    }
+
+    #[test]
     fn busca_dentro_de_un_zip_real_con_el_lector_del_disco() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("proyecto");
@@ -438,7 +485,7 @@ mod tests {
         std::fs::write(src.join("docs/leeme.md"), "hola").unwrap();
         std::fs::write(src.join("main.rs"), "fn main() {}").unwrap();
         let zip = tmp.path().join("copia.ZIP");
-        dux_archive::create(&[src.clone()], &zip, &crate::archive::create_options("zip", None, None).unwrap(), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        dux_archive::create(std::slice::from_ref(&src), &zip, &crate::archive::create_options("zip", None, None).unwrap(), &AtomicBool::new(false), &mut |_| {}).unwrap();
         std::fs::write(tmp.path().join("falso.zip"), "no soy un zip").unwrap();
 
         let query = build_query(QueryDto { name: "*.md".into(), ..dto(&tmp.path().to_string_lossy()) }).unwrap();

@@ -40,7 +40,32 @@ pub struct Settings {
     pub rename_presets: Vec<RenamePreset>,
     /// Búsquedas guardadas del diálogo de búsqueda.
     pub searches: Vec<SavedSearch>,
+    pub search: SearchSettings,
     pub session: Session,
+}
+
+/// Índice de nombres para que la búsqueda por nombre sea instantánea.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SearchSettings {
+    pub index_enabled: bool,
+    /// Carpetas indexadas; vacía = la carpeta personal.
+    pub index_roots: Vec<String>,
+    /// Nombres de carpeta en los que el índice no entra.
+    pub index_excluded: Vec<String>,
+    /// Horas tras las que cada índice se vuelve a construir entero.
+    pub index_refresh_hours: u32,
+}
+
+impl Default for SearchSettings {
+    fn default() -> Self {
+        Self {
+            index_enabled: false,
+            index_roots: Vec::new(),
+            index_excluded: dux_search::DEFAULT_EXCLUDED.iter().map(|s| (*s).to_owned()).collect(),
+            index_refresh_hours: 6,
+        }
+    }
 }
 
 /// Configuración con nombre del renombrado múltiple (todo menos los nombres editados a mano).
@@ -410,6 +435,7 @@ impl Default for Settings {
             user_menu: Vec::new(),
             rename_presets: Vec::new(),
             searches: Vec::new(),
+            search: SearchSettings::default(),
             session: Session::default(),
         }
     }
@@ -664,6 +690,20 @@ impl Settings {
             q.depth = q.depth.map(|d| d.min(64));
             !q.name.is_empty() && names.insert(q.name.to_lowercase())
         });
+        let x = &mut self.search;
+        let mut seen = std::collections::HashSet::new();
+        x.index_roots.retain_mut(|r| {
+            *r = r.trim().to_owned();
+            r.len() <= 4096 && !r.chars().any(char::is_control) && Path::new(r.as_str()).is_absolute() && seen.insert(r.clone())
+        });
+        x.index_roots.truncate(16);
+        let mut seen = std::collections::HashSet::new();
+        x.index_excluded.retain_mut(|n| {
+            *n = n.trim().to_owned();
+            !n.is_empty() && n.len() <= 255 && !n.contains(['/', '\\']) && !n.chars().any(char::is_control) && seen.insert(n.to_lowercase())
+        });
+        x.index_excluded.truncate(200);
+        x.index_refresh_hours = x.index_refresh_hours.clamp(1, 168);
         let s = &mut self.session;
         for (tabs, groups) in [(&mut s.left, &mut s.left_groups), (&mut s.right, &mut s.right_groups)] {
             groups.resize(tabs.len(), String::new());
@@ -940,5 +980,19 @@ program = "a\nb"
         assert_eq!(s.syncs.len(), 1, "sin las dos carpetas no se guarda");
         assert_eq!((s.syncs[0].name.as_str(), s.syncs[0].mode.as_str()), ("Fotos", "left_to_right"));
         assert!(s.syncs[0].by_content && s.syncs[0].recursive);
+    }
+
+    #[test]
+    fn los_ajustes_del_indice_se_sanean() {
+        let mut s = Settings::default();
+        assert!(!s.search.index_enabled);
+        assert!(s.search.index_excluded.contains(&"node_modules".to_owned()));
+        s.search.index_roots = vec![" /datos ".into(), "relativa".into(), "/datos".into(), "/con\ncontrol".into()];
+        s.search.index_excluded = vec!["Build".into(), "build".into(), "a/b".into(), " ".into(), ".git".into()];
+        s.search.index_refresh_hours = 0;
+        let n = s.normalized().search;
+        assert_eq!(n.index_roots, vec!["/datos".to_owned()]);
+        assert_eq!(n.index_excluded, vec!["Build".to_owned(), ".git".to_owned()]);
+        assert_eq!(n.index_refresh_hours, 1);
     }
 }

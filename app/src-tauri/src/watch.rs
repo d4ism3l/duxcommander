@@ -1,14 +1,17 @@
 //! Vigilancia de las carpetas abiertas en los paneles. Los cambios se agrupan durante 300 ms y
-//! se avisa a la interfaz con el evento `dux://changed` y la lista de carpetas afectadas.
+//! se avisa a la interfaz con el evento `dux://changed` y la lista de carpetas afectadas; los
+//! índices de nombres releen esas carpetas.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::nameindex::Indexes;
 
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -47,8 +50,11 @@ impl Watcher {
                     }
                     Err(RecvTimeoutError::Timeout) => {
                         if !dirty.is_empty() {
-                            let paths: Vec<String> = dirty.drain().map(|p| p.to_string_lossy().into_owned()).collect();
-                            let _ = app.emit("dux://changed", paths);
+                            let changed: Vec<PathBuf> = dirty.drain().collect();
+                            let _ = app.emit("dux://changed", changed.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>());
+                            if let Some(indexes) = app.try_state::<Arc<Indexes>>() {
+                                indexes.refresh(&changed);
+                            }
                         }
                     }
                     Err(RecvTimeoutError::Disconnected) => break,

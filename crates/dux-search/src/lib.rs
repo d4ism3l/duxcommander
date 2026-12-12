@@ -13,6 +13,7 @@ mod content;
 mod dupes;
 mod engine;
 mod mask;
+mod nameindex;
 mod pattern;
 
 use std::fmt;
@@ -22,6 +23,7 @@ use std::sync::atomic::AtomicBool;
 pub use dupes::{DupGroup, DupOptions, DupPhase, DupProgress, DupReport, find_duplicates};
 pub use engine::{search, search_with};
 pub use mask::NameMask;
+pub use nameindex::{BuildOptions, DEFAULT_EXCLUDED, IndexError, IndexStats, MAX_ENTRIES, NameIndex};
 
 /// Longitud máxima, en bytes, de una máscara o de una expresión regular del usuario.
 pub const MAX_PATTERN_LEN: usize = 4096;

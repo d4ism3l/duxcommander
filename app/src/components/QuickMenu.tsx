@@ -1,10 +1,11 @@
 import { useEffect, useRef } from "react";
-import { Check, Filter, Search, X } from "lucide-react";
+import { Check, Filter, Replace, Search, X } from "lucide-react";
 
 import type { MatchMode } from "../ipc";
 import { safeName } from "../format";
 import { clearQuick, quickOptions, setQuickOptions, type QuickOptions, type Side, type Tab } from "../store/panels";
 import { updateSettings, useT } from "../store/settings";
+import { openRenameFiltered } from "../features/tools/store";
 
 const MODES: MatchMode[] = ["start", "contains", "end"];
 
@@ -27,6 +28,17 @@ export function QuickBar({ side, tab }: { side: Side; tab: Tab }) {
       >
         <Filter size={12} aria-hidden /> {t("quick.filter")}
       </button>
+      {tab.base && (
+        <button
+          className="quick-toggle"
+          title={t("quick.renameHint")}
+          aria-label={t("quick.rename")}
+          disabled={!tab.listing?.total}
+          onClick={() => openRenameFiltered(side)}
+        >
+          <Replace size={12} aria-hidden />
+        </button>
+      )}
       <button className="quick-close" aria-label={t("quick.close")} title={t("quick.close")} onClick={() => clearQuick(side)}>
         <X size={12} aria-hidden />
       </button>

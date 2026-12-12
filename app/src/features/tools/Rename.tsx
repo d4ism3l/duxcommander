@@ -113,6 +113,21 @@ function NewName({ from, to }: { from: string; to: string }) {
   );
 }
 
+/**
+ * Pares (ruta antigua, ruta nueva) de lo que se renombró: las filas `ok` de la vista previa,
+ * en orden. Si el renombrado se quedó a medias (`renamed` menor) no se devuelve nada, porque no
+ * se sabe cuáles se hicieron.
+ */
+export function renamedPairs(paths: string[], rows: { to: string; status: string }[], renamed: number): [string, string][] {
+  const pairs: [string, string][] = [];
+  rows.forEach((row, i) => {
+    if (row.status !== "ok" || !paths[i]) return;
+    const cut = Math.max(paths[i].lastIndexOf("/"), paths[i].lastIndexOf("\\"));
+    pairs.push([paths[i], paths[i].slice(0, cut + 1) + row.to]);
+  });
+  return pairs.length === renamed ? pairs : [];
+}
+
 export function RenameDialog() {
   const t = useT();
   const open = useTools((s) => s.open === "rename");
@@ -158,8 +173,7 @@ export function RenameDialog() {
     if (!open || !ctx) return;
     const mine = ++seq.current;
     const timer = setTimeout(() => {
-      toolsApi
-        .renamePreview(ctx.listingId, ctx.indices, rules)
+      (ctx.files ? toolsApi.renamePreviewPaths(ctx.files.map((f) => f.path), rules) : toolsApi.renamePreview(ctx.listingId, ctx.indices, rules))
         .then((p) => {
           if (mine !== seq.current) return;
           setPreview(p);
@@ -257,8 +271,12 @@ export function RenameDialog() {
     if (!ready) return;
     setBusy(true);
     try {
-      const done = await toolsApi.renameApply(ctx.listingId, ctx.indices, rules);
-      await refresh(ctx.side);
+      const files = ctx.files;
+      const done = files ? await toolsApi.renameApplyPaths(files.map((f) => f.path), rules) : await toolsApi.renameApply(ctx.listingId, ctx.indices, rules);
+      if (files) {
+        ctx.onRenamed?.(renamedPairs(files.map((f) => f.path), allRows, done.renamed));
+        await Promise.all([refresh("left"), refresh("right")]);
+      } else await refresh(ctx.side);
       if (done.error) {
         setCanUndo(done.can_undo);
         setError(done.error.code);
@@ -278,7 +296,8 @@ export function RenameDialog() {
     try {
       const undone = await toolsApi.renameUndo();
       setCanUndo(undone.can_undo);
-      await refresh(ctx.side);
+      if (ctx.files) await Promise.all([refresh("left"), refresh("right")]);
+      else await refresh(ctx.side);
       if (undone.error) setError(undone.error.code);
       else {
         toast(t("tools.rename.undone", { count: undone.undone }));
@@ -304,7 +323,7 @@ export function RenameDialog() {
         <header className="rn-head">
           <h2 id="tools-rename-title">
             {t("tools.rename.heading")}
-            <span className="rn-count">{t("tools.rename.items", { count: ctx.indices.length })}</span>
+            <span className="rn-count">{t("tools.rename.items", { count: ctx.files?.length ?? ctx.indices.length })}</span>
           </h2>
           <div className="rn-presets">
             <label className="rn-select">
@@ -401,10 +420,10 @@ export function RenameDialog() {
               <div className="file-list-sizer" style={{ height: virtualizer.getTotalSize() }}>
                 {virtualizer.getVirtualItems().map((v) => {
                   const { row, i } = rows[v.index];
-                  const entry = getEntry(ctx.listingId, ctx.indices[i]);
+                  const entry = ctx.files ? ctx.files[i] : getEntry(ctx.listingId, ctx.indices[i]);
                   return (
                     <div key={v.key} role="row" className="rn-row" data-status={row.status} data-manual={rules.manual_names[i]?.trim() ? true : undefined} style={{ height: ROW_H, transform: `translateY(${v.start}px)` }}>
-                      <span role="cell" title={safeName(row.from)}>{safeName(row.from)}</span>
+                      <span role="cell" title={safeName(ctx.files ? ctx.files[i].path : row.from)}>{safeName(row.from)}</span>
                       <span role="cell" className="rn-new" title={safeName(row.to)}><NewName from={row.from} to={row.to} /></span>
                       <span role="cell" className="num muted">{entry ? (entry.dir ? t("size.dir") : formatSize(entry.size, panelsCfg.size_format, locale)) : ""}</span>
                       <span role="cell" className="muted">{entry ? formatDate(entry.mtime, panelsCfg.date_format, locale) : ""}</span>

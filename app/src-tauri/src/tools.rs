@@ -245,21 +245,62 @@ fn blocked(status: PlanStatus) -> bool {
     !matches!(status, PlanStatus::Ok | PlanStatus::Unchanged)
 }
 
-fn rename_plan(listing: &Listing, indices: &[u32], rules: &RulesDto) -> Result<Vec<PlanItem>, String> {
-    if indices.is_empty() {
+/// Qué se renombra: entradas de un listado del panel o rutas sueltas (resultados de una búsqueda).
+pub enum RenameSource<'a> {
+    Listing(&'a Listing, &'a [u32]),
+    Paths(&'a [String]),
+}
+
+/// Tope de rutas sueltas por renombrado.
+const MAX_RENAME_PATHS: usize = 100_000;
+
+fn rename_entries(source: &RenameSource<'_>) -> Result<Vec<RenameEntry>, String> {
+    match source {
+        RenameSource::Listing(listing, indices) => {
+            if indices.is_empty() {
+                return Err("nothing_selected".to_owned());
+            }
+            let mut entries = Vec::with_capacity(indices.len());
+            for &index in indices.iter() {
+                let (path, _) = listing::child_path(listing, index as usize)?;
+                entries.push(RenameEntry::from_path(&path).map_err(code)?);
+            }
+            Ok(entries)
+        }
+        RenameSource::Paths(paths) => path_entries(paths),
+    }
+}
+
+/// Rutas absolutas, sin repetir y sin ninguna dentro de otra de la lista: al renombrar una
+/// carpeta, lo de dentro dejaría de estar donde dice el plan.
+fn path_entries(paths: &[String]) -> Result<Vec<RenameEntry>, String> {
+    if paths.is_empty() {
         return Err("nothing_selected".to_owned());
     }
-    let mut entries = Vec::with_capacity(indices.len());
-    for &index in indices {
-        let (path, _) = listing::child_path(listing, index as usize)?;
-        entries.push(RenameEntry::from_path(&path).map_err(code)?);
+    if paths.len() > MAX_RENAME_PATHS {
+        return Err("rename_too_many".to_owned());
     }
-    rename::plan(&entries, &rules_from(rules)).map_err(code)
+    let list: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    if list.iter().any(|p| !p.is_absolute() || p.file_name().is_none()) {
+        return Err("invalid_path".to_owned());
+    }
+    let set: std::collections::HashSet<&Path> = list.iter().map(PathBuf::as_path).collect();
+    if set.len() != list.len() {
+        return Err("rename_duplicate".to_owned());
+    }
+    if list.iter().any(|p| p.ancestors().skip(1).any(|a| set.contains(a))) {
+        return Err("rename_nested".to_owned());
+    }
+    list.iter().map(|p| RenameEntry::from_path(p).map_err(code)).collect()
+}
+
+fn rename_plan(source: &RenameSource<'_>, rules: &RulesDto) -> Result<Vec<PlanItem>, String> {
+    rename::plan(&rename_entries(source)?, &rules_from(rules)).map_err(code)
 }
 
 /// Vista previa: nombre antiguo, nombre nuevo y estado de cada entrada. No toca el disco.
-pub fn rename_preview(listing: &Listing, indices: &[u32], rules: &RulesDto) -> Result<RenamePreviewDto, String> {
-    let plan = rename_plan(listing, indices, rules)?;
+pub fn rename_preview(source: &RenameSource<'_>, rules: &RulesDto) -> Result<RenamePreviewDto, String> {
+    let plan = rename_plan(source, rules)?;
     Ok(RenamePreviewDto {
         ok: plan.iter().filter(|i| i.status == PlanStatus::Ok).count(),
         blocked: plan.iter().filter(|i| blocked(i.status)).count(),
@@ -270,8 +311,8 @@ pub fn rename_preview(listing: &Listing, indices: &[u32], rules: &RulesDto) -> R
 impl Tools {
     /// Recalcula el plan (la vista previa de la interfaz no se da por buena) y lo ejecuta. Con
     /// alguna colisión o nombre no válido no se renombra nada.
-    pub fn rename_apply(&self, listing: &Listing, indices: &[u32], rules: &RulesDto) -> Result<RenameAppliedDto, String> {
-        let plan = rename_plan(listing, indices, rules)?;
+    pub fn rename_apply(&self, source: &RenameSource<'_>, rules: &RulesDto) -> Result<RenameAppliedDto, String> {
+        let plan = rename_plan(source, rules)?;
         if plan.iter().any(|i| blocked(i.status)) {
             return Err("rename_blocked".to_owned());
         }
@@ -1260,14 +1301,24 @@ type ToolsState<'a> = State<'a, Arc<Tools>>;
 
 #[tauri::command]
 pub async fn dux_tools_rename_preview(app: AppHandle, id: u64, indices: Vec<u32>, rules: RulesDto) -> Result<RenamePreviewDto, String> {
-    crate::blocking(move || rename_preview(&*local_listing(&app.state::<Listings>(), id)?, &indices, &rules)).await
+    crate::blocking(move || rename_preview(&RenameSource::Listing(&*local_listing(&app.state::<Listings>(), id)?, &indices), &rules)).await
+}
+
+#[tauri::command]
+pub async fn dux_tools_rename_preview_paths(paths: Vec<String>, rules: RulesDto) -> Result<RenamePreviewDto, String> {
+    crate::blocking(move || rename_preview(&RenameSource::Paths(&paths), &rules)).await
+}
+
+#[tauri::command]
+pub async fn dux_tools_rename_apply_paths(app: AppHandle, paths: Vec<String>, rules: RulesDto) -> Result<RenameAppliedDto, String> {
+    crate::blocking(move || app.state::<Arc<Tools>>().rename_apply(&RenameSource::Paths(&paths), &rules)).await
 }
 
 #[tauri::command]
 pub async fn dux_tools_rename_apply(app: AppHandle, id: u64, indices: Vec<u32>, rules: RulesDto) -> Result<RenameAppliedDto, String> {
     crate::blocking(move || {
         let listing = local_listing(&app.state::<Listings>(), id)?;
-        app.state::<Arc<Tools>>().rename_apply(&listing, &indices, &rules)
+        app.state::<Arc<Tools>>().rename_apply(&RenameSource::Listing(&listing, &indices), &rules)
     })
     .await
 }

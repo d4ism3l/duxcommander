@@ -182,6 +182,9 @@ export interface AlgorithmInfo {
 export interface ToolsBackend {
   renamePreview(id: number, indices: number[], rules: RenameRules): Promise<RenamePreview>;
   renameApply(id: number, indices: number[], rules: RenameRules): Promise<RenameApplied>;
+  /** Como `renamePreview`/`renameApply`, con rutas sueltas (resultados de una búsqueda). */
+  renamePreviewPaths(paths: string[], rules: RenameRules): Promise<RenamePreview>;
+  renameApplyPaths(paths: string[], rules: RenameRules): Promise<RenameApplied>;
   renameUndo(): Promise<RenameUndone>;
   renameCanUndo(): Promise<boolean>;
   comparePanels(leftId: number, rightId: number): Promise<Marks>;
@@ -210,6 +213,8 @@ function channel<T>(handler: (message: T) => void): Channel<T> {
 const tauriBackend: ToolsBackend = {
   renamePreview: (id, indices, rules) => invoke("dux_tools_rename_preview", { id, indices, rules }),
   renameApply: (id, indices, rules) => invoke("dux_tools_rename_apply", { id, indices, rules }),
+  renamePreviewPaths: (paths, rules) => invoke("dux_tools_rename_preview_paths", { paths, rules }),
+  renameApplyPaths: (paths, rules) => invoke("dux_tools_rename_apply_paths", { paths, rules }),
   renameUndo: () => invoke("dux_tools_rename_undo"),
   renameCanUndo: () => invoke("dux_tools_rename_can_undo"),
   comparePanels: (leftId, rightId) => invoke("dux_tools_compare_panels", { leftId, rightId }),
@@ -239,6 +244,10 @@ const nameOf = (id: number, index: number): string => {
 };
 
 function mockPreview(id: number, indices: number[], rules: RenameRules): RenamePreview {
+  return mockPreviewNames(indices.map((index) => nameOf(id, index)), rules);
+}
+
+function mockPreviewNames(names: string[], rules: RenameRules): RenamePreview {
   let pattern: RegExp | null = null;
   if (rules.search && rules.regex) {
     try {
@@ -248,8 +257,7 @@ function mockPreview(id: number, indices: number[], rules: RenameRules): RenameP
     }
   }
   if (/\[[^\]]*$/.test(rules.name_template)) throw "invalid_template";
-  const rows: RenameRow[] = indices.map((index, i) => {
-    const from = nameOf(id, index);
+  const rows: RenameRow[] = names.map((from, i) => {
     const manual = rules.manual_names[i]?.trim();
     if (manual) return { from, to: manual, status: manual === from ? "unchanged" : /[/\\]/.test(manual) ? "invalid" : "ok", reason: /[/\\]/.test(manual) ? "separator" : null };
     const dot = from.lastIndexOf(".");
@@ -381,12 +389,20 @@ function mockJob(on: (m: ToolMsg) => void, result: () => ToolResult, bytes = 50_
 }
 
 const mockCancel = new Map<number, () => void>();
+const baseOf = (path: string) => path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
 let mockUndo = false;
 
 const mockBackend: ToolsBackend = {
   renamePreview: async (id, indices, rules) => mockPreview(id, indices, rules),
   renameApply: async (id, indices, rules) => {
     const preview = mockPreview(id, indices, rules);
+    if (preview.blocked) throw "rename_blocked";
+    mockUndo = preview.ok > 0;
+    return { renamed: preview.ok, skipped: preview.rows.length - preview.ok, error: null, can_undo: mockUndo };
+  },
+  renamePreviewPaths: async (paths, rules) => mockPreviewNames(paths.map(baseOf), rules),
+  renameApplyPaths: async (paths, rules) => {
+    const preview = mockPreviewNames(paths.map(baseOf), rules);
     if (preview.blocked) throw "rename_blocked";
     mockUndo = preview.ok > 0;
     return { renamed: preview.ok, skipped: preview.rows.length - preview.ok, error: null, can_undo: mockUndo };

@@ -1,23 +1,26 @@
 import { useEffect, useState } from "react";
-import { Info, Keyboard, LayoutPanelLeft, MousePointerClick, Paintbrush, PanelsTopLeft, PlugZap, Search, SquareTerminal, X, type LucideIcon } from "lucide-react";
+import { DatabaseZap, Info, Keyboard, LayoutPanelLeft, MousePointerClick, Paintbrush, PanelsTopLeft, PlugZap, RefreshCw, Search, SquareTerminal, X, type LucideIcon } from "lucide-react";
 
 import { COMMANDS, buildKeymap, keysOf } from "../commands";
 import { DEFAULT_SETTINGS } from "../defaults";
-import { comboFromEvent } from "../format";
-import type { Settings } from "../ipc";
+import { errorText } from "../errors";
+import { comboFromEvent, formatDate, formatSize } from "../format";
+import { api, type IndexStatus, type Settings } from "../ipc";
 import { ACCENTS, PALETTES, contrast, resolveTokens } from "../palettes";
 import { TERM_THEMES, termFont, termTheme } from "../features/term/themes";
-import { isDark, resetSection, setSetting, updateSettings, useSettings, useT } from "../store/settings";
+import { isDark, localeOf, resetSection, setSetting, updateSettings, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
 import { useDialog } from "./Chrome";
 
-type Section = "appearance" | "panels" | "interface" | "behavior" | "terminal" | "connections";
+type Section = "appearance" | "panels" | "interface" | "behavior" | "search" | "terminal" | "connections";
 
 type Item =
   | { kind: "bool"; key: string }
   | { kind: "select"; key: string; options: string[] }
   | { kind: "range"; key: string; min: number; max: number; unit: string; step?: number }
   | { kind: "text"; key: string; mono?: boolean }
+  | { kind: "lines"; key: string; placeholder?: string }
+  | { kind: "indexStatus"; key: string }
   | { kind: "termTheme"; key: string }
   | { kind: "program"; key: string }
   | { kind: "palette"; key: string }
@@ -108,6 +111,16 @@ const PAGES: Page[] = [
       { kind: "program", key: "editor" },
       { kind: "bool", key: "confirm_delete" },
       { kind: "bool", key: "confirm_overwrite" },
+    ],
+  },
+  {
+    id: "search", icon: DatabaseZap,
+    items: [
+      { kind: "bool", key: "index_enabled" },
+      { kind: "indexStatus", key: "index_status" },
+      { kind: "lines", key: "index_roots" },
+      { kind: "lines", key: "index_excluded" },
+      { kind: "range", key: "index_refresh_hours", min: 1, max: 168, unit: "h" },
     ],
   },
   {
@@ -229,17 +242,64 @@ function TermThemePicker({ value, onPick }: { value: string; onPick: (id: string
   );
 }
 
+/** Lista editable de una entrada por línea; se guarda al salir del campo. */
+function LinesInput({ id, value, placeholder, onSave }: { id: string; value: string[]; placeholder?: string; onSave: (lines: string[]) => void }) {
+  const [text, setText] = useState(value.join("\n"));
+  useEffect(() => setText(value.join("\n")), [value]);
+  const save = () => onSave(text.split("\n").map((l) => l.trim()).filter(Boolean));
+  return <textarea id={id} rows={4} value={text} spellCheck={false} placeholder={placeholder} onChange={(e) => setText(e.target.value)} onBlur={save} />;
+}
+
+/** Estado de los índices de nombres, consultado cada segundo mientras se ve. */
+function IndexStatusView() {
+  const t = useT();
+  const enabled = useSettings((s) => s.settings.search.index_enabled);
+  const locale = useSettings((s) => localeOf(s.settings));
+  const [list, setList] = useState<IndexStatus[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const poll = () => api.indexStatus().then((l) => alive && setList(l)).catch(() => {});
+    poll();
+    const timer = setInterval(poll, 1000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [enabled]);
+  if (!enabled) return <p className="muted">{t("set.search.index_status.off")}</p>;
+  return (
+    <div className="index-status">
+      {list.map((s) => (
+        <div key={s.root} className="index-row">
+          <span className="index-root" title={s.root}>{s.root}</span>
+          <span className="muted">
+            {s.error ? errorText(t, s.error)
+              : s.building ? t("set.search.index_status.building", { n: s.scanned.toLocaleString(locale) })
+              : s.built_ms == null ? t("set.search.index_status.waiting")
+              : t("set.search.index_status.ready", {
+                n: s.entries.toLocaleString(locale), size: formatSize(s.memory, "short", locale), time: formatDate(s.updated_ms, "relative", locale),
+              })}
+          </span>
+        </div>
+      ))}
+      <button type="button" className="btn" disabled={!list.length || list.some((s) => s.building)} onClick={() => api.indexRebuild()}>
+        <RefreshCw size={13} aria-hidden /> {t("set.search.index_status.rebuild")}
+      </button>
+    </div>
+  );
+}
+
 function ItemRow({ page, item }: { page: Section; item: Item }) {
   const t = useT();
-  const section = useSettings((s) => s.settings[page]) as unknown as Record<string, string | number | boolean>;
+  const section = useSettings((s) => s.settings[page]) as unknown as Record<string, string | number | boolean | string[]>;
   const value = section[item.key];
   const label = t(`set.${page}.${item.key}`);
   const hintKey = `set.${page}.${item.key}.hint`;
   const hint = t(hintKey);
   const id = `set-${page}-${item.key}`;
-  const set = (v: string | number | boolean) =>
+  const set = (v: string | number | boolean | string[]) =>
     setSetting(page, item.key as keyof Settings[Section], v as never);
-  const stacked = item.kind === "palette" || item.kind === "accent" || item.kind === "termTheme";
+  const stacked = item.kind === "palette" || item.kind === "accent" || item.kind === "termTheme" || item.kind === "lines" || item.kind === "indexStatus";
 
   return (
     <div className="setting" data-stacked={stacked || undefined}>
@@ -278,6 +338,8 @@ function ItemRow({ page, item }: { page: Section; item: Item }) {
         {item.kind === "palette" && <PalettePicker value={String(value)} onPick={set} />}
         {item.kind === "accent" && <AccentPicker value={String(value)} onPick={set} />}
         {item.kind === "termTheme" && <TermThemePicker value={String(value)} onPick={set} />}
+        {item.kind === "lines" && <LinesInput id={id} value={value as string[]} placeholder={t(`set.${page}.${item.key}.placeholder`)} onSave={set} />}
+        {item.kind === "indexStatus" && <IndexStatusView />}
       </div>
     </div>
   );

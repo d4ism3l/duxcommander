@@ -5,6 +5,7 @@ mod dirs;
 mod extras;
 mod comments;
 mod listing;
+mod nameindex;
 mod ops;
 mod watch;
 mod roots;
@@ -754,11 +755,25 @@ async fn dux_rename(app: AppHandle, id: u64, index: usize, name: String) -> Resu
 fn dux_search_start(
     searches: State<'_, Arc<search::Searches>>,
     archives: State<'_, archive::Archives>,
+    indexes: State<'_, Arc<nameindex::Indexes>>,
     query: search::QueryDto,
     on_batch: tauri::ipc::Channel<search::BatchDto>,
 ) -> Result<u64, String> {
     let lister = query.archives.then(|| search::DiskArchives { passwords: archives.passwords() });
-    Ok(searches.start(search::build_query(query)?, lister, on_batch))
+    let use_index = query.use_index && !query.archives;
+    let query = search::build_query(query)?;
+    let index = if use_index { indexes.find(&query) } else { None };
+    Ok(searches.start(query, lister, index, on_batch))
+}
+
+#[tauri::command]
+fn dux_index_status(indexes: State<'_, Arc<nameindex::Indexes>>) -> Vec<nameindex::IndexStatusDto> {
+    indexes.status()
+}
+
+#[tauri::command]
+fn dux_index_rebuild(indexes: State<'_, Arc<nameindex::Indexes>>) {
+    indexes.rebuild();
 }
 
 #[tauri::command]
@@ -1014,6 +1029,7 @@ async fn dux_settings_save(app: AppHandle, settings: Settings) -> Result<Setting
     blocking(move || {
         let clean = settings.normalized();
         settings::save(&path, &clean)?;
+        app.state::<Arc<nameindex::Indexes>>().configure(&clean.search, &roots::home_dir());
         Ok(clean)
     })
     .await
@@ -1114,6 +1130,9 @@ pub fn run() {
                 None => Some(thumbs::shared_cache_root(&roots::home_dir())),
             };
             app.manage(thumbs::Thumbs::new(thumb_cache));
+            let search_settings = settings_path(app.handle()).map(|p| settings::load(&p).search).unwrap_or_default();
+            let index_cache = dirs::cache_dir(app.handle()).ok().map(|d| d.join("nameindex"));
+            app.manage(nameindex::Indexes::start(index_cache, &search_settings, &roots::home_dir()));
             app.manage(watch::Watcher::new(app.handle().clone()));
             app.manage(extras::Extras::load(dirs::data_dir(app.handle())));
             let own = [dirs::config_dir(app.handle()).ok(), dirs::data_dir(app.handle()), dirs::cache_dir(app.handle()).ok()].into_iter().flatten().collect();
@@ -1149,6 +1168,8 @@ pub fn run() {
             dux_ops_discard,
             dux_rename,
             dux_search_start,
+            dux_index_status,
+            dux_index_rebuild,
             dux_search_cancel,
             dux_dupes_start,
             dux_view_open,
@@ -1199,6 +1220,8 @@ pub fn run() {
             dux_remote_disconnect,
             dux_remote_reconnect,
             tools::dux_tools_rename_preview,
+            tools::dux_tools_rename_preview_paths,
+            tools::dux_tools_rename_apply_paths,
             tools::dux_tools_rename_apply,
             tools::dux_tools_rename_undo,
             tools::dux_tools_rename_can_undo,

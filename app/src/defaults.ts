@@ -97,5 +97,11 @@ export const DEFAULT_SETTINGS: Settings = {
   user_menu: [],
   rename_presets: [],
   searches: [],
+  search: {
+    index_enabled: false,
+    index_roots: [],
+    index_excluded: [".git", ".hg", ".svn", "node_modules", "__pycache__", ".cache", ".cargo", ".rustup", ".gradle", ".m2", ".npm", ".pnpm-store", "Trash"],
+    index_refresh_hours: 6,
+  },
   session: { left: [], right: [], left_active: 0, right_active: 0, left_groups: [], right_groups: [] },
 };

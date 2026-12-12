@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Copy, FilterX, Save, Search as SearchIcon, Square, Trash2 } from "lucide-react";
+import { Copy, FilterX, Replace, Save, Search as SearchIcon, Square, Trash2 } from "lucide-react";
 
 import { errorText } from "../errors";
 import { baseName, formatDate, formatSize, safeName } from "../format";
@@ -9,6 +9,7 @@ import { activeTab, navigate, usePanels } from "../store/panels";
 import { localeOf, updateSettings, useSettings, useT } from "../store/settings";
 import { toast, useUi } from "../store/ui";
 import { useDialog } from "./Chrome";
+import { openRenameFiles, type RenameFile } from "../features/tools/store";
 
 type Stats = Omit<SearchBatch, "matches">;
 type DupStats = Omit<DupBatch, "groups">;
@@ -65,7 +66,7 @@ export function rangeError(f: SearchForm): string | null {
 }
 
 /** Consulta de búsqueda normal a partir del formulario (tamaños en KB → bytes, fechas locales → ms). */
-export function buildSearchQuery(f: SearchForm, root: string): SearchQuery {
+export function buildSearchQuery(f: SearchForm, root: string, useIndex = false): SearchQuery {
   const between = f.date_mode === "between";
   const newer = f.date_mode === "newer" && f.newer_amount ? f.newer_amount : null;
   return {
@@ -77,6 +78,7 @@ export function buildSearchQuery(f: SearchForm, root: string): SearchQuery {
     newer_amount: newer, newer_unit: f.newer_unit,
     attr_hidden: f.only_hidden ? true : null, attr_readonly: f.readonly === "any" ? null : f.readonly === "yes",
     archives: f.archives && !f.text,
+    use_index: useIndex && !f.text && !f.archives,
   };
 }
 
@@ -85,6 +87,12 @@ function parentOf(path: string): string {
   if (i <= 0) return path.slice(0, 1) || "/";
   const parent = path.slice(0, i);
   return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
+}
+
+/** Ficheros de la lista de resultados que se pueden renombrar (las carpetas no). */
+export function renamableFiles(results: SearchMatch[], groups: DupGroup[] | null): RenameFile[] {
+  if (groups) return groups.flatMap((g) => g.files.map((path) => ({ path, dir: false, size: g.size, mtime: null })));
+  return results.filter((m) => !m.dir).map((m) => ({ path: m.path, dir: false, size: m.size, mtime: m.mtime }));
 }
 
 /** Aplana los grupos de duplicados en filas: una cabecera por grupo seguida de sus ficheros. */
@@ -111,6 +119,8 @@ export function SearchDialog() {
   const [form, setForm] = useState<SearchForm>(EMPTY_FORM);
   const [chosen, setChosen] = useState("");
   const [showFilters, setShowFilters] = useState(false);
+  const [useIndex, setUseIndex] = useState(true);
+  const indexOn = settings.search.index_enabled;
   const [results, setResults] = useState<SearchMatch[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [groups, setGroups] = useState<DupGroup[]>([]);
@@ -203,7 +213,7 @@ export function SearchDialog() {
         );
         return;
       }
-      running.current = await api.searchStart(buildSearchQuery(form, root), (batch) => {
+      running.current = await api.searchStart(buildSearchQuery(form, root, indexOn && useIndex), (batch) => {
         if (run.current !== mine) return;
         const { matches, ...rest } = batch;
         if (matches.length) setResults((r) => r.concat(matches));
@@ -272,6 +282,13 @@ export function SearchDialog() {
     });
     setChosen("");
   };
+  const renameList = () => {
+    openRenameFiles(renamableFiles(results, showingDupes ? groups : null), (moves) => {
+      const to = new Map(moves);
+      setResults((r) => r.map((m) => (to.has(m.path) ? { ...m, path: to.get(m.path)! } : m)));
+      setGroups((g) => g.map((x) => ({ ...x, files: x.files.map((f) => to.get(f) ?? f) })));
+    });
+  };
   const copyList = () => {
     const text = showingDupes ? groups.map((g) => g.files.join("\n")).join("\n\n") : results.map((m) => m.path).join("\n");
     void navigator.clipboard?.writeText(text).then(() => toast(t("search.copied", { count: showingDupes ? groups.reduce((n, g) => n + g.files.length, 0) : results.length })));
@@ -297,6 +314,9 @@ export function SearchDialog() {
       : stats.cancelled ? t("search.status.cancelled", vars)
       : t("search.status.done", vars);
     if (stats.done && stats.errors) status += ` · ${t("search.status.errors", { errors: stats.errors })}`;
+    if (stats.indexed_ms != null && stats.done && !stats.truncated && !stats.cancelled) {
+      status = t("search.status.indexed", { count: results.length, time: formatDate(stats.indexed_ms, "relative", locale) });
+    }
   }
   const empty = showingDupes ? dupStats.done && !dupStats.cancelled && groups.length === 0 : stats?.done && results.length === 0;
 
@@ -353,6 +373,11 @@ export function SearchDialog() {
             {!form.dupes && (
               <label title={form.text ? t("search.archives.noText") : undefined}>
                 <input type="checkbox" checked={form.archives && !form.text} disabled={!!form.text} onChange={(e) => set("archives", e.target.checked)} /> {t("search.archives")}
+              </label>
+            )}
+            {!form.dupes && indexOn && (
+              <label title={form.text || form.archives ? t("search.index.walk") : t("search.index.hint")}>
+                <input type="checkbox" checked={useIndex && !form.text && !form.archives} disabled={!!form.text || form.archives} onChange={(e) => setUseIndex(e.target.checked)} /> {t("search.index")}
               </label>
             )}
             {!form.dupes && (
@@ -494,6 +519,7 @@ export function SearchDialog() {
           </div>
           <div className="search-foot">
             <span className="muted search-status" aria-live="polite">{status}</span>
+            <button type="button" className="btn" disabled={count === 0 || busy} title={t("search.rename.hint")} onClick={renameList}><Replace size={13} aria-hidden /> {t("search.rename")}</button>
             <button type="button" className="btn" disabled={count === 0 || busy} onClick={copyList}><Copy size={13} aria-hidden /> {t("search.copy")}</button>
             <button type="button" className="btn" disabled={!cursorIsFile} onClick={goToCursor}>{t("search.goto")}</button>
             <button type="button" className="btn" onClick={close}>{t("common.close")}</button>

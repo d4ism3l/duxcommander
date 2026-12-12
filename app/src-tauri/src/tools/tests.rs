@@ -136,27 +136,27 @@ fn la_vista_previa_da_el_estado_de_cada_fila_sin_tocar_el_disco() {
     let l = listing(tmp.path());
     let picked = [index(&l, "a.txt"), index(&l, "b.txt"), index(&l, "c.txt")];
 
-    let numbered = rename_preview(&l, &picked, &RulesDto { name_template: "foto[C]".into(), counter_digits: 2, ..rules() }).unwrap();
+    let numbered = rename_preview(&RenameSource::Listing(&l, &picked), &RulesDto { name_template: "foto[C]".into(), counter_digits: 2, ..rules() }).unwrap();
     let rows: Vec<(&str, &str, &str)> = numbered.rows.iter().map(|r| (r.from.as_str(), r.to.as_str(), r.status)).collect();
     assert_eq!(rows, [("a.txt", "foto01.txt", "ok"), ("b.txt", "foto02.txt", "ok"), ("c.txt", "foto03.txt", "ok")]);
     assert_eq!((numbered.ok, numbered.blocked), (3, 0));
 
-    let same = rename_preview(&l, &picked, &rules()).unwrap();
+    let same = rename_preview(&RenameSource::Listing(&l, &picked), &rules()).unwrap();
     assert!(same.rows.iter().all(|r| r.status == "unchanged"));
 
-    let clash = rename_preview(&l, &picked, &RulesDto { name_template: "igual".into(), ..rules() }).unwrap();
+    let clash = rename_preview(&RenameSource::Listing(&l, &picked), &RulesDto { name_template: "igual".into(), ..rules() }).unwrap();
     assert!(clash.rows.iter().all(|r| r.status == "collision" && r.reason.as_deref() == Some("batch")));
     assert_eq!(clash.blocked, 3);
 
-    let taken = rename_preview(&l, &picked[..1], &RulesDto { name_template: "ocupado".into(), ..rules() }).unwrap();
+    let taken = rename_preview(&RenameSource::Listing(&l, &picked[..1]), &RulesDto { name_template: "ocupado".into(), ..rules() }).unwrap();
     assert_eq!((taken.rows[0].status, taken.rows[0].reason.as_deref()), ("collision", Some("existing")));
 
-    let invalid = rename_preview(&l, &picked[..1], &RulesDto { name_template: String::new(), ext_template: String::new(), ..rules() }).unwrap();
+    let invalid = rename_preview(&RenameSource::Listing(&l, &picked[..1]), &RulesDto { name_template: String::new(), ext_template: String::new(), ..rules() }).unwrap();
     assert_eq!((invalid.rows[0].status, invalid.rows[0].reason.as_deref()), ("invalid", Some("empty")));
 
-    assert_eq!(rename_preview(&l, &picked, &RulesDto { name_template: "[".into(), ..rules() }).err(), Some("invalid_template".to_owned()));
-    assert_eq!(rename_preview(&l, &[], &rules()).err(), Some("nothing_selected".to_owned()));
-    assert_eq!(rename_preview(&l, &[99], &rules()).err(), Some("index_out_of_range".to_owned()));
+    assert_eq!(rename_preview(&RenameSource::Listing(&l, &picked), &RulesDto { name_template: "[".into(), ..rules() }).err(), Some("invalid_template".to_owned()));
+    assert_eq!(rename_preview(&RenameSource::Listing(&l, &[]), &rules()).err(), Some("nothing_selected".to_owned()));
+    assert_eq!(rename_preview(&RenameSource::Listing(&l, &[99]), &rules()).err(), Some("index_out_of_range".to_owned()));
     assert!(tmp.path().join("a.txt").exists());
 }
 
@@ -170,11 +170,11 @@ fn aplicar_renombra_guarda_el_registro_y_deshacer_lo_revierte() {
     assert!(!tools.rename_can_undo());
     assert_eq!(tools.rename_undo().err(), Some("nothing_to_undo".to_owned()));
 
-    let blocked = tools.rename_apply(&l, &[0, 1], &RulesDto { name_template: "igual".into(), ..rules() });
+    let blocked = tools.rename_apply(&RenameSource::Listing(&l, &[0, 1]), &RulesDto { name_template: "igual".into(), ..rules() });
     assert_eq!(blocked.err(), Some("rename_blocked".to_owned()));
     assert!(tmp.path().join("a.txt").exists() && !tools.rename_can_undo());
 
-    let applied = tools.rename_apply(&l, &[0, 1], &RulesDto { name_template: "x-[N]".into(), ..rules() }).unwrap();
+    let applied = tools.rename_apply(&RenameSource::Listing(&l, &[0, 1]), &RulesDto { name_template: "x-[N]".into(), ..rules() }).unwrap();
     assert_eq!(applied, RenameAppliedDto { renamed: 2, skipped: 0, error: None, can_undo: true });
     assert_eq!(fs::read_to_string(tmp.path().join("x-a.txt")).unwrap(), "A");
     assert!(!tmp.path().join("a.txt").exists());
@@ -183,6 +183,44 @@ fn aplicar_renombra_guarda_el_registro_y_deshacer_lo_revierte() {
     assert_eq!((undone.undone, undone.error, undone.can_undo), (2, None, false));
     assert_eq!(fs::read_to_string(tmp.path().join("b.txt")).unwrap(), "B");
     assert!(!tmp.path().join("x-b.txt").exists() && !tools.rename_can_undo());
+}
+
+#[test]
+fn renombra_rutas_de_varias_carpetas_y_rechaza_listas_peligrosas() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("uno"), tmp.path().join("dos"));
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    fs::write(a.join("foto.jpg"), "1").unwrap();
+    fs::write(b.join("foto.jpg"), "2").unwrap();
+    fs::write(b.join("nota.txt"), "3").unwrap();
+    let s = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+    let paths = vec![s(a.join("foto.jpg")), s(b.join("foto.jpg")), s(b.join("nota.txt"))];
+
+    // el mismo nombre nuevo en carpetas distintas no choca; en la misma sí
+    let preview = rename_preview(&RenameSource::Paths(&paths), &RulesDto { name_template: "[P]-[N]".into(), ..rules() }).unwrap();
+    assert_eq!(preview.rows.iter().map(|r| r.to.as_str()).collect::<Vec<_>>(), ["uno-foto.jpg", "dos-foto.jpg", "dos-nota.txt"]);
+    assert_eq!((preview.ok, preview.blocked), (3, 0));
+    let clash = rename_preview(&RenameSource::Paths(&paths), &RulesDto { name_template: "x".into(), ext_template: "jpg".into(), ..rules() }).unwrap();
+    assert_eq!(clash.blocked, 2);
+
+    let tools = Tools::default();
+    let applied = tools.rename_apply(&RenameSource::Paths(&paths), &RulesDto { name_template: "[P]-[N]".into(), ..rules() }).unwrap();
+    assert_eq!(applied.renamed, 3);
+    assert_eq!(fs::read_to_string(a.join("uno-foto.jpg")).unwrap(), "1");
+    assert_eq!(fs::read_to_string(b.join("dos-nota.txt")).unwrap(), "3");
+    assert_eq!(tools.rename_undo().unwrap().undone, 3);
+    assert!(b.join("foto.jpg").exists());
+
+    let err = |list: Vec<String>| rename_preview(&RenameSource::Paths(&list), &rules()).err();
+    assert_eq!(err(vec![]), Some("nothing_selected".to_owned()));
+    assert_eq!(err(vec!["relativa.txt".into()]), Some("invalid_path".to_owned()));
+    assert_eq!(err(vec![s(a.join("foto.jpg")), s(a.join("foto.jpg"))]), Some("rename_duplicate".to_owned()));
+    assert_eq!(err(vec![s(b.clone()), s(b.join("nota.txt"))]), Some("rename_nested".to_owned()));
+    assert_eq!(err(vec![s(b.join("no-esta.txt"))]), Some("not_found".to_owned()));
+    // un resultado de dentro de un comprimido no es una ruta del disco
+    fs::write(tmp.path().join("c.zip"), "x").unwrap();
+    assert!(err(vec![s(tmp.path().join("c.zip/dentro.txt"))]).is_some());
 }
 
 #[test]

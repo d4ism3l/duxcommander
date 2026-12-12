@@ -337,6 +337,7 @@ export interface Settings {
   user_menu: UserItem[];
   rename_presets: RenamePreset[];
   searches: SavedSearch[];
+  search: SearchSettings;
   session: {
     left: string[];
     right: string[];
@@ -535,6 +536,8 @@ export interface SearchQuery {
   attr_hidden: boolean | null;
   attr_readonly: boolean | null;
   archives: boolean;
+  /** Responder con el índice de nombres si cubre la carpeta (se ignora con texto o comprimidos). */
+  use_index: boolean;
 }
 
 export type SizeUnit = "KB" | "MB" | "GB" | "TB";
@@ -616,6 +619,29 @@ export interface SearchBatch {
   done: boolean;
   cancelled: boolean;
   truncated: boolean;
+  /** Última puesta al día del índice de nombres usado; `null` si se recorrió el disco. */
+  indexed_ms: number | null;
+}
+
+/** Estado de un índice de nombres (Ajustes → Búsqueda). */
+export interface IndexStatus {
+  root: string;
+  entries: number;
+  names: number;
+  memory: number;
+  built_ms: number | null;
+  updated_ms: number | null;
+  building: boolean;
+  scanned: number;
+  error: string | null;
+}
+
+export interface SearchSettings {
+  index_enabled: boolean;
+  /** Vacía = la carpeta personal. */
+  index_roots: string[];
+  index_excluded: string[];
+  index_refresh_hours: number;
 }
 
 export interface Picture {
@@ -697,6 +723,8 @@ export interface Backend {
   selectionLoad(id: number, path: string): Promise<number[]>;
   searchStart(query: SearchQuery, onBatch: (b: SearchBatch) => void): Promise<number>;
   searchCancel(id: number): Promise<void>;
+  indexStatus(): Promise<IndexStatus[]>;
+  indexRebuild(): Promise<void>;
   dupesStart(query: DupesQuery, onBatch: (b: DupBatch) => void): Promise<number>;
   viewOpen(id: number, index: number, encoding?: string): Promise<ViewInfo>;
   viewLines(id: number, first: number, count: number): Promise<ViewLines>;
@@ -795,6 +823,8 @@ const tauriBackend: Backend = {
     return invoke("dux_search_start", { query, onBatch: channel });
   },
   searchCancel: (id) => invoke("dux_search_cancel", { id }),
+  indexStatus: () => invoke("dux_index_status"),
+  indexRebuild: () => invoke("dux_index_rebuild"),
   dupesStart: (query, onBatch) => {
     const channel = new Channel<DupBatch>();
     channel.onmessage = onBatch;
@@ -929,6 +959,8 @@ export const api: Backend = {
   selectionLoad: (...a) => backend.selectionLoad(...a),
   searchStart: (...a) => backend.searchStart(...a),
   searchCancel: (...a) => backend.searchCancel(...a),
+  indexStatus: (...a) => backend.indexStatus(...a),
+  indexRebuild: (...a) => backend.indexRebuild(...a),
   dupesStart: (...a) => backend.dupesStart(...a),
   viewOpen: (...a) => backend.viewOpen(...a),
   viewLines: (...a) => backend.viewLines(...a),

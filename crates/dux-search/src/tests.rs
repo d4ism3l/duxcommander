@@ -970,3 +970,159 @@ fn busca_dentro_de_los_comprimidos_con_los_mismos_filtros() {
     assert!(in_archives(root, &content).0.iter().all(|p| !p.contains(".zip/")), "el contenido no se busca dentro");
     assert!(names(root, &masked(root, "*.rs")).iter().all(|p| !p.contains(".zip/")), "sin lector no se entra");
 }
+
+// ---------------------------------------------------------------- índice de nombres
+
+fn build_index(root: &Path, excluded: &[&str]) -> NameIndex {
+    let options = BuildOptions { excluded: excluded.iter().map(|s| s.to_string()).collect(), threads: Some(3) };
+    NameIndex::build(root, &options, &AtomicBool::new(false), &std::sync::atomic::AtomicU64::new(0)).unwrap()
+}
+
+fn indexed(index: &NameIndex, root: &Path, query: &Query) -> Vec<String> {
+    let mut out = Vec::new();
+    index
+        .search(query, &AtomicBool::new(false), &mut |e| {
+            if let Event::Match { path, .. } = e {
+                out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+            }
+        })
+        .unwrap();
+    out.sort();
+    out
+}
+
+fn index_tree() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(&root.join("informe.txt"), "abc");
+    write(&root.join("docs/Informe final.md"), "x".repeat(5000));
+    write(&root.join("docs/notas.md"), "");
+    write(&root.join("docs/2026/plan.md"), "plan");
+    write(&root.join(".oculta/secreto.md"), "s");
+    write(&root.join("src/main.rs"), "fn main() {}");
+    write(&root.join("src/target/basura.rs"), "");
+    write(&root.join("node_modules/paquete/index.md"), "");
+    fs::create_dir_all(root.join("vacia")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("docs"), root.join("enlace")).unwrap();
+    tmp
+}
+
+#[test]
+fn el_indice_da_lo_mismo_que_recorrer_el_disco() {
+    let tmp = index_tree();
+    let root = tmp.path();
+    let index = build_index(root, &[]);
+    let docs = root.join("docs");
+    let queries = vec![
+        masked(root, ""),
+        masked(root, "*.md"),
+        masked(root, "informe"),
+        masked(root, "*.md | docs\\"),
+        masked(root, "*.rs | target\\"),
+        Query { include_hidden: false, ..masked(root, "*.md") },
+        Query { attr_hidden: Some(true), ..masked(root, "") },
+        Query { max_depth: Some(0), ..masked(root, "") },
+        Query { max_depth: Some(1), ..masked(root, "*.md") },
+        Query { kind: KindFilter::Dirs, ..masked(root, "") },
+        Query { kind: KindFilter::Files, ..masked(root, "*a*") },
+        Query { min_size: Some(10), ..masked(root, "") },
+        Query { name: NamePattern::Regex("^[a-z]+\\.md$".into()), ..Query::in_dir(root) },
+        Query { case_sensitive: true, ..masked(root, "Informe*") },
+        Query { roots: vec![docs.clone()], ..masked(root, "*.md") },
+        Query { roots: vec![docs.clone(), root.join("src")], ..masked(root, "") },
+    ];
+    for query in queries {
+        assert!(index.covers(&query), "{query:?}");
+        assert_eq!(indexed(&index, root, &query), names(root, &query), "{query:?}");
+    }
+}
+
+#[test]
+fn el_indice_no_cubre_lo_excluido_ni_lo_de_fuera_ni_el_contenido() {
+    let tmp = index_tree();
+    let root = tmp.path();
+    let index = build_index(root, &["NODE_MODULES"]);
+    assert!(index.covers(&Query::in_dir(root)));
+    assert!(!index.covers(&Query::in_dir(root.join("node_modules"))));
+    assert!(!index.covers(&Query::in_dir(root.join("node_modules/paquete"))));
+    assert!(!index.covers(&Query::in_dir(root.join("enlace"))));
+    assert!(!index.covers(&Query::in_dir(root.join("no-existe"))));
+    assert!(!index.covers(&Query::in_dir(root.parent().unwrap())));
+    assert!(!index.covers(&with_content(root, ContentQuery::literal("abc"))));
+    assert!(index.covers(&with_content(root, ContentQuery::literal(""))));
+    assert_eq!(index.search(&Query::in_dir(root.join("node_modules")), &AtomicBool::new(false), &mut |_| {}), Err(SearchError::NoRoots));
+    // la carpeta excluida aparece, su contenido no
+    let found = indexed(&index, root, &masked(root, "*.md;node_modules"));
+    assert!(found.contains(&"node_modules".to_owned()));
+    assert!(!found.iter().any(|p| p.starts_with("node_modules/")));
+}
+
+#[test]
+fn el_indice_descarta_lo_borrado_y_se_pone_al_dia_al_releer_carpetas() {
+    let tmp = index_tree();
+    let root = tmp.path();
+    let mut index = build_index(root, &[]);
+    fs::remove_file(root.join("docs/notas.md")).unwrap();
+    write(&root.join("docs/nuevo.md"), "");
+    write(&root.join("docs/sub/nueva/hondo.md"), "");
+    // sin releer: lo borrado no sale (se comprueba en disco) y lo nuevo aún no está
+    let before = indexed(&index, root, &masked(root, "*.md"));
+    assert!(!before.contains(&"docs/notas.md".to_owned()));
+    assert!(!before.contains(&"docs/nuevo.md".to_owned()));
+
+    fs::remove_dir_all(root.join("docs/2026")).unwrap();
+    fs::remove_file(root.join("informe.txt")).unwrap();
+    fs::create_dir(root.join("informe.txt")).unwrap();
+    let read = index.refresh_dirs(&[root.join("docs"), root.join("docs/sub/nueva"), root.to_path_buf()], &AtomicBool::new(false));
+    assert_eq!(read, 2);
+    for query in [masked(root, ""), masked(root, "*.md"), Query { kind: KindFilter::Dirs, ..masked(root, "") }] {
+        assert_eq!(indexed(&index, root, &query), names(root, &query), "{query:?}");
+    }
+    assert!(!index.covers(&Query::in_dir(root.join("docs/2026"))));
+    assert!(index.covers(&Query::in_dir(root.join("docs/sub/nueva"))));
+
+    index.compact();
+    assert_eq!(indexed(&index, root, &masked(root, "")), names(root, &masked(root, "")));
+    assert_eq!(index.stats().entries, names(root, &masked(root, "")).len());
+}
+
+#[test]
+fn el_indice_se_guarda_y_se_lee_y_rechaza_un_fichero_danado() {
+    let tmp = index_tree();
+    let root = tmp.path();
+    let index = build_index(root, &["node_modules"]);
+    let file = tempfile::tempdir().unwrap();
+    let path = file.path().join("indice.bin");
+    index.save(&path).unwrap();
+    let loaded = NameIndex::load(&path).unwrap();
+    assert_eq!(loaded.root(), root);
+    assert_eq!(loaded.excluded(), ["node_modules".to_owned()]);
+    assert_eq!(loaded.stats().entries, index.stats().entries);
+    assert!(!loaded.covers(&Query::in_dir(root.join("node_modules"))));
+    assert_eq!(indexed(&loaded, root, &masked(root, "")), indexed(&index, root, &masked(root, "")));
+
+    let mut bytes = fs::read(&path).unwrap();
+    let good = bytes.clone();
+    bytes.truncate(bytes.len() - 3);
+    fs::write(&path, &bytes).unwrap();
+    assert!(matches!(NameIndex::load(&path), Err(IndexError::BadFile)));
+    // un padre que apunta hacia delante haría ciclos: se rechaza
+    let mut bytes = good.clone();
+    let header = 8 + 4 + 8 + 8 + 4 + root.as_os_str().len() + 4 + (4 + "node_modules".len()) + 8;
+    let n = u32::from_le_bytes(bytes[header..header + 4].try_into().unwrap()) as usize;
+    let second_parent = header + 4 + 4;
+    bytes[second_parent..second_parent + 4].copy_from_slice(&((n - 1) as u32).to_le_bytes());
+    fs::write(&path, &bytes).unwrap();
+    assert!(matches!(NameIndex::load(&path), Err(IndexError::BadFile)));
+    fs::write(&path, b"otra cosa").unwrap();
+    assert!(matches!(NameIndex::load(&path), Err(IndexError::BadFile)));
+}
+
+#[test]
+fn construir_el_indice_se_puede_cancelar() {
+    let tmp = index_tree();
+    let cancel = AtomicBool::new(true);
+    let result = NameIndex::build(tmp.path(), &BuildOptions::default(), &cancel, &std::sync::atomic::AtomicU64::new(0));
+    assert!(matches!(result, Err(IndexError::Cancelled)));
+}

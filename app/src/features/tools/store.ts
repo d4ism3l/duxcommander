@@ -24,6 +24,18 @@ export interface ToolContext {
   rightPath: string;
   /** Los dos ficheros de «Comparar por contenido». */
   pair?: DiffPair;
+  /** Renombrado de rutas sueltas (resultados de una búsqueda) en vez de `listingId`/`indices`. */
+  files?: RenameFile[];
+  /** Se llama tras renombrar `files` con cada par (ruta antigua, ruta nueva). */
+  onRenamed?: (moves: [string, string][]) => void;
+}
+
+/** Un fichero a renombrar por su ruta, con lo que se muestra en la vista previa. */
+export interface RenameFile {
+  path: string;
+  dir: boolean;
+  size: number;
+  mtime: number | null;
 }
 
 export interface DiffPair {
@@ -83,6 +95,39 @@ export function openTool(kind: ToolKind): boolean {
       rightPath: right.path,
     },
   });
+  return true;
+}
+
+function contextOf(side: Side): ToolContext {
+  const [left, right, mine, theirs] = [activeTab("left"), activeTab("right"), activeTab(side), activeTab(other(side))];
+  return {
+    side, listingId: mine.listing?.id ?? 0, indices: [], single: "", path: mine.path,
+    otherListingId: theirs.listing?.id ?? null, otherPath: theirs.path,
+    leftId: left.listing?.id ?? null, rightId: right.listing?.id ?? null, leftPath: left.path, rightPath: right.path,
+  };
+}
+
+/** Renombrado múltiple de todo lo que deja ver el filtro de la pestaña activa de `side`. */
+export function openRenameFiltered(side: Side): boolean {
+  if (!localPanels([side])) return false;
+  const tab = activeTab(side);
+  const total = tab.base ? tab.listing?.total ?? 0 : 0;
+  if (!tab.listing || total === 0) {
+    toast(errorText(currentT(), "nothing_selected"), "error");
+    return false;
+  }
+  useTools.setState({ open: "rename", ctx: { ...contextOf(side), listingId: tab.listing.id, indices: Array.from({ length: total }, (_, i) => i) } });
+  return true;
+}
+
+/** Renombrado múltiple de rutas sueltas, por ejemplo los resultados de una búsqueda. */
+export function openRenameFiles(files: RenameFile[], onRenamed?: (moves: [string, string][]) => void): boolean {
+  if (!files.length) {
+    toast(errorText(currentT(), "nothing_selected"), "error");
+    return false;
+  }
+  const side = usePanels.getState().activeSide;
+  useTools.setState({ open: "rename", ctx: { ...contextOf(side), files, onRenamed } });
   return true;
 }
 
