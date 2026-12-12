@@ -530,7 +530,15 @@ export interface SearchQuery {
   text_case_sensitive: boolean;
   whole_word: boolean;
   text_invert: boolean;
+  newer_amount: number | null;
+  newer_unit: AgeUnit;
+  attr_hidden: boolean | null;
+  attr_readonly: boolean | null;
 }
+
+export type SizeUnit = "KB" | "MB" | "GB" | "TB";
+
+export type AgeUnit = "minutes" | "hours" | "days" | "weeks" | "months" | "years";
 
 /** Búsqueda guardada: campos y opciones del diálogo de búsqueda. */
 export interface SavedSearch {
@@ -547,7 +555,18 @@ export interface SavedSearch {
   hidden: boolean;
   kind: "both" | "files" | "dirs";
   dupes: boolean;
+  /** Tamaños en `size_unit`; admiten decimales. */
   min_size: number | null;
+  max_size: number | null;
+  size_unit: SizeUnit;
+  date_mode: "any" | "newer" | "between";
+  newer_amount: number | null;
+  newer_unit: AgeUnit;
+  /** `AAAA-MM-DD` o vacía. */
+  date_from: string;
+  date_to: string;
+  readonly: "any" | "yes" | "no";
+  only_hidden: boolean;
 }
 
 export interface DupesQuery {

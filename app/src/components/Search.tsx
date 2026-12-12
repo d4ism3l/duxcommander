@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Copy, Save, Search as SearchIcon, Square, Trash2 } from "lucide-react";
+import { Copy, FilterX, Save, Search as SearchIcon, Square, Trash2 } from "lucide-react";
 
 import { errorText } from "../errors";
 import { baseName, formatDate, formatSize, safeName } from "../format";
-import { api, type DupBatch, type DupGroup, type SavedSearch, type SearchBatch, type SearchMatch, type SearchQuery } from "../ipc";
+import { api, type AgeUnit, type SizeUnit, type DupBatch, type DupGroup, type SavedSearch, type SearchBatch, type SearchMatch, type SearchQuery } from "../ipc";
 import { activeTab, navigate, usePanels } from "../store/panels";
 import { localeOf, updateSettings, useSettings, useT } from "../store/settings";
 import { toast, useUi } from "../store/ui";
@@ -23,8 +23,61 @@ const ROW_H = 26;
 
 export const EMPTY_FORM: SearchForm = {
   root: "", mask: "", mask_regex: false, text: "", text_regex: false, text_case: false, whole_word: false,
-  invert: false, depth: null, hidden: false, kind: "both", dupes: false, min_size: null,
+  invert: false, depth: null, hidden: false, kind: "both", dupes: false, min_size: null, max_size: null, size_unit: "KB",
+  date_mode: "any", newer_amount: null, newer_unit: "days", date_from: "", date_to: "", readonly: "any", only_hidden: false,
 };
+
+const AGE_UNITS: AgeUnit[] = ["minutes", "hours", "days", "weeks", "months", "years"];
+
+/** Milisegundos del comienzo (o del final, con `end`) del día local `AAAA-MM-DD`; `null` si está vacía o no es válida. */
+export function dayMs(date: string, end = false): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return null;
+  const day = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + (end ? 1 : 0));
+  return Number.isNaN(day.getTime()) ? null : day.getTime() - (end ? 1 : 0);
+}
+
+/** Cuántos filtros de «Más filtros» están puestos. */
+export function activeFilters(f: SearchForm): number {
+  return [
+    f.min_size != null || f.max_size != null,
+    f.date_mode === "newer" ? !!f.newer_amount : f.date_mode === "between" && !!(f.date_from || f.date_to),
+    f.readonly !== "any",
+    f.only_hidden,
+  ].filter(Boolean).length;
+}
+
+const SIZE_UNITS: SizeUnit[] = ["KB", "MB", "GB", "TB"];
+
+/** Bytes de `n` en la unidad dada (KB = 1024 B); `null` si está vacío. */
+export function toBytes(n: number | null, unit: SizeUnit): number | null {
+  return n == null ? null : Math.round(n * 1024 ** (SIZE_UNITS.indexOf(unit) + 1));
+}
+
+/** Error de rango del formulario antes de lanzar la búsqueda, o `null`. */
+export function rangeError(f: SearchForm): string | null {
+  if (f.dupes) return null;
+  if (f.min_size != null && f.max_size != null && f.min_size > f.max_size) return "search_size_range";
+  const from = dayMs(f.date_from);
+  const to = dayMs(f.date_to, true);
+  if (f.date_mode === "between" && from != null && to != null && from > to) return "search_date_range";
+  return null;
+}
+
+/** Consulta de búsqueda normal a partir del formulario (tamaños en KB → bytes, fechas locales → ms). */
+export function buildSearchQuery(f: SearchForm, root: string): SearchQuery {
+  const between = f.date_mode === "between";
+  const newer = f.date_mode === "newer" && f.newer_amount ? f.newer_amount : null;
+  return {
+    root, name: f.mask.trim(), name_regex: f.mask_regex, case_sensitive: false,
+    max_depth: f.depth, include_hidden: f.hidden || f.only_hidden, kind: f.text ? "files" : f.kind,
+    min_size: toBytes(f.min_size, f.size_unit), max_size: toBytes(f.max_size, f.size_unit),
+    modified_from_ms: between ? dayMs(f.date_from) : null, modified_to_ms: between ? dayMs(f.date_to, true) : null,
+    text: f.text, text_regex: f.text_regex, text_case_sensitive: f.text_case, whole_word: f.whole_word, text_invert: f.invert,
+    newer_amount: newer, newer_unit: f.newer_unit,
+    attr_hidden: f.only_hidden ? true : null, attr_readonly: f.readonly === "any" ? null : f.readonly === "yes",
+  };
+}
 
 function parentOf(path: string): string {
   const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
@@ -56,6 +109,7 @@ export function SearchDialog() {
   const locale = localeOf(settings);
   const [form, setForm] = useState<SearchForm>(EMPTY_FORM);
   const [chosen, setChosen] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
   const [results, setResults] = useState<SearchMatch[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [groups, setGroups] = useState<DupGroup[]>([]);
@@ -67,6 +121,19 @@ export function SearchDialog() {
   const [busy, setBusy] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const set = <K extends keyof SearchForm>(key: K, value: SearchForm[K]) => setForm((f) => ({ ...f, [key]: value }));
+  const setNumber = (key: "min_size" | "max_size" | "newer_amount", raw: string) => {
+    const n = Number(raw);
+    set(key, raw === "" || !Number.isFinite(n) ? null : Math.max(0, key === "newer_amount" ? Math.floor(n) : n));
+  };
+  const unitSelect = (
+    <select className="search-unit" aria-label={t("search.size.unit")} value={form.size_unit} onChange={(e) => set("size_unit", e.target.value as SizeUnit)}>
+      {SIZE_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+    </select>
+  );
+  const filters = activeFilters(form);
+  const clearFilters = () => setForm((f) => ({
+    ...f, min_size: null, max_size: null, date_mode: "any", newer_amount: null, date_from: "", date_to: "", readonly: "any", only_hidden: false,
+  }));
 
   const stop = () => {
     if (running.current != null) void api.searchCancel(running.current);
@@ -105,6 +172,11 @@ export function SearchDialog() {
     const mine = ++run.current;
     clearResults();
     const root = form.root.trim();
+    const invalid = rangeError(form);
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
     if (/^(sftp|ftps?):\/\//.test(root)) {
       setError("remote_unsupported");
       return;
@@ -117,7 +189,7 @@ export function SearchDialog() {
     try {
       if (form.dupes) {
         running.current = await api.dupesStart(
-          { root, name: form.mask.trim(), include_hidden: form.hidden, max_depth: form.depth, min_size: form.min_size == null ? null : form.min_size * 1024 },
+          { root, name: form.mask.trim(), include_hidden: form.hidden, max_depth: form.depth, min_size: toBytes(form.min_size, form.size_unit) },
           (batch) => {
             if (run.current !== mine) return;
             const { groups: found, ...rest } = batch;
@@ -130,13 +202,7 @@ export function SearchDialog() {
         );
         return;
       }
-      const query: SearchQuery = {
-        root, name: form.mask.trim(), name_regex: form.mask_regex, case_sensitive: false,
-        max_depth: form.depth, include_hidden: form.hidden, kind: form.text ? "files" : form.kind,
-        min_size: null, max_size: null, modified_from_ms: null, modified_to_ms: null,
-        text: form.text, text_regex: form.text_regex, text_case_sensitive: form.text_case, whole_word: form.whole_word, text_invert: form.invert,
-      };
-      running.current = await api.searchStart(query, (batch) => {
+      running.current = await api.searchStart(buildSearchQuery(form, root), (batch) => {
         if (run.current !== mine) return;
         const { matches, ...rest } = batch;
         if (matches.length) setResults((r) => r.concat(matches));
@@ -171,7 +237,9 @@ export function SearchDialog() {
     const q = saved.find((x) => x.name === name);
     if (!q) return;
     const { name: _name, ...rest } = q;
-    setForm({ ...EMPTY_FORM, ...rest, root: rest.root || form.root });
+    const next = { ...EMPTY_FORM, ...rest, root: rest.root || form.root };
+    setForm(next);
+    if (activeFilters(next) > 0) setShowFilters(true);
     clearResults();
   };
   const saveCurrent = () => {
@@ -257,7 +325,10 @@ export function SearchDialog() {
             {form.dupes ? (
               <label className="field">
                 <span>{t("search.minSize")}</span>
-                <input type="number" min={0} value={form.min_size ?? ""} onChange={(e) => set("min_size", e.target.value === "" ? null : Math.max(0, Math.floor(Number(e.target.value))))} />
+                <span className="search-size-input">
+                  <input type="number" min={0} step="any" value={form.min_size ?? ""} onChange={(e) => setNumber("min_size", e.target.value)} />
+                  {unitSelect}
+                </span>
               </label>
             ) : (
               <label className="field wide">
@@ -300,6 +371,56 @@ export function SearchDialog() {
             ) : null}
             <button type="submit" className="btn primary"><SearchIcon size={14} aria-hidden /> {t("search.start")}</button>
           </div>
+          {!form.dupes && (
+            <details className="search-filters" open={showFilters} onToggle={(e) => setShowFilters(e.currentTarget.open)}>
+              <summary>{t("search.filters")}{filters > 0 && <span className="search-badge">{filters}</span>}</summary>
+              <div className="search-filter-row">
+                <span className="search-filter">
+                  {t("search.size")}{" "}
+                  <input type="number" min={0} aria-label={t("search.size.from")} placeholder={t("search.size.from")} step="any" value={form.min_size ?? ""} onChange={(e) => setNumber("min_size", e.target.value)} />
+                  {" – "}
+                  <input type="number" min={0} aria-label={t("search.size.to")} placeholder={t("search.size.to")} step="any" value={form.max_size ?? ""} onChange={(e) => setNumber("max_size", e.target.value)} />
+                  {unitSelect}
+                </span>
+                <span className="search-filter">
+                  {t("search.date")}{" "}
+                  <select aria-label={t("search.date")} value={form.date_mode} onChange={(e) => set("date_mode", e.target.value as SearchForm["date_mode"])}>
+                    <option value="any">{t("search.date.any")}</option>
+                    <option value="newer">{t("search.date.newer")}</option>
+                    <option value="between">{t("search.date.between")}</option>
+                  </select>
+                  {form.date_mode === "newer" && (
+                    <>
+                      {" "}
+                      <input type="number" min={1} aria-label={t("search.date.amount")} value={form.newer_amount ?? ""} onChange={(e) => setNumber("newer_amount", e.target.value)} />
+                      {" "}
+                      <select aria-label={t("search.date.unit")} value={form.newer_unit} onChange={(e) => set("newer_unit", e.target.value as AgeUnit)}>
+                        {AGE_UNITS.map((u) => <option key={u} value={u}>{t(`search.unit.${u}`)}</option>)}
+                      </select>
+                    </>
+                  )}
+                  {form.date_mode === "between" && (
+                    <>
+                      {" "}
+                      <input type="date" aria-label={t("search.date.from")} value={form.date_from} onChange={(e) => set("date_from", e.target.value)} />
+                      {" – "}
+                      <input type="date" aria-label={t("search.date.to")} value={form.date_to} onChange={(e) => set("date_to", e.target.value)} />
+                    </>
+                  )}
+                </span>
+                <span className="search-filter">
+                  {t("search.readonly")}{" "}
+                  <select value={form.readonly} aria-label={t("search.readonly")} onChange={(e) => set("readonly", e.target.value as SearchForm["readonly"])}>
+                    <option value="any">{t("search.attr.any")}</option>
+                    <option value="yes">{t("search.attr.yes")}</option>
+                    <option value="no">{t("search.attr.no")}</option>
+                  </select>
+                </span>
+                <label className="search-filter"><input type="checkbox" checked={form.only_hidden} onChange={(e) => set("only_hidden", e.target.checked)} /> {t("search.onlyHidden")}</label>
+                <button type="button" className="btn search-clear" disabled={filters === 0} onClick={clearFilters}><FilterX size={14} aria-hidden /> {t("search.filters.clear")}</button>
+              </div>
+            </details>
+          )}
           {error && <p className="field-error" role="alert">{errorText(t, error)}</p>}
           <div
             ref={scroller}

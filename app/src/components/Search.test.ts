@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { flattenGroups, wastedBytes } from "./Search";
+import { activeFilters, buildSearchQuery, dayMs, EMPTY_FORM, flattenGroups, rangeError, toBytes, wastedBytes } from "./Search";
 
 describe("duplicados en la búsqueda", () => {
   const groups = [
@@ -17,5 +17,45 @@ describe("duplicados en la búsqueda", () => {
   it("lo recuperable deja una copia de cada grupo", () => {
     expect(wastedBytes(groups)).toBe(210);
     expect(wastedBytes([])).toBe(0);
+  });
+});
+
+describe("filtros de la búsqueda", () => {
+  it("las fechas son días locales completos", () => {
+    expect(dayMs("2026-03-05")).toBe(new Date(2026, 2, 5).getTime());
+    expect(dayMs("2026-03-05", true)).toBe(new Date(2026, 2, 6).getTime() - 1);
+    expect(dayMs("")).toBeNull();
+    expect(dayMs("5/3/2026")).toBeNull();
+  });
+
+  it("el formulario se traduce a la consulta: KB a bytes, fechas, antigüedad y atributos", () => {
+    const q = buildSearchQuery({
+      ...EMPTY_FORM, min_size: 2, max_size: 10, date_mode: "between", date_from: "2026-01-01", date_to: "",
+      readonly: "no", only_hidden: true,
+    }, "/r");
+    expect([q.min_size, q.max_size]).toEqual([2048, 10240]);
+    expect([q.modified_from_ms, q.modified_to_ms]).toEqual([new Date(2026, 0, 1).getTime(), null]);
+    expect([q.attr_readonly, q.attr_hidden, q.include_hidden, q.newer_amount]).toEqual([false, true, true, null]);
+    const n = buildSearchQuery({ ...EMPTY_FORM, date_mode: "newer", newer_amount: 3, newer_unit: "weeks", date_from: "2026-01-01" }, "/r");
+    expect([n.newer_amount, n.newer_unit, n.modified_from_ms, n.attr_readonly, n.attr_hidden]).toEqual([3, "weeks", null, null, null]);
+  });
+
+  it("el tamaño se pasa a bytes según la unidad elegida", () => {
+    expect([toBytes(2, "KB"), toBytes(1.5, "MB"), toBytes(1, "GB"), toBytes(1, "TB"), toBytes(null, "GB")]).toEqual([2048, 1572864, 1024 ** 3, 1024 ** 4, null]);
+    const q = buildSearchQuery({ ...EMPTY_FORM, min_size: 0.5, max_size: 2, size_unit: "GB" }, "/r");
+    expect([q.min_size, q.max_size]).toEqual([1024 ** 3 / 2, 2 * 1024 ** 3]);
+  });
+
+  it("avisa de rangos al revés antes de buscar", () => {
+    expect(rangeError({ ...EMPTY_FORM, min_size: 5, max_size: 1 })).toBe("search_size_range");
+    expect(rangeError({ ...EMPTY_FORM, date_mode: "between", date_from: "2026-02-01", date_to: "2026-01-01" })).toBe("search_date_range");
+    expect(rangeError({ ...EMPTY_FORM, date_mode: "between", date_from: "2026-01-01", date_to: "2026-01-01" })).toBeNull();
+    expect(rangeError({ ...EMPTY_FORM, dupes: true, min_size: 5, max_size: 1 })).toBeNull();
+  });
+
+  it("cuenta los filtros puestos", () => {
+    expect(activeFilters(EMPTY_FORM)).toBe(0);
+    expect(activeFilters({ ...EMPTY_FORM, date_mode: "newer" })).toBe(0);
+    expect(activeFilters({ ...EMPTY_FORM, max_size: 1, date_mode: "between", date_to: "2026-01-01", readonly: "yes", only_hidden: true })).toBe(4);
   });
 });

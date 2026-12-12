@@ -3510,3 +3510,15 @@ html[data-theme="dark"] .organize-row[data-conflict] .organize-rule { color: #f0
   padding: 12px 20px;
   border-top: 1px solid var(--dux-divider);
 }
+
+.search-filters { padding: 0 2px; font-size: 13px; }
+.search-filters > summary { cursor: pointer; user-select: none; padding: 2px 0; }
+.search-badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--dux-accent); color: var(--dux-accent-text); font-size: 11px; text-align: center; line-height: 18px; }
+.search-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 6px 0 2px; }
+.search-filter { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.search-filter input[type="number"] { width: 84px; }
+.search-filter input[type="date"] { width: 140px; }
+.search-filter-row .search-clear { margin-left: auto; white-space: nowrap; }
+.search-size-input { display: flex; gap: 4px; }
+.search-size-input input { flex: 1; min-width: 0; }
+.search-unit { width: auto; }

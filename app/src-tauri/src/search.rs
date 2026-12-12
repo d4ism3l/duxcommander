@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dux_search::{ContentQuery, DupOptions, DupPhase, Event, KindFilter, NameMask, NamePattern, Query};
+use dux_search::{Age, AgeUnit, ContentQuery, DupOptions, DupPhase, Event, KindFilter, NameMask, NamePattern, Query};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
@@ -38,6 +38,14 @@ pub struct QueryDto {
     pub text_case_sensitive: bool,
     pub whole_word: bool,
     pub text_invert: bool,
+    #[serde(default)]
+    pub newer_amount: Option<u64>,
+    #[serde(default)]
+    pub newer_unit: String,
+    #[serde(default)]
+    pub attr_hidden: Option<bool>,
+    #[serde(default)]
+    pub attr_readonly: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +88,33 @@ pub fn build_query(dto: QueryDto) -> Result<Query, String> {
     query.max_size = dto.max_size;
     query.modified_from_ms = dto.modified_from_ms;
     query.modified_to_ms = dto.modified_to_ms;
+    if let (Some(from), Some(to)) = (dto.min_size, dto.max_size)
+        && from > to
+    {
+        return Err("search_size_range".into());
+    }
+    if let (Some(from), Some(to)) = (dto.modified_from_ms, dto.modified_to_ms)
+        && from > to
+    {
+        return Err("search_date_range".into());
+    }
+    if let Some(amount) = dto.newer_amount.filter(|&n| n > 0) {
+        let unit = match dto.newer_unit.as_str() {
+            "minutes" => AgeUnit::Minutes,
+            "hours" => AgeUnit::Hours,
+            "days" => AgeUnit::Days,
+            "weeks" => AgeUnit::Weeks,
+            "months" => AgeUnit::Months,
+            "years" => AgeUnit::Years,
+            _ => return Err("search_bad_age".into()),
+        };
+        query.not_older_than = Some(Age { amount, unit });
+    }
+    query.attr_hidden = dto.attr_hidden;
+    query.attr_readonly = dto.attr_readonly;
+    if dto.attr_hidden == Some(true) {
+        query.include_hidden = true;
+    }
     if !dto.text.is_empty() {
         let mut content = ContentQuery::literal(dto.text);
         content.regex = dto.text_regex;
@@ -260,7 +295,8 @@ mod tests {
             root: root.to_owned(), name: String::new(), name_regex: false, case_sensitive: false, max_depth: None,
             include_hidden: true, kind: "both".into(), min_size: None, max_size: None, modified_from_ms: None,
             modified_to_ms: None, text: String::new(), text_regex: false, text_case_sensitive: false,
-            whole_word: false, text_invert: false,
+            whole_word: false, text_invert: false, newer_amount: None, newer_unit: String::new(), attr_hidden: None,
+            attr_readonly: None,
         }
     }
 
@@ -270,6 +306,22 @@ mod tests {
         let bad = QueryDto { name: "([".into(), name_regex: true, ..dto("/tmp") };
         assert_eq!(build_query(bad).err(), Some("invalid_pattern".to_owned()));
         assert!(build_query(dto("/tmp")).is_ok());
+    }
+
+    #[test]
+    fn los_filtros_de_tamano_fecha_y_atributos_llegan_a_la_consulta() {
+        let q = build_query(QueryDto {
+            min_size: Some(10), max_size: Some(20), newer_amount: Some(3), newer_unit: "weeks".into(),
+            attr_hidden: Some(true), attr_readonly: Some(false), include_hidden: false, ..dto("/tmp")
+        })
+        .unwrap();
+        assert_eq!((q.min_size, q.max_size), (Some(10), Some(20)));
+        assert_eq!(q.not_older_than, Some(Age { amount: 3, unit: AgeUnit::Weeks }));
+        assert_eq!((q.attr_hidden, q.attr_readonly, q.include_hidden), (Some(true), Some(false), true), "solo ocultos implica recorrerlos");
+        assert_eq!(build_query(QueryDto { newer_amount: Some(0), newer_unit: "raro".into(), ..dto("/tmp") }).unwrap().not_older_than, None);
+        assert_eq!(build_query(QueryDto { newer_amount: Some(1), newer_unit: "raro".into(), ..dto("/tmp") }).err(), Some("search_bad_age".to_owned()));
+        assert_eq!(build_query(QueryDto { min_size: Some(5), max_size: Some(1), ..dto("/tmp") }).err(), Some("search_size_range".to_owned()));
+        assert_eq!(build_query(QueryDto { modified_from_ms: Some(5), modified_to_ms: Some(1), ..dto("/tmp") }).err(), Some("search_date_range".to_owned()));
     }
 
     #[test]

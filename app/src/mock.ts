@@ -268,7 +268,12 @@ export const mockBackend: Backend = {
     mockJobs.set(id, state);
     const all = generate(query.root).filter((e) => !e.dir);
     const needle = query.name.replace(/[*?]/g, "").toLowerCase();
-    const hits = all.filter((e) => fullName(e).toLowerCase().includes(needle));
+    const unitMs = { minutes: 6e4, hours: 36e5, days: 864e5, weeks: 6048e5, months: 2592e6, years: 31536e6 };
+    const since = query.newer_amount ? Date.now() - query.newer_amount * unitMs[query.newer_unit] : null;
+    const hits = all.filter((e) => fullName(e).toLowerCase().includes(needle)
+      && (query.min_size == null || e.size >= query.min_size) && (query.max_size == null || e.size <= query.max_size)
+      && (query.modified_from_ms == null || (e.mtime ?? 0) >= query.modified_from_ms) && (query.modified_to_ms == null || (e.mtime ?? 0) <= query.modified_to_ms)
+      && (since == null || (e.mtime ?? 0) >= since));
     let sent = 0;
     const timer = setInterval(() => {
       const chunk = hits.slice(sent, sent + 15);

@@ -169,7 +169,19 @@ pub struct SavedSearch {
     pub hidden: bool,
     pub kind: String,
     pub dupes: bool,
-    pub min_size: Option<u64>,
+    /// Tamaños en `size_unit` (`KB`, `MB`, `GB` o `TB`); admiten decimales.
+    pub min_size: Option<f64>,
+    pub max_size: Option<f64>,
+    pub size_unit: String,
+    /// `any`, `newer` (últimos `newer_amount` `newer_unit`) o `between` (`date_from`..`date_to`, `AAAA-MM-DD`).
+    pub date_mode: String,
+    pub newer_amount: Option<u64>,
+    pub newer_unit: String,
+    pub date_from: String,
+    pub date_to: String,
+    /// `any`, `yes` o `no`.
+    pub readonly: String,
+    pub only_hidden: bool,
 }
 
 impl Default for SavedSearch {
@@ -189,6 +201,15 @@ impl Default for SavedSearch {
             kind: "both".into(),
             dupes: false,
             min_size: None,
+            max_size: None,
+            size_unit: "KB".into(),
+            date_mode: "any".into(),
+            newer_amount: None,
+            newer_unit: "days".into(),
+            date_from: String::new(),
+            date_to: String::new(),
+            readonly: "any".into(),
+            only_hidden: false,
         }
     }
 }
@@ -625,6 +646,18 @@ impl Settings {
                 q.root.clear();
             }
             one_of(&mut q.kind, &["both", "files", "dirs"], "both");
+            one_of(&mut q.date_mode, &["any", "newer", "between"], "any");
+            one_of(&mut q.newer_unit, &["minutes", "hours", "days", "weeks", "months", "years"], "days");
+            one_of(&mut q.readonly, &["any", "yes", "no"], "any");
+            one_of(&mut q.size_unit, &["KB", "MB", "GB", "TB"], "KB");
+            for size in [&mut q.min_size, &mut q.max_size] {
+                *size = size.filter(|v| v.is_finite() && *v >= 0.0 && *v <= 1e12);
+            }
+            for date in [&mut q.date_from, &mut q.date_to] {
+                if !valid_iso_date(date) {
+                    date.clear();
+                }
+            }
             q.depth = q.depth.map(|d| d.min(64));
             !q.name.is_empty() && names.insert(q.name.to_lowercase())
         });
@@ -643,6 +676,20 @@ impl Settings {
         }
         self
     }
+}
+
+/// Fecha `AAAA-MM-DD` con mes y día en rango, o vacía.
+fn valid_iso_date(date: &str) -> bool {
+    let b = date.as_bytes();
+    if b.is_empty() {
+        return true;
+    }
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' || !date.chars().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit()) {
+        return false;
+    }
+    let month: u32 = date[5..7].parse().unwrap_or(0);
+    let day: u32 = date[8..10].parse().unwrap_or(0);
+    (1..=12).contains(&month) && (1..=31).contains(&day)
 }
 
 /// Marca de grupo de una pestaña guardada: `<número>:row` o `<número>:column`.
@@ -836,6 +883,14 @@ mask = "*.jpg"
 kind = "todo"
 depth = 900
 dupes = true
+date_mode = "between"
+date_from = "2026-02-30x"
+date_to = "2026-12-31"
+newer_unit = "siglos"
+readonly = "quizá"
+min_size = 2
+max_size = -1.5
+size_unit = "PB"
 
 [[searches]]
 name = "fotos grandes"
@@ -874,6 +929,10 @@ program = "a\nb"
         assert!(s.interface.menu_bar);
         assert_eq!(s.searches.len(), 2, "nombre repetido sin distinguir mayúsculas");
         assert_eq!((s.searches[0].name.as_str(), s.searches[0].kind.as_str(), s.searches[0].depth, s.searches[0].dupes), ("Fotos grandes", "both", Some(64), true));
+        let q = &s.searches[0];
+        assert_eq!((q.date_mode.as_str(), q.date_from.as_str(), q.date_to.as_str()), ("between", "", "2026-12-31"), "fecha mal formada se vacía");
+        assert_eq!((q.newer_unit.as_str(), q.readonly.as_str()), ("days", "any"));
+        assert_eq!((q.min_size, q.max_size, q.size_unit.as_str()), (Some(2.0), None, "KB"), "tamaño negativo y unidad desconocida");
         assert_eq!((s.searches[1].name.as_str(), s.searches[1].text.as_str()), ("mala", ""), "texto con caracteres de control se vacía");
         assert_eq!(s.syncs.len(), 1, "sin las dos carpetas no se guarda");
         assert_eq!((s.syncs[0].name.as_str(), s.syncs[0].mode.as_str()), ("Fotos", "left_to_right"));
