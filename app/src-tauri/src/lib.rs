@@ -24,7 +24,7 @@ mod view;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -878,6 +878,26 @@ fn dux_open_url(app: AppHandle, url: String) -> Result<(), String> {
     app.opener().open_url(url.trim(), None::<&str>).map_err(|_| "open_failed".to_owned())
 }
 
+/// Etiqueta de la ventana de vista rápida separada.
+const QUICK_WINDOW: &str = "quickview";
+
+/// Abre la ventana de vista rápida separada, o la trae al frente si ya está abierta.
+#[tauri::command]
+fn dux_quick_window(app: AppHandle, title: String) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window(QUICK_WINDOW) {
+        let _ = w.unminimize();
+        return w.set_focus().map_err(|e| e.to_string());
+    }
+    let title: String = title.chars().filter(|c| !c.is_control()).take(120).collect();
+    WebviewWindowBuilder::new(&app, QUICK_WINDOW, WebviewUrl::App("index.html".into()))
+        .title(title)
+        .inner_size(760.0, 560.0)
+        .min_inner_size(360.0, 240.0)
+        .build()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn dux_view_close(views: State<'_, view::Views>, id: u64) {
     views.close(id);
@@ -1124,6 +1144,7 @@ pub fn run() {
             dux_view_text,
             dux_view_markdown,
             dux_open_url,
+            dux_quick_window,
             dux_view_search,
             dux_view_image,
             dux_view_close,
@@ -1205,9 +1226,17 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                app.state::<Arc<term::Terms>>().close_all();
+        .run(|app, event| match event {
+            tauri::RunEvent::Exit => app.state::<Arc<term::Terms>>().close_all(),
+            tauri::RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => {
+                if label == "main" {
+                    if let Some(w) = app.get_webview_window(QUICK_WINDOW) {
+                        let _ = w.close();
+                    }
+                } else if label == QUICK_WINDOW {
+                    let _ = app.emit("dux://quick-closed", ());
+                }
             }
+            _ => {}
         });
 }

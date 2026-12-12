@@ -312,6 +312,9 @@ export const mockBackend: Backend = {
     };
   },
   async openUrl() {},
+  async quickWindowOpen() {
+    window.open(`${location.pathname}?quick=1`, "dux-quick", "popup,width=760,height=560");
+  },
   async viewLines(id, first, count) {
     const sample = SAMPLES[mockViews.get(id) ?? ""];
     if (sample != null) {

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Ventana principal: solo los comandos dux_* y lo mínimo del núcleo de Tauri",
-  "windows": ["main"],
+  "description": "Ventana principal y vista rápida separada: solo los comandos dux_* y lo mínimo del núcleo de Tauri",
+  "windows": ["main", "quickview"],
   "permissions": [
     "core:event:default",
     "core:window:allow-set-theme",

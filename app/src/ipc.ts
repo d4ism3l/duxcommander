@@ -637,6 +637,7 @@ export interface Backend {
   viewText(id: number): Promise<FullText>;
   viewMarkdown(id: number): Promise<FullText>;
   openUrl(url: string): Promise<void>;
+  quickWindowOpen(title: string): Promise<void>;
   viewClose(id: number): Promise<void>;
   onChanged(handler: (paths: string[]) => void): void;
   entryOpen(id: number, index: number): Promise<void>;
@@ -733,6 +734,7 @@ const tauriBackend: Backend = {
   viewText: (id) => invoke("dux_view_text", { id }),
   viewMarkdown: (id) => invoke("dux_view_markdown", { id }),
   openUrl: (url) => invoke("dux_open_url", { url }),
+  quickWindowOpen: (title) => invoke("dux_quick_window", { title }),
   viewClose: (id) => invoke("dux_view_close", { id }),
   onChanged: (handler) => {
     void listen<string[]>("dux://changed", (e) => handler(e.payload));
@@ -830,7 +832,9 @@ let backend: Backend = tauriBackend;
 export async function initBackend(): Promise<void> {
   if (isTauri) return;
   if (import.meta.env.DEV || import.meta.env.MODE === "mock") {
-    backend = (await import("./mock")).mockBackend;
+    const shared = (window.opener as { __duxMock?: Backend } | null)?.__duxMock;
+    backend = shared ?? (await import("./mock")).mockBackend;
+    (window as { __duxMock?: Backend }).__duxMock = backend;
   }
 }
 
@@ -859,6 +863,7 @@ export const api: Backend = {
   viewText: (...a) => backend.viewText(...a),
   viewMarkdown: (...a) => backend.viewMarkdown(...a),
   openUrl: (...a) => backend.openUrl(...a),
+  quickWindowOpen: (...a) => backend.quickWindowOpen(...a),
   viewClose: (...a) => backend.viewClose(...a),
   onChanged: (...a) => backend.onChanged(...a),
   entryOpen: (...a) => backend.entryOpen(...a),

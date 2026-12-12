@@ -1,5 +1,5 @@
 import {
-  AlignJustify, ArrowDownAZ, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Bookmark, BookmarkPlus, CalendarClock, CheckCheck,
+  AlignJustify, AppWindow, ArrowDownAZ, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Bookmark, BookmarkPlus, CalendarClock, CheckCheck,
   ChevronLeft, ChevronRight, ClipboardCopy, ClipboardList, Clock, Columns2, Columns3, Combine, Command, Copy, Diff, Equal, Eye, EyeOff,
   FileCheck2, FileCode2, FileDown, FileInput, FileKey, FileOutput, FilePen, FileText, FileUp, FolderInput, FolderOpen, FolderPlus, FolderTree,
   GitCompare, Globe, HardDrive, Hash, Home, Info, KeyRound, Layers, LayoutGrid, Link, Link2, List, ListChecks, ListTree, Lock, LogOut,
@@ -37,7 +37,7 @@ export const COMMAND_ICONS: Record<string, LucideIcon> = {
   "dux.tools.syncDirs": FolderInput,
   "dux.user.editButtons": Wrench, "dux.user.editMenu": ListChecks, "dux.user.menu": List,
   "dux.view.branch": ListTree, "dux.view.brief": AlignJustify, "dux.view.columns": Columns3, "dux.view.full": List,
-  "dux.view.quick": Eye, "dux.view.refresh": RefreshCw, "dux.view.swapPanels": ArrowLeftRight, "dux.view.targetEqualsSource": Equal,
+  "dux.view.quick": Eye, "dux.view.quickWindow": AppWindow, "dux.view.refresh": RefreshCw, "dux.view.swapPanels": ArrowLeftRight, "dux.view.targetEqualsSource": Equal,
   "dux.view.toggleHidden": EyeOff, "dux.view.toggleLayout": Columns2, "dux.view.tree": FolderTree,
 };
 
