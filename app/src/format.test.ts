@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { baseName, comboFromEvent, formatDate, formatSize, isSuspiciousName, pathCrumbs, safeName } from "./format";
+import { baseName, comboFromEvent, formatDate, formatMode, formatSize, isSuspiciousName, pathCrumbs, safeName } from "./format";
 import { PALETTES, contrast, resolveTokens } from "./palettes";
 
 const ev = (key: string, mods: Partial<{ ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean }> = {}) => ({
@@ -114,5 +114,15 @@ describe("nombres seguros", () => {
     expect(isSuspiciousName("Música.mp3")).toBe(false);
     expect(isSuspiciousName("x\u202Ey")).toBe(true);
     expect(isSuspiciousName("x\u202Ey")).toBe(true);
+  });
+});
+
+describe("formatMode", () => {
+  it("escribe los permisos como ls y en octal", () => {
+    expect(formatMode(0o755)).toEqual({ text: "rwxr-xr-x", octal: "755" });
+    expect(formatMode(0o640)).toEqual({ text: "rw-r-----", octal: "640" });
+    expect(formatMode(0o4755)).toEqual({ text: "rwsr-xr-x", octal: "4755" });
+    expect(formatMode(0o2640)).toEqual({ text: "rw-r-S---", octal: "2640" });
+    expect(formatMode(0o1777)).toEqual({ text: "rwxrwxrwt", octal: "1777" });
   });
 });

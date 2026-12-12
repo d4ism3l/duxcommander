@@ -36,6 +36,7 @@ interface UiState {
   viewer: { listingId: number; index: number } | null;
   pack: "pack" | "unpack" | null;
   attrs: boolean;
+  props: boolean;
   contextMenu: { x: number; y: number } | null;
   prompt: PromptRequest | null;
   toasts: Toast[];
@@ -62,6 +63,7 @@ export const useUi = create<UiState>(() => ({
   viewer: null,
   pack: null,
   attrs: false,
+  props: false,
   contextMenu: null,
   prompt: null,
   toasts: [],

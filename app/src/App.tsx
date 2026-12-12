@@ -7,6 +7,7 @@ import { FavoritesDialog } from "./components/Favorites";
 import { JobsPanel, OpDialog } from "./components/Ops";
 import { PackDialog } from "./components/Pack";
 import { AttrsDialog } from "./components/Attrs";
+import { PropsDialog } from "./components/Props";
 import { PlacesDialog } from "./components/Places";
 import { DiskUsageDialog } from "./components/DiskUsage";
 import { OrganizeDialog } from "./components/Organize";
@@ -103,6 +104,7 @@ export function App() {
       <ViewerDialog />
       <PackDialog />
       <AttrsDialog />
+      <PropsDialog />
       <PlacesDialog />
       <DiskUsageDialog />
       <ColumnSetsDialog />

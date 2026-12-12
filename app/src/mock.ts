@@ -23,6 +23,7 @@ const remotePath = (p: string) => /^(sftp|ftps?):\/\//.test(p);
 const mockSelFiles = new Map<string, string[]>();
 const mockTags = new Map<string, number[]>();
 const mockUsageRoot = new Map<number, string>();
+const mockCounts = new Set<number>();
 let mockSsh: import("./ipc").SshConn[] = [
   { id: "c-demo", name: "Servidor demo", host: "servidor.local", port: 22, user: "demo", auth: "password", key_path: "", initial_dir: "", group: "Pruebas", forward_agent: null },
   { id: "c-caido", name: "Servidor caído", host: "caido.example", port: 2222, user: "root", auth: "agent", key_path: "", initial_dir: "", group: "", forward_agent: null },
@@ -478,6 +479,52 @@ export const mockBackend: Backend = {
       if (change.modified_ms != null) e.mtime = change.modified_ms;
     }
     return [];
+  },
+  async propsGet(id, indices) {
+    const l = need(id);
+    const e = indices.length === 1 ? l.entries[indices[0]] : undefined;
+    if (indices.length === 1 && !e) throw "index_out_of_range";
+    const name = e ? (e.ext ? `${e.name}.${e.ext}` : e.name) : "";
+    const isLink = e?.kind === "symlink";
+    return {
+      single: e ? {
+        name, path: `${l.path.replace(/\/$/, "")}/${name}`,
+        kind: e.dir ? "dir" : isLink ? "link" : "file",
+        link_target: isLink ? "../destino" : null, link_broken: false, target_kind: isLink ? "file" : null,
+        size: e.size, allocated: Math.ceil(e.size / 4096) * 4096,
+        modified_ms: e.mtime, accessed_ms: e.mtime, created_ms: e.mtime, changed_ms: e.mtime,
+        mode: e.readonly ? 0o444 : e.dir ? 0o755 : 0o644, uid: 1000, gid: 1000, owner: "dux", group: "dux",
+        inode: 1048576 + indices[0], links: 1, readonly: e.readonly, hidden: e.hidden,
+      } : null,
+      count: indices.length, dir: l.path, volume_total: 512e9, volume_available: 187e9,
+    };
+  },
+  async propsCount(id, indices, onEvent) {
+    const l = need(id);
+    const picked = indices.map((i) => l.entries[i]).filter(Boolean);
+    const dirs = picked.filter((e) => e.dir).length;
+    const files = picked.length - dirs;
+    const bytes = picked.reduce((a, e) => a + e.size, 0);
+    const job = ++nextId;
+    let n = 0;
+    const tick = () => {
+      if (!mockCounts.has(job)) return onEvent({ kind: "cancelled" });
+      n++;
+      const totals = { files: files + n * 310 * dirs, dirs: n * 12 * dirs, bytes: bytes + n * 2.1e8 * dirs, allocated: bytes + n * 2.2e8 * dirs, errors: 0 };
+      if (n < 4 && dirs) {
+        onEvent({ kind: "progress", totals });
+        setTimeout(tick, 200);
+      } else {
+        mockCounts.delete(job);
+        onEvent({ kind: "done", totals });
+      }
+    };
+    mockCounts.add(job);
+    setTimeout(tick, 60);
+    return job;
+  },
+  async propsCancel(id) {
+    mockCounts.delete(id);
   },
   async linkCreate(_id, _index, destId, name) {
     if (!name.trim() || /[\\/]/.test(name)) throw "invalid_name:name_separator";

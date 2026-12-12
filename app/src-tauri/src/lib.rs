@@ -15,6 +15,7 @@ mod tools;
 mod tree;
 mod usage;
 mod organize;
+mod props;
 mod remote;
 mod sshkeys;
 mod term;
@@ -302,6 +303,41 @@ async fn dux_attrs_set(app: AppHandle, id: u64, indices: Vec<u32>, change: attrs
         Ok(attrs::apply(&paths, change))
     })
     .await
+}
+
+/// Rutas locales de las entradas `indices` del listado `id`, con su carpeta.
+fn local_paths(app: &AppHandle, id: u64, indices: &[u32]) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    let listing = app.state::<Listings>().get(id)?;
+    listing.require_local()?;
+    let paths = indices
+        .iter()
+        .map(|&i| listing::child_path(&listing, i as usize).map(|(p, _)| p))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((listing.dir.clone(), paths))
+}
+
+/// Propiedades de las entradas `indices`: datos completos si es una sola.
+#[tauri::command]
+async fn dux_props_get(app: AppHandle, id: u64, indices: Vec<u32>) -> Result<props::PropsInfo, String> {
+    blocking(move || {
+        let (dir, paths) = local_paths(&app, id, &indices)?;
+        props::info(&dir, &paths)
+    })
+    .await
+}
+
+/// Empieza a contar lo que hay en las entradas `indices`; el progreso llega por `on_event`.
+#[tauri::command]
+fn dux_props_count(app: AppHandle, id: u64, indices: Vec<u32>, on_event: tauri::ipc::Channel<props::CountMsg>) -> Result<u64, String> {
+    let (_, paths) = local_paths(&app, id, &indices)?;
+    Ok(app.state::<Arc<props::Counts>>().start(paths, move |m| {
+        let _ = on_event.send(m);
+    }))
+}
+
+#[tauri::command]
+fn dux_props_cancel(counts: State<'_, Arc<props::Counts>>, id: u64) {
+    counts.cancel(id);
 }
 
 /// Crea en la carpeta del listado `dest_id` un enlace `name` a la entrada `index` del listado `id`.
@@ -1113,6 +1149,7 @@ pub fn run() {
         .manage(archive::Archives::default())
         .manage(Arc::new(tools::Tools::default()))
         .manage(Arc::new(usage::Usage::default()))
+        .manage(Arc::new(props::Counts::default()))
         .manage(Arc::new(remote::Remotes::default()))
         .manage(Arc::new(term::Terms::default()))
         .register_asynchronous_uri_scheme_protocol("thumb", |ctx, request, responder| {
@@ -1252,6 +1289,9 @@ pub fn run() {
             tools::dux_tools_decode,
             tools::dux_tools_diff,
             dux_attrs_set,
+            dux_props_get,
+            dux_props_count,
+            dux_props_cancel,
             dux_link_create,
             dux_settings_load,
             dux_backup_key,

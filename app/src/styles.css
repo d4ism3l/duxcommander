@@ -3529,3 +3529,73 @@ html[data-theme="dark"] .organize-row[data-conflict] .organize-rule { color: #f0
 .index-root { font-family: var(--dux-mono, monospace); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .setting[data-stacked] textarea { width: 100%; resize: vertical; font-family: var(--dux-mono, monospace); font-size: 12px; padding: 6px 8px; border-radius: var(--dux-radius, 6px); }
 .index-status .btn { display: inline-flex; align-items: center; gap: 6px; }
+
+.props-dialog { width: min(860px, 96vw); padding: 0; overflow: hidden; }
+.props-dialog form { display: flex; flex-direction: column; max-height: min(86vh, 760px); }
+.props-head {
+  display: flex; align-items: center; gap: 14px; padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--dux-divider);
+}
+.props-icon {
+  display: grid; place-items: center; flex: none; width: 56px; height: 56px;
+  background: var(--dux-panel); border: 1px solid var(--dux-border); border-radius: 12px;
+}
+.props-heading { min-width: 0; }
+.props-heading h2 { font-size: 1.2em; font-weight: 600; overflow-wrap: anywhere; line-height: 1.3; }
+.props-heading p { margin: 2px 0 0; color: var(--dux-text2); font-variant-numeric: tabular-nums; }
+.props-error { padding: 14px 20px 0; }
+.props-body {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); column-gap: 32px;
+  overflow: auto; padding: 6px 20px 10px;
+}
+.props-col { min-width: 0; }
+.props-row-wide { display: block; }
+.props-section { padding: 10px 0; }
+.props-col > .props-section + .props-section { border-top: 1px solid var(--dux-divider); }
+.props-section h3 {
+  margin: 0 0 8px; font-size: 0.78em; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dux-text3);
+}
+.props-section dl { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+.props-row { display: grid; grid-template-columns: 128px 1fr; gap: 12px; align-items: baseline; }
+.props-row dt { color: var(--dux-text2); }
+.props-row dd {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0;
+  overflow-wrap: anywhere; font-variant-numeric: tabular-nums; user-select: text;
+}
+.props-dim { color: var(--dux-text3); }
+.props-warn { color: var(--dux-danger); font-weight: 600; }
+.props-path { font-family: var(--dux-mono); font-size: 0.92em; }
+.props-path[data-broken] { color: var(--dux-danger); text-decoration: line-through; }
+.props-copy {
+  display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; color: var(--dux-text2);
+  background: none; border: 1px solid transparent; border-radius: var(--dux-radius); cursor: pointer;
+}
+.props-copy:hover { color: var(--dux-text); background: var(--dux-hover); border-color: var(--dux-border); }
+.props-busy { display: inline-flex; align-items: center; gap: 4px; color: var(--dux-accent); font-size: 0.92em; }
+.props-busy svg { animation: props-spin 0.9s linear infinite; }
+@keyframes props-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .props-busy svg { animation: none; } }
+.props-badges { display: inline-flex; gap: 6px; }
+.props-badge {
+  padding: 1px 8px; font-size: 0.86em; color: var(--dux-accent);
+  border: 1px solid color-mix(in srgb, var(--dux-accent) 45%, transparent); border-radius: 999px;
+}
+.props-perms { display: flex; flex-direction: column; gap: 6px; }
+.props-perms { margin-bottom: 4px; }
+.props-perms table { border-collapse: collapse; font-size: 0.92em; }
+.props-perms th { width: 128px; padding: 2px 10px 2px 0; font-weight: 500; color: var(--dux-text2); text-align: left; }
+.props-perms thead th { width: auto; padding-bottom: 4px; font-size: 0.9em; text-align: center; }
+.props-perms td {
+  width: 64px; height: 24px; text-align: center; color: var(--dux-text3);
+  border: 1px solid var(--dux-divider);
+}
+.props-perms td[data-on] { color: var(--dux-accent); background: color-mix(in srgb, var(--dux-accent) 10%, transparent); }
+.props-perms td svg { vertical-align: middle; }
+.props-perms code { font-family: var(--dux-mono); font-size: 0.9em; color: var(--dux-text2); }
+.props-volume { display: flex; flex-direction: column; gap: 6px; }
+.props-meter { height: 8px; overflow: hidden; background: var(--dux-divider); border-radius: 999px; }
+.props-meter span { display: block; height: 100%; background: var(--dux-accent); border-radius: inherit; }
+.props-volume > span { color: var(--dux-text2); font-variant-numeric: tabular-nums; }
+.props-actions {
+  display: flex; gap: 8px; margin: 0; padding: 12px 20px; background: var(--dux-bar); border-top: 1px solid var(--dux-divider);
+}

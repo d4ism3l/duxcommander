@@ -124,3 +124,18 @@ export function isSuspiciousName(name: string): boolean {
   UNSAFE_CHARS.lastIndex = 0;
   return found;
 }
+
+/** Permisos Unix como `ls -l` (`rwxr-sr-t`) y en octal (`2755`). */
+export function formatMode(mode: number): { text: string; octal: string } {
+  const bit = (mask: number, ch: string) => (mode & mask ? ch : "-");
+  const special = (exec: number, flag: number, on: string) => {
+    if (!(mode & flag)) return bit(exec, "x");
+    return mode & exec ? on : on.toUpperCase();
+  };
+  const text =
+    bit(0o400, "r") + bit(0o200, "w") + special(0o100, 0o4000, "s") +
+    bit(0o040, "r") + bit(0o020, "w") + special(0o010, 0o2000, "s") +
+    bit(0o004, "r") + bit(0o002, "w") + special(0o001, 0o1000, "t");
+  const octal = (mode & 0o7777).toString(8).padStart(mode & 0o7000 ? 4 : 3, "0");
+  return { text, octal };
+}

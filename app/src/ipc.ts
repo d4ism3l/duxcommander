@@ -444,6 +444,52 @@ export interface AttrError {
   code: string;
 }
 
+/** Datos de una entrada local; lo que el sistema no da llega a `null`. */
+export interface EntryProps {
+  name: string;
+  path: string;
+  kind: "file" | "dir" | "link" | "other";
+  link_target: string | null;
+  link_broken: boolean;
+  target_kind: "file" | "dir" | "link" | "other" | null;
+  size: number;
+  allocated: number | null;
+  modified_ms: number | null;
+  accessed_ms: number | null;
+  created_ms: number | null;
+  changed_ms: number | null;
+  mode: number | null;
+  uid: number | null;
+  gid: number | null;
+  owner: string | null;
+  group: string | null;
+  inode: number | null;
+  links: number | null;
+  readonly: boolean;
+  hidden: boolean;
+}
+
+export interface PropsInfo {
+  single: EntryProps | null;
+  count: number;
+  dir: string;
+  volume_total: number | null;
+  volume_available: number | null;
+}
+
+export interface PropsTotals {
+  files: number;
+  dirs: number;
+  bytes: number;
+  allocated: number;
+  errors: number;
+}
+
+export type PropsCountMsg =
+  | { kind: "progress"; totals: PropsTotals }
+  | { kind: "done"; totals: PropsTotals }
+  | { kind: "cancelled" };
+
 export interface PackRequest {
   id: number;
   indices: number[];
@@ -740,6 +786,9 @@ export interface Backend {
   entryOpen(id: number, index: number): Promise<void>;
   entryEdit(id: number, index: number): Promise<void>;
   attrsSet(id: number, indices: number[], change: AttrChange): Promise<AttrError[]>;
+  propsGet(id: number, indices: number[]): Promise<PropsInfo>;
+  propsCount(id: number, indices: number[], onEvent: (m: PropsCountMsg) => void): Promise<number>;
+  propsCancel(id: number): Promise<void>;
   linkCreate(id: number, index: number, destId: number, name: string, symbolic: boolean): Promise<string>;
   makeDir(id: number, name: string): Promise<string>;
   rename(id: number, index: number, name: string): Promise<string>;
@@ -846,6 +895,13 @@ const tauriBackend: Backend = {
   entryOpen: (id, index) => invoke("dux_entry_open", { id, index }),
   entryEdit: (id, index) => invoke("dux_entry_edit", { id, index }),
   attrsSet: (id, indices, change) => invoke("dux_attrs_set", { id, indices, change }),
+  propsGet: (id, indices) => invoke("dux_props_get", { id, indices }),
+  propsCount: (id, indices, onEvent) => {
+    const channel = new Channel<PropsCountMsg>();
+    channel.onmessage = onEvent;
+    return invoke("dux_props_count", { id, indices, onEvent: channel });
+  },
+  propsCancel: (id) => invoke("dux_props_cancel", { id }),
   linkCreate: (id, index, destId, name, symbolic) => invoke("dux_link_create", { id, index, destId, name, symbolic }),
   makeDir: (id, name) => invoke("dux_make_dir", { id, name }),
   rename: (id, index, name) => invoke("dux_rename", { id, index, name }),
@@ -976,6 +1032,9 @@ export const api: Backend = {
   entryOpen: (...a) => backend.entryOpen(...a),
   entryEdit: (...a) => backend.entryEdit(...a),
   attrsSet: (...a) => backend.attrsSet(...a),
+  propsGet: (...a) => backend.propsGet(...a),
+  propsCount: (...a) => backend.propsCount(...a),
+  propsCancel: (...a) => backend.propsCancel(...a),
   linkCreate: (...a) => backend.linkCreate(...a),
   makeDir: (...a) => backend.makeDir(...a),
   rename: (...a) => backend.rename(...a),

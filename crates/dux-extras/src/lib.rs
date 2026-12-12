@@ -12,6 +12,7 @@ mod store;
 
 pub mod git;
 pub mod organize;
+pub mod props;
 pub mod recent;
 pub mod shelf;
 pub mod tags;
