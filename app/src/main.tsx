@@ -14,6 +14,9 @@ import { initSettings } from "./store/settings";
 import { isQuickWindow } from "./quickLink";
 import { startQuickWindowSync } from "./store/quickWindow";
 
+/** El menú propio del navegador no sale en ninguna parte: los menús son los de la app. */
+window.addEventListener("contextmenu", (e) => e.preventDefault(), { capture: true });
+
 async function start(): Promise<void> {
   await initBackend();
   if (isQuickWindow()) {

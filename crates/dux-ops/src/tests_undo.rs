@@ -367,3 +367,47 @@ fn lo_enviado_a_la_papelera_se_restaura_al_deshacer() {
     let left: Vec<_> = trash::os_limited::list().unwrap().into_iter().filter(|item| item.original_parent.starts_with(&a)).collect();
     assert!(left.is_empty(), "no debe quedar nada de la prueba en la papelera: {left:?}");
 }
+
+/// Con la papelera de freedesktop los enlaces no pasan por ella (la librería entra en un bucle
+/// con un enlace a una carpeta en otro dispositivo): se quitan y deshacer los vuelve a crear.
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+#[test]
+fn a_la_papelera_va_el_enlace_y_no_lo_que_apunta() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("panel");
+    let target = tmp.path().join("destino");
+    write(&target.join("valioso.txt"), "no tocar");
+    write(&tmp.path().join("suelto.txt"), "tampoco");
+    fs::create_dir_all(&a).unwrap();
+    symlink(&target, a.join("enlace-carpeta")).unwrap();
+    symlink(tmp.path().join("suelto.txt"), a.join("enlace-fichero")).unwrap();
+    symlink(tmp.path().join("no-existe"), a.join("enlace-roto")).unwrap();
+    let names = ["enlace-carpeta", "enlace-fichero", "enlace-roto"];
+
+    let sources = names.iter().map(|n| a.join(n)).collect();
+    let trashed = quiet(Job::Delete { sources, to_trash: true }, Options::default());
+    assert!(trashed.progress.errors.is_empty(), "{:?}", trashed.progress.errors);
+    assert!(fs::read_dir(&a).unwrap().next().is_none());
+    assert_eq!(read(&target.join("valioso.txt")), "no tocar");
+    assert_eq!(read(&tmp.path().join("suelto.txt")), "tampoco");
+    let record = trashed.undo.unwrap();
+    assert!(record.can_undo());
+    assert!(record.ops.iter().all(|op| matches!(op, UndoOp::LinkRemoved { .. })), "{:?}", record.ops);
+
+    let back = undo_quiet(&record);
+    assert!(back.progress.errors.is_empty(), "{:?}", back.progress.errors);
+    for name in names {
+        assert!(fs::symlink_metadata(a.join(name)).unwrap().file_type().is_symlink(), "{name}");
+    }
+    assert_eq!(fs::read_link(a.join("enlace-carpeta")).unwrap(), target);
+    assert_eq!(read(&a.join("enlace-carpeta/valioso.txt")), "no tocar");
+
+    fs::remove_file(a.join("enlace-roto")).unwrap();
+    symlink(&target, a.join("enlace-roto")).unwrap();
+    let again = undo_quiet(&back.undo.unwrap());
+    assert_eq!(codes(&again.progress), ["changed"], "un enlace que ya apunta a otro sitio no se quita");
+    assert!(fs::symlink_metadata(a.join("enlace-roto")).is_ok());
+    assert!(fs::symlink_metadata(a.join("enlace-carpeta")).is_err() && fs::symlink_metadata(a.join("enlace-fichero")).is_err());
+    assert_eq!(read(&target.join("valioso.txt")), "no tocar");
+}

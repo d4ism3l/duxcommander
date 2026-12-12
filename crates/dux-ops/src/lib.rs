@@ -301,7 +301,12 @@ fn delete_all(ctx: &mut Ctx<'_>, sources: &[PathBuf], to_trash: bool) -> Result<
         ctx.control.check()?;
         ctx.progress.current = path.to_string_lossy().into_owned();
         ctx.emit();
-        let op = if to_trash { UndoOp::Trashed { path: path.clone() } } else { UndoOp::Deleted { path: path.clone() } };
+        let link = if to_trash && LINKS_BYPASS_TRASH { fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_symlink()).and_then(|_| fs::read_link(path).ok()) } else { None };
+        let op = match (&link, to_trash) {
+            (Some(target), _) => UndoOp::LinkRemoved { path: path.clone(), target: target.clone() },
+            (None, true) => UndoOp::Trashed { path: path.clone() },
+            (None, false) => UndoOp::Deleted { path: path.clone() },
+        };
         let gone_before = ctx.resume.as_ref().is_some_and(|r| r.deleting.contains(path)) && fs::symlink_metadata(path).is_err();
         if gone_before {
             ctx.undo.push(op);
@@ -309,7 +314,7 @@ fn delete_all(ctx: &mut Ctx<'_>, sources: &[PathBuf], to_trash: bool) -> Result<
             continue;
         }
         ctx.log(Rec::Deleting { src: path.clone() });
-        let result = if to_trash { trash::delete(path).map_err(|e| trash_code(&e)) } else { remove_path(path).map_err(|e| io_code(&e)) };
+        let result = if to_trash && link.is_none() { trash::delete(path).map_err(|e| trash_code(&e)) } else { remove_path(path).map_err(|e| io_code(&e)) };
         match result {
             Ok(()) => ctx.undo.push(op),
             Err(code) => ctx.fail(path, code),
@@ -319,6 +324,11 @@ fn delete_all(ctx: &mut Ctx<'_>, sources: &[PathBuf], to_trash: bool) -> Result<
     }
     Ok(())
 }
+
+/// En la papelera de freedesktop, `trash` 5.4 entra en un bucle sin fin con un enlace a una
+/// carpeta en otro dispositivo (sigue el enlace al copiar y toma el fallo por un nombre ocupado).
+/// Ahí los enlaces no pasan por la papelera: se quitan y deshacer los vuelve a crear.
+const LINKS_BYPASS_TRASH: bool = cfg!(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")));
 
 pub(crate) fn trash_code(e: &trash::Error) -> String {
     match e {

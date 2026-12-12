@@ -80,6 +80,13 @@ pub enum UndoOp {
         #[serde(with = "paths::one")]
         path: PathBuf,
     },
+    /// Enlace simbólico quitado en lugar de mandarlo a la papelera; deshacer lo vuelve a crear.
+    LinkRemoved {
+        #[serde(with = "paths::one")]
+        path: PathBuf,
+        #[serde(with = "paths::one")]
+        target: PathBuf,
+    },
     /// Borrado definitivo: consta, pero no se puede deshacer.
     Deleted {
         #[serde(with = "paths::one")]
@@ -213,6 +220,7 @@ fn step(ctx: &mut Ctx<'_>, op: &UndoOp, redo: bool, kept: &mut Vec<UndoOp>, tras
         UndoOp::Copied { dst, .. } => dst,
         UndoOp::Moved { to, .. } => to,
         UndoOp::DirCreated { path } | UndoOp::DirRemoved { path } | UndoOp::Trashed { path } | UndoOp::Deleted { path } => path,
+        UndoOp::LinkRemoved { path, .. } => path,
     };
     ctx.progress.current = subject.to_string_lossy().into_owned();
     ctx.emit();
@@ -259,9 +267,24 @@ fn revert(ctx: &mut Ctx<'_>, op: &UndoOp, kept: &mut Vec<UndoOp>, trash: &mut Tr
             Ok(()) => kept.push(op.clone()),
             Err(code) => ctx.fail(path, code),
         },
+        UndoOp::LinkRemoved { path, target } => match make_symlink(target, path) {
+            Ok(()) => kept.push(op.clone()),
+            Err(e) => ctx.fail_io(path, &e),
+        },
         UndoOp::Deleted { path } => ctx.fail(path, "undo_unsupported"),
     }
     Ok(())
+}
+
+/// Vuelve a crear el enlace `path` hacia `target`; nunca pisa lo que haya.
+#[cfg(unix)]
+fn make_symlink(target: &Path, path: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, path)
+}
+
+#[cfg(not(unix))]
+fn make_symlink(_target: &Path, _path: &Path) -> std::io::Result<()> {
+    Err(ErrorKind::Unsupported.into())
 }
 
 fn apply(ctx: &mut Ctx<'_>, op: &UndoOp, kept: &mut Vec<UndoOp>) -> Result<(), Halt> {
@@ -292,6 +315,15 @@ fn apply(ctx: &mut Ctx<'_>, op: &UndoOp, kept: &mut Vec<UndoOp>) -> Result<(), H
         UndoOp::Trashed { path } => match trash::delete(path) {
             Ok(()) => kept.push(op.clone()),
             Err(e) => ctx.fail(path, trash_code(&e)),
+        },
+        UndoOp::LinkRemoved { path, target } => match fs::read_link(path) {
+            Ok(now) if now == *target => match fs::remove_file(path) {
+                Ok(()) => kept.push(op.clone()),
+                Err(e) => ctx.fail_io(path, &e),
+            },
+            Ok(_) => ctx.fail(path, "changed"),
+            Err(e) if e.kind() == ErrorKind::NotFound => ctx.fail_io(path, &e),
+            Err(_) => ctx.fail(path, "changed"),
         },
         UndoOp::Deleted { path } => ctx.fail(path, "undo_unsupported"),
     }
