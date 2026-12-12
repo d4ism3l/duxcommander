@@ -2304,6 +2304,142 @@ html[data-theme="dark"] .tok-num { color: #79c0ff; }
 html[data-theme="dark"] .tok-com { color: #8b949e; }
 html[data-theme="dark"] .tok-type { color: #ffa657; }
 
+.tok-c0 { color: #0550ae; }
+.tok-c1 { color: #116329; }
+.tok-c2 { color: #953800; }
+.tok-c3 { color: #8250df; }
+.tok-c4 { color: #cf222e; }
+.tok-c5 { color: #1b7c83; }
+html[data-theme="dark"] .tok-c0 { color: #79c0ff; }
+html[data-theme="dark"] .tok-c1 { color: #7ee787; }
+html[data-theme="dark"] .tok-c2 { color: #ffa657; }
+html[data-theme="dark"] .tok-c3 { color: #d2a8ff; }
+html[data-theme="dark"] .tok-c4 { color: #ff7b72; }
+html[data-theme="dark"] .tok-c5 { color: #56d4dd; }
+
+/* Visor con formato: Markdown, Mermaid, tablas y JSON */
+.rich-body[data-kind="md"],
+.rich-body[data-kind="mermaid"] {
+  font: 14px / 1.6 var(--dux-font, system-ui, sans-serif);
+  cursor: default;
+}
+
+.rich-pad {
+  padding: 14px;
+}
+
+.rich-md {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 16px 28px 40px;
+  color: var(--dux-text);
+}
+
+.rich-md h1,
+.rich-md h2 {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--dux-divider);
+}
+
+.rich-md h1 { font-size: 1.8em; }
+.rich-md h2 { font-size: 1.45em; }
+.rich-md h3 { font-size: 1.2em; }
+
+.rich-md a {
+  color: var(--dux-accent);
+  cursor: pointer;
+}
+
+.rich-md code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--dux-text) 8%, transparent);
+  font: 0.92em var(--dux-mono);
+}
+
+.rich-md pre {
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dux-text) 6%, transparent);
+}
+
+.rich-md pre code {
+  padding: 0;
+  background: none;
+}
+
+.rich-md blockquote {
+  margin: 0.8em 0;
+  padding: 0 1em;
+  border-left: 3px solid var(--dux-divider);
+  color: var(--dux-text2);
+}
+
+.rich-md table {
+  border-collapse: collapse;
+}
+
+.rich-md th,
+.rich-md td {
+  padding: 4px 10px;
+  border: 1px solid var(--dux-divider);
+}
+
+.rich-md li:has(> input[type="checkbox"]) {
+  list-style: none;
+}
+
+.rich-mermaid {
+  display: flex;
+  justify-content: center;
+  padding: 16px;
+}
+
+.rich-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.rich-mermaid-error {
+  padding: 14px;
+}
+
+.rich-table {
+  position: relative;
+  font: 13px / 22px var(--dux-mono);
+}
+
+.rich-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  min-width: 100%;
+  border-bottom: 1px solid color-mix(in srgb, var(--dux-divider) 60%, transparent);
+}
+
+.rich-head {
+  position: sticky;
+  z-index: 1;
+  background: var(--dux-panel);
+  font-weight: 600;
+  border-bottom: 1px solid var(--dux-divider);
+}
+
+.rich-cell {
+  overflow: hidden;
+  padding: 0 8px;
+  border-right: 1px solid color-mix(in srgb, var(--dux-divider) 60%, transparent);
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+
+.rich-n {
+  color: var(--dux-text3);
+  text-align: right;
+}
+
 /* Etiquetas y estado de Git junto al nombre */
 .marks {
   display: inline-flex;

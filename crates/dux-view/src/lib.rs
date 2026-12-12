@@ -14,6 +14,7 @@ mod encoding;
 mod hex;
 mod img;
 mod io;
+mod markdown;
 mod search;
 mod text;
 
@@ -25,6 +26,7 @@ pub use diff::{BinaryDiff, DiffLimits, DiffOptions, DiffOutcome, DiffRow, DiffSi
 pub use encoding::{EncodingGuess, LineEnding, TextEncoding, detect_encoding, detect_line_ending};
 pub use hex::{HexDoc, HexMatch, HexRow};
 pub use img::{ImageFormat, ImageInfo, image_info, thumbnail};
+pub use markdown::markdown_html;
 pub use search::{Direction, Pattern, SearchProgress, parse_hex};
 pub use text::{IndexProgress, TextChunk, TextDoc, TextLine, TextMatch, TextPosition};
 

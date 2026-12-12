@@ -68,6 +68,18 @@ const TAG_DEFS = [
 const join = (dir: string, name: string) => `${dir === "/" ? "" : dir}/${name}`;
 const mockJobs = new Map<number, { paused: boolean; cancelled: boolean; answer?: () => void }>();
 let nextId = 0;
+
+/** Ficheros de ejemplo con contenido real, en `Documentos`, para probar el visor con formato. */
+const SAMPLES: Record<string, string> = {
+  "README.md": "# DuxCommander\n\nGestor de ficheros de **doble panel** con `Rust` y *Tauri*.\n\n- [x] Pestañas\n- [ ] Visor con formato\n\n> Nota: el HTML <b>no</b> se interpreta.\n\n```rust\nfn main() {\n    println!(\"hola\");\n}\n```\n\n```mermaid\ngraph LR\n  A[Panel] --> B{Visor}\n  B --> C[Texto]\n  B --> D[Formato]\n```\n\n| Fase | Estado |\n|---|---|\n| F4 | en curso |\n\n[Web](https://example.org)\n",
+  "ventas.csv": "fecha,producto,unidades,importe\n2026-12-01,\"Teclado, mecánico\",3,149.70\n2026-12-02,Ratón,5,99.95\n2026-12-03,\"Monitor 27\"\"\",1,329.00\n",
+  "medidas.tsv": "sensor\thora\tvalor\nT1\t10:00\t21.5\nT2\t10:00\t19.8\n",
+  "datos.json": '{"nombre":"dux","versión":1,"activo":true,"pestañas":[{"lado":"izquierdo","ruta":"/home"},{"lado":"derecho","ruta":null}]}',
+  "flujo.mmd": "sequenceDiagram\n  participant U as Usuario\n  participant V as Visor\n  U->>V: F3\n  V-->>U: Texto con formato\n",
+  "config.yaml": "# Ajustes\nservidor:\n  host: localhost\n  puerto: 8080\n  tls: true\nusuarios:\n  - nombre: \"ana\"\n    rol: admin\n",
+  "despliegue": "#!/usr/bin/env bash\nset -e\n# Despliega la app\nfor f in *.deb; do\n  echo \"instalando $f\"\ndone\n",
+};
+const mockViews = new Map<number, string>();
 let stored: Settings = structuredClone(DEFAULT_SETTINGS);
 
 function hash(s: string): number {
@@ -101,6 +113,15 @@ function generate(path: string): EntryDto[] {
       ext, kind: "file", dir: false, hidden: false, readonly: h % 11 === 0,
       size: (h % 5_000_000) * (1 + (h % 40)), mtime: base - (h % 500000) * 60000, cat,
     });
+  }
+  if (path.endsWith("/Documentos")) {
+    for (const full of Object.keys(SAMPLES)) {
+      const dot = full.lastIndexOf(".");
+      out.push({
+        name: dot > 0 ? full.slice(0, dot) : full, ext: dot > 0 ? full.slice(dot + 1) : "", kind: "file", dir: false, hidden: false, readonly: false,
+        size: SAMPLES[full].length, mtime: base, cat: "text",
+      });
+    }
   }
   return out;
 }
@@ -276,9 +297,27 @@ export const mockBackend: Backend = {
     const e = need(id).entries[index];
     if (!e || e.dir) throw "is_a_directory";
     const kind = e.cat === "image" ? "image" : ["archive", "executable", "video", "audio", "other"].includes(e.cat) ? "binary" : "text";
-    return { id: ++nextId, name: fullName(e), path: `/home/dux/${fullName(e)}`, size: 250_000 * 24, kind, mime: "text/plain", encoding: "UTF-8" };
+    const viewId = ++nextId;
+    mockViews.set(viewId, fullName(e));
+    const sample = SAMPLES[fullName(e)];
+    return { id: viewId, name: fullName(e), path: `/home/dux/${fullName(e)}`, size: sample?.length ?? 250_000 * 24, kind, mime: "text/plain", encoding: "UTF-8" };
   },
-  async viewLines(_id, first, count) {
+  async viewText(id) {
+    return { text: SAMPLES[mockViews.get(id) ?? ""] ?? "", truncated: false };
+  },
+  async viewMarkdown() {
+    return {
+      text: '<h1>DuxCommander</h1>\n<p>Gestor de ficheros de <strong>doble panel</strong> con <code>Rust</code> y <em>Tauri</em>.</p>\n<ul>\n<li><input disabled="" type="checkbox" checked=""/>\nPestañas</li>\n<li><input disabled="" type="checkbox"/>\nVisor con formato</li>\n</ul>\n<blockquote>\n<p>Nota: el HTML &lt;b&gt;no&lt;/b&gt; se interpreta.</p>\n</blockquote>\n<pre><code class="language-rust">fn main() {\n    println!(&quot;hola&quot;);\n}\n</code></pre>\n<pre><code class="language-mermaid">graph LR\n  A[Panel] --&gt; B{Visor}\n  B --&gt; C[Texto]\n  B --&gt; D[Formato]\n</code></pre>\n<table><thead><tr><th>Fase</th><th>Estado</th></tr></thead><tbody>\n<tr><td>F4</td><td>en curso</td></tr>\n</tbody></table>\n<p><a href="https://example.org">Web</a></p>\n',
+      truncated: false,
+    };
+  },
+  async openUrl() {},
+  async viewLines(id, first, count) {
+    const sample = SAMPLES[mockViews.get(id) ?? ""];
+    if (sample != null) {
+      const all = sample.replace(/\n$/, "").split("\n");
+      return { lines: all.slice(first, first + count).map((text, i) => ({ n: first + i, text, truncated: false })), line_count: all.length, complete: true };
+    }
     const total = 250_000;
     const lines = [];
     for (let n = first; n < Math.min(total, first + count); n++) {

@@ -859,6 +859,26 @@ async fn dux_view_image(app: AppHandle, id: u64, max_px: u32) -> Result<String, 
 }
 
 #[tauri::command]
+async fn dux_view_text(app: AppHandle, id: u64) -> Result<view::FullTextDto, String> {
+    blocking(move || view::full_text(&*app.state::<view::Views>().get(id)?)).await
+}
+
+#[tauri::command]
+async fn dux_view_markdown(app: AppHandle, id: u64) -> Result<view::FullTextDto, String> {
+    blocking(move || view::markdown(&*app.state::<view::Views>().get(id)?)).await
+}
+
+/// Abre en el navegador un enlace pulsado en el visor; solo `http`, `https` y `mailto`.
+#[tauri::command]
+fn dux_open_url(app: AppHandle, url: String) -> Result<(), String> {
+    let lower = url.trim().to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")) {
+        return Err("unsupported_url".to_owned());
+    }
+    app.opener().open_url(url.trim(), None::<&str>).map_err(|_| "open_failed".to_owned())
+}
+
+#[tauri::command]
 fn dux_view_close(views: State<'_, view::Views>, id: u64) {
     views.close(id);
 }
@@ -1101,6 +1121,9 @@ pub fn run() {
             dux_view_open,
             dux_view_lines,
             dux_view_hex,
+            dux_view_text,
+            dux_view_markdown,
+            dux_open_url,
             dux_view_search,
             dux_view_image,
             dux_view_close,

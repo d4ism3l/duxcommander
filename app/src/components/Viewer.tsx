@@ -4,13 +4,14 @@ import { ChevronDown, ChevronUp, X } from "lucide-react";
 
 import { errorText } from "../errors";
 import { formatSize, safeName } from "../format";
-import { highlightLine, languageFor } from "../highlight";
+import { highlightLine, languageFor, sniffLanguage } from "../highlight";
 import { api, type HexRow, type ViewInfo } from "../ipc";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
 import { useDialog } from "./Chrome";
+import { RICH, RichView } from "./ViewerRich";
 
-type Mode = "text" | "hex" | "image";
+type Mode = "rich" | "text" | "hex" | "image";
 
 const ROW_H = 20;
 const PAGE = 200;
@@ -47,6 +48,7 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
   const [notice, setNotice] = useState("");
   const [goto, setGoto] = useState("");
   const [colorize, setColorize] = useState(true);
+  const [language, setLanguage] = useState<string | null>(null);
   const pages = useRef(new Map<string, { n: number; text: string; truncated: boolean }[] | HexRow[]>());
   const pending = useRef(new Set<string>());
   const scroller = useRef<HTMLDivElement>(null);
@@ -67,6 +69,14 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
         setInfo(v);
         setMode(v.kind === "image" ? "image" : v.kind === "text" ? "text" : "hex");
         if (v.kind !== "text" && v.kind !== "image") setNotice(t("view.binaryHint"));
+        if (v.kind !== "text") return;
+        const byName = languageFor(v.name);
+        const sniffed = byName ? Promise.resolve(byName) : api.viewLines(v.id, 0, 40).then((r) => sniffLanguage(r.lines.map((l) => l.text)));
+        void sniffed.then((lang) => {
+          if (!alive) return;
+          setLanguage(lang);
+          if (lang && RICH.has(lang)) setMode((m) => (m === "text" ? "rich" : m));
+        }).catch(() => undefined);
       })
       .catch((e) => setError(String(e)));
     return () => {
@@ -107,13 +117,13 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
 
   const totalRows = mode === "hex" ? Math.ceil((info?.size ?? 0) / 16) : lineCount;
   const rows = Math.max(0, Math.min(WINDOW_ROWS, totalRows - base));
-  const virtualizer = useVirtualizer({ count: mode === "image" ? 0 : rows, getScrollElement: () => scroller.current, estimateSize: () => ROW_H, overscan: 20 });
+  const virtualizer = useVirtualizer({ count: mode === "image" || mode === "rich" ? 0 : rows, getScrollElement: () => scroller.current, estimateSize: () => ROW_H, overscan: 20 });
   const items = virtualizer.getVirtualItems();
   const first = items[0]?.index ?? 0;
   const last = items[items.length - 1]?.index ?? 0;
 
   useEffect(() => {
-    if (id == null || mode === "image" || rows === 0) return;
+    if (id == null || mode === "image" || mode === "rich" || rows === 0) return;
     for (let page = Math.floor((base + first) / PAGE); page <= Math.floor((base + last) / PAGE); page++) {
       const key = `${mode}:${page}`;
       if (pages.current.has(key) || pending.current.has(key)) continue;
@@ -171,8 +181,7 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
     }
   };
 
-  const modes: Mode[] = info?.kind === "image" ? ["image", "hex"] : ["text", "hex"];
-  const language = info?.name ? languageFor(info.name) : null;
+  const modes: Mode[] = info?.kind === "image" ? ["image", "hex"] : language && RICH.has(language) ? ["rich", "text", "hex"] : ["text", "hex"];
   const renderText = (text: string) =>
     colorize && language
       ? highlightLine(text, language).map((tok, i) => (tok.kind === "plain" ? tok.text : <span key={i} className={`tok-${tok.kind}`}>{tok.text}</span>))
@@ -190,7 +199,7 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
         {info && <span className="muted">{formatSize(info.size, "short", locale)} · {info.encoding}</span>}
         <div className="seg" role="tablist">
           {modes.map((m) => (
-            <button key={m} type="button" role="tab" aria-selected={mode === m} data-on={mode === m || undefined} onClick={() => { setMode(m); setHit(null); setBase(0); }}>
+            <button key={m} type="button" role="tab" aria-selected={mode === m} data-on={mode === m || undefined} onClick={() => { setMode(m); setHit(null); setBase(0); setNotice(""); }}>
               {t(`view.mode.${m}`)}
             </button>
           ))}
@@ -199,7 +208,7 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
         <button type="button" className="btn ghost" aria-label={t("common.close")} onClick={close}><X size={16} aria-hidden /></button>
       </header>
 
-      {mode !== "image" && (
+      {mode !== "image" && mode !== "rich" && (
         <div className="viewer-tools">
           <input
             ref={findInput}
@@ -243,6 +252,9 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
         </div>
       )}
 
+      {mode === "rich" && id != null && language ? (
+        <RichView viewId={id} language={language} onNotice={setNotice} />
+      ) : (
       <div ref={scroller} className="viewer-body" data-mode={mode} tabIndex={0}>
         {error && <p className="field-error viewer-msg" role="alert">{errorText(t, error)}</p>}
         {mode === "image" ? (
@@ -275,11 +287,12 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
           </div>
         )}
       </div>
+      )}
 
       <footer className="viewer-foot muted" aria-live="polite">
         {notice && <span className="viewer-notice">{notice}</span>}
         {mode === "text" && <span>{t(complete ? "view.lines" : "view.indexing", { lines: new Intl.NumberFormat(locale).format(lineCount) })}</span>}
-        {mode !== "image" && totalRows > WINDOW_ROWS && <span>{t("view.window", { from: base + 1, to: base + rows })}</span>}
+        {(mode === "text" || mode === "hex") && totalRows > WINDOW_ROWS && <span>{t("view.window", { from: base + 1, to: base + rows })}</span>}
       </footer>
     </div>
   );

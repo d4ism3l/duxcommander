@@ -226,6 +226,17 @@ impl TextDoc {
         self.src.len()
     }
 
+    /// El texto entero desde el principio, sin la marca de orden de bytes, leyendo como mucho
+    /// `max_bytes` del fichero. Devuelve también si quedó parte del fichero sin leer.
+    pub fn read_all(&self, max_bytes: usize) -> Result<(String, bool), ViewError> {
+        let total = self.src.len()?.saturating_sub(self.bom_len);
+        let unit = self.encoding.unit();
+        let want = usize::try_from(total).unwrap_or(usize::MAX).min(max_bytes);
+        let want = want - want % unit;
+        let bytes = self.src.read_vec(self.bom_len, want)?;
+        Ok((crate::encoding::decode_all(self.encoding, &bytes), (bytes.len() as u64) < total))
+    }
+
     /// Líneas indexadas hasta ahora; es el total solo cuando el índice está completo.
     pub fn line_count(&self) -> u64 {
         self.read_index().lines

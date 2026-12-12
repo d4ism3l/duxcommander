@@ -1263,3 +1263,28 @@ fn un_fichero_disperso_de_varios_gb_no_agota_la_memoria() {
         ".....penultima.z"
     );
 }
+
+#[test]
+fn el_texto_entero_se_lee_sin_bom_y_avisa_si_se_corta() {
+    let dir = TempDir::new().unwrap();
+    let doc = open(&dir, b"\xEF\xBB\xBFuno\ndos\n", Limits::default());
+    assert_eq!(doc.read_all(1024).unwrap(), ("uno\ndos\n".to_owned(), false));
+    assert_eq!(doc.read_all(3).unwrap(), ("uno".to_owned(), true));
+    let wide = open(&dir, b"\xFF\xFEa\x00b\x00", Limits::default());
+    assert_eq!(wide.read_all(3).unwrap(), ("a".to_owned(), true));
+}
+
+#[test]
+fn el_markdown_no_deja_pasar_html_ni_enlaces_peligrosos() {
+    let html = markdown_html("# Hola\n\n<script>alert(1)</script>\n\n[a](javascript:alert(1)) [b](https://x.org) ![foto](http://x/y.png)\n\n```mermaid\ngraph TD; A-->B\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+    assert!(html.contains("<h1>Hola</h1>"));
+    assert!(!html.contains("<script"));
+    assert!(html.contains("&lt;script&gt;"));
+    assert!(html.contains(r#"<a href="">a</a>"#));
+    assert!(html.contains(r#"<a href="https://x.org">b</a>"#));
+    assert!(!html.contains("<img"));
+    assert!(html.contains("<em>foto</em>"));
+    assert!(html.contains(r#"<code class="language-mermaid">"#));
+    assert!(html.contains("A--&gt;B"));
+    assert!(html.contains("<table>"));
+}

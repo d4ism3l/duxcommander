@@ -173,6 +173,27 @@ pub fn search(view: &View, pattern: &str, regex: bool, case_sensitive: bool, hex
     Ok(found.map(|m| MatchDto { offset: m.offset, len: m.len, line: m.position.map(|p| p.line) }))
 }
 
+/// Tope de lo que se lee entero para mostrarlo con formato (Markdown, tabla, JSON).
+const FULL_TEXT_LIMIT: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Serialize)]
+pub struct FullTextDto {
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// El texto entero del fichero, hasta `FULL_TEXT_LIMIT` bytes.
+pub fn full_text(view: &View) -> Result<FullTextDto, String> {
+    let (text, truncated) = view.text.read_all(FULL_TEXT_LIMIT).map_err(|e| e.code())?;
+    Ok(FullTextDto { text, truncated })
+}
+
+/// El fichero como Markdown ya convertido a HTML saneado; el campo `text` lleva el HTML.
+pub fn markdown(view: &View) -> Result<FullTextDto, String> {
+    let (text, truncated) = view.text.read_all(FULL_TEXT_LIMIT).map_err(|e| e.code())?;
+    Ok(FullTextDto { text: dux_view::markdown_html(&text), truncated })
+}
+
 /// Miniatura PNG como URL `data:`; la imagen original nunca llega al webview.
 pub fn image_data_url(view: &View, max_px: u32) -> Result<String, String> {
     let png = dux_view::thumbnail(&view.path, max_px, &Limits::default()).map_err(|e| e.code())?;

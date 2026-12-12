@@ -566,6 +566,11 @@ export interface ViewLines {
   complete: boolean;
 }
 
+export interface FullText {
+  text: string;
+  truncated: boolean;
+}
+
 export interface HexRow {
   offset: number;
   hex: string;
@@ -620,6 +625,9 @@ export interface Backend {
   viewHex(id: number, offset: number, len: number): Promise<HexRow[]>;
   viewSearch(id: number, search: ViewSearch): Promise<ViewMatch | null>;
   viewImage(id: number, maxPx: number): Promise<string>;
+  viewText(id: number): Promise<FullText>;
+  viewMarkdown(id: number): Promise<FullText>;
+  openUrl(url: string): Promise<void>;
   viewClose(id: number): Promise<void>;
   onChanged(handler: (paths: string[]) => void): void;
   entryOpen(id: number, index: number): Promise<void>;
@@ -713,6 +721,9 @@ const tauriBackend: Backend = {
   viewHex: (id, offset, len) => invoke("dux_view_hex", { id, offset, len }),
   viewSearch: (id, s) => invoke("dux_view_search", { id, ...s }),
   viewImage: (id, maxPx) => invoke("dux_view_image", { id, maxPx }),
+  viewText: (id) => invoke("dux_view_text", { id }),
+  viewMarkdown: (id) => invoke("dux_view_markdown", { id }),
+  openUrl: (url) => invoke("dux_open_url", { url }),
   viewClose: (id) => invoke("dux_view_close", { id }),
   onChanged: (handler) => {
     void listen<string[]>("dux://changed", (e) => handler(e.payload));
@@ -836,6 +847,9 @@ export const api: Backend = {
   viewHex: (...a) => backend.viewHex(...a),
   viewSearch: (...a) => backend.viewSearch(...a),
   viewImage: (...a) => backend.viewImage(...a),
+  viewText: (...a) => backend.viewText(...a),
+  viewMarkdown: (...a) => backend.viewMarkdown(...a),
+  openUrl: (...a) => backend.openUrl(...a),
   viewClose: (...a) => backend.viewClose(...a),
   onChanged: (...a) => backend.onChanged(...a),
   entryOpen: (...a) => backend.entryOpen(...a),
