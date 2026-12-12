@@ -1,15 +1,97 @@
-import { useEffect, useState } from "react";
-import { Copy, FolderInput, Package, PackageOpen, Pause, Play, Redo2, Trash2, Undo2, X, FastForward } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, Copy, File, Folder, FolderInput, Package, PackageOpen, Pause, Play, Redo2, Trash2, Undo2, X, FastForward } from "lucide-react";
 
 import { errorText } from "../errors";
 import { baseName, formatDate, formatDuration, formatSize, safeName } from "../format";
 import type { ConflictPolicy } from "../ipc";
 import { answerConflict, closeOpDialog, controlJob, discardPending, dismissJob, resumePending, startJob, useOps, type JobView } from "../store/ops";
+import { activeTab, getEntry } from "../store/panels";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useDialog } from "./Chrome";
 
 const POLICIES: ConflictPolicy[] = ["ask", "skip", "overwrite", "overwrite_older", "keep_both"];
 const ICONS = { copy: Copy, move: FolderInput, delete: Trash2, pack: Package, unpack: PackageOpen, undo: Undo2, redo: Redo2, resume: Play };
+
+/** Botón al que pasa el foco con las flechas izquierda y derecha, dando la vuelta. */
+export function arrowTarget(count: number, current: number, key: string): number | null {
+  if (count === 0 || (key !== "ArrowLeft" && key !== "ArrowRight")) return null;
+  const from = current < 0 ? 0 : current;
+  return (from + (key === "ArrowRight" ? 1 : -1) + count) % count;
+}
+
+/** Mueve el foco entre los botones de `row` con las flechas izquierda y derecha. */
+function onArrowKeys(e: React.KeyboardEvent<HTMLElement>) {
+  const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+  const next = arrowTarget(buttons.length, buttons.indexOf(document.activeElement as HTMLButtonElement), e.key);
+  if (next == null) return;
+  e.preventDefault();
+  e.stopPropagation();
+  buttons[next].focus();
+}
+
+const PREVIEW = 4;
+
+/** Confirmación de borrado: qué se borra, a dónde va y el botón de borrar con el foco. */
+function DeleteConfirm({ toTrash }: { toTrash: boolean }) {
+  const t = useT();
+  const d = useOps((s) => s.dialog)!;
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const undoKey = useSettings((s) => s.settings.keys["dux.ops.undo"]) ?? "Ctrl+Z";
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => confirmRef.current?.focus());
+    return () => cancelAnimationFrame(id);
+  }, [d]);
+
+  const entries = d.indices.map((i) => getEntry(d.listingId, i)).filter((e) => e != null);
+  const dirs = entries.filter((e) => e.dir).length;
+  const files = entries.length - dirs;
+  const known = entries.length === d.indices.length;
+  const name = (e: (typeof entries)[number]) => safeName(e.ext ? `${e.name}.${e.ext}` : e.name);
+  const what = d.single ? `«${safeName(d.single)}»` : t("ops.items", { count: d.indices.length });
+  const Icon = toTrash ? Trash2 : AlertTriangle;
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void startJob(d, "", "skip", toTrash);
+      }}
+    >
+      <header className="confirm-head" data-danger={!toTrash || undefined}>
+        <span className="confirm-icon" aria-hidden><Icon size={22} strokeWidth={1.8} /></span>
+        <div className="confirm-heading">
+          <h2 id="op-title">{t(toTrash ? "ops.confirm.trash" : "ops.confirm.delete", { what })}</h2>
+          <p>
+            {known && !d.single && <>{t("ops.delete.summary", { files, dirs })} · </>}
+            {safeName(activeTab(d.side).path)}
+          </p>
+        </div>
+      </header>
+      {!d.single && entries.length > 0 && (
+        <ul className="confirm-list">
+          {entries.slice(0, PREVIEW).map((e, i) => (
+            <li key={i}>
+              {e.dir ? <Folder size={14} aria-hidden /> : <File size={14} aria-hidden />}
+              <span>{name(e)}</span>
+            </li>
+          ))}
+          {d.indices.length > PREVIEW && <li className="muted">{t("ops.delete.more", { count: d.indices.length - PREVIEW })}</li>}
+        </ul>
+      )}
+      <p className="confirm-note" data-danger={!toTrash || undefined}>
+        {toTrash ? t("ops.delete.trashNote", { key: undoKey }) : t("ops.permanentWarning")}
+      </p>
+      <div className="dialog-actions confirm-actions" onKeyDown={onArrowKeys}>
+        <button type="button" className="btn" onClick={closeOpDialog}>{t("common.cancel")}</button>
+        <button ref={confirmRef} type="submit" className="btn primary danger">
+          <Icon size={15} aria-hidden />
+          {t(toTrash ? "ops.delete.toTrash" : "ops.delete.permanent")}
+        </button>
+      </div>
+    </form>
+  );
+}
 
 export function OpDialog() {
   const t = useT();
@@ -26,43 +108,41 @@ export function OpDialog() {
   }, [d, behavior.default_conflict]);
 
   if (!d) return <dialog {...dialog} className="dialog" />;
-  const what = d.single ? `«${d.single}»` : t("ops.items", { count: d.indices.length });
   const toTrash = d.kind === "delete" && !d.permanent && behavior.delete_to_trash;
-  const title =
-    d.kind === "delete"
-      ? t(toTrash ? "ops.confirm.trash" : "ops.confirm.delete", { what })
-      : t(d.kind === "copy" ? "ops.confirm.copy" : "ops.confirm.move", { what });
+  if (d.kind === "delete") {
+    return (
+      <dialog {...dialog} className="dialog confirm-dialog" aria-labelledby="op-title">
+        <DeleteConfirm toTrash={toTrash} />
+      </dialog>
+    );
+  }
+  const what = d.single ? `«${d.single}»` : t("ops.items", { count: d.indices.length });
+  const title = t(d.kind === "copy" ? "ops.confirm.copy" : "ops.confirm.move", { what });
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (d.kind !== "delete" && !dest.trim()) return;
-    void startJob(d, dest.trim(), conflict, toTrash);
+    if (!dest.trim()) return;
+    void startJob(d, dest.trim(), conflict, false);
   };
 
   return (
     <dialog {...dialog} className="dialog prompt" aria-labelledby="op-title">
       <form onSubmit={submit}>
         <h2 id="op-title">{title}</h2>
-        {d.kind === "delete" ? (
-          !toTrash && <p className="field-error">{t("ops.permanentWarning")}</p>
-        ) : (
-          <>
-            <label className="field">
-              <span>{t("ops.dest")}</span>
-              <input autoFocus value={dest} spellCheck={false} autoComplete="off" onChange={(e) => setDest(e.target.value)} onFocus={(e) => e.currentTarget.select()} />
-            </label>
-            <label className="field">
-              <span>{t("ops.ifExists")}</span>
-              <select value={conflict} onChange={(e) => setConflict(e.target.value as ConflictPolicy)}>
-                {POLICIES.map((p) => <option key={p} value={p}>{t(`opt.${p}`)}</option>)}
-              </select>
-            </label>
-          </>
-        )}
-        <div className="dialog-actions">
+        <label className="field">
+          <span>{t("ops.dest")}</span>
+          <input autoFocus value={dest} spellCheck={false} autoComplete="off" onChange={(e) => setDest(e.target.value)} onFocus={(e) => e.currentTarget.select()} />
+        </label>
+        <label className="field">
+          <span>{t("ops.ifExists")}</span>
+          <select value={conflict} onChange={(e) => setConflict(e.target.value as ConflictPolicy)}>
+            {POLICIES.map((p) => <option key={p} value={p}>{t(`opt.${p}`)}</option>)}
+          </select>
+        </label>
+        <div className="dialog-actions" onKeyDown={onArrowKeys}>
           <button type="button" className="btn" onClick={closeOpDialog}>{t("common.cancel")}</button>
-          <button type="submit" className={`btn primary${d.kind === "delete" && !toTrash ? " danger" : ""}`} autoFocus={d.kind === "delete"}>
-            {t(d.kind === "delete" ? "cmd.dux.ops.delete" : d.kind === "copy" ? "cmd.dux.ops.copy" : "ops.move")}
+          <button type="submit" className="btn primary">
+            {t(d.kind === "copy" ? "cmd.dux.ops.copy" : "ops.move")}
           </button>
         </div>
       </form>
