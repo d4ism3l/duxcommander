@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS } from "./defaults";
-import type { Backend, Category, EntryDto, ListOptions, ListingInfo, OpProgress, Settings } from "./ipc";
+import type { Backend, Category, DupBatch, EntryDto, ListOptions, ListingInfo, OpProgress, Settings } from "./ipc";
 
 /** Backend simulado para trabajar la interfaz en el navegador. No toca el disco. */
 
@@ -287,6 +287,32 @@ export const mockBackend: Backend = {
         mockJobs.delete(id);
       }
     }, 120);
+    return id;
+  },
+  async dupesStart(query, onBatch) {
+    const id = ++nextId;
+    const state = { paused: false, cancelled: false };
+    mockJobs.set(id, state);
+    const files = generate(query.root).filter((e) => !e.dir && e.size >= (query.min_size ?? 0)).slice(0, 18);
+    const steps: DupBatch["phase"][] = ["scanning", "partial", "full"];
+    let step = 0;
+    const timer = setInterval(() => {
+      const done = step >= steps.length || state.cancelled;
+      const base = { files_scanned: 120 * (step + 1), candidates: 40 - step * 10, bytes_hashed: step * 4_000_000, bytes_total: 12_000_000, current: `${query.root}/sub${step}`, errors: 0, truncated: false };
+      if (!done) {
+        onBatch({ ...base, phase: steps[step], groups: [], done: false, cancelled: false });
+        step++;
+        return;
+      }
+      const groups = state.cancelled ? [] : [0, 1, 2, 3, 4, 5].map((g) => {
+        const e = files[g * 3];
+        const n = 2 + (g % 3);
+        return { size: e?.size ?? 1000, files: Array.from({ length: n }, (_, k) => `${query.root}/${["fotos", "copia", "viejo", "backup"][k]}/${e ? fullName(e) : "x.bin"}`) };
+      });
+      onBatch({ ...base, phase: state.cancelled ? "cancelled" : "done", groups, done: true, cancelled: state.cancelled, candidates: groups.reduce((n, g) => n + g.files.length, 0) });
+      clearInterval(timer);
+      mockJobs.delete(id);
+    }, 300);
     return id;
   },
   async searchCancel(id) {
@@ -786,6 +812,7 @@ export const mockBackend: Backend = {
           buttons: saved.buttons ?? [],
           user_menu: saved.user_menu ?? [],
           rename_presets: saved.rename_presets ?? [],
+          searches: saved.searches ?? [],
           session: { ...base.session, ...saved.session },
         };
       }

@@ -96,5 +96,6 @@ export const DEFAULT_SETTINGS: Settings = {
   buttons: [],
   user_menu: [],
   rename_presets: [],
+  searches: [],
   session: { left: [], right: [], left_active: 0, right_active: 0, left_groups: [], right_groups: [] },
 };

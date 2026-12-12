@@ -38,6 +38,8 @@ pub struct Settings {
     pub user_menu: Vec<UserItem>,
     /// Configuraciones guardadas del renombrado múltiple.
     pub rename_presets: Vec<RenamePreset>,
+    /// Búsquedas guardadas del diálogo de búsqueda.
+    pub searches: Vec<SavedSearch>,
     pub session: Session,
 }
 
@@ -147,6 +149,48 @@ pub struct ViewMode {
     pub mask: String,
     /// Nombre del juego de columnas.
     pub set: String,
+}
+
+/// Búsqueda guardada: los campos y opciones del diálogo de búsqueda.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SavedSearch {
+    pub name: String,
+    /// Carpeta donde buscar; vacía = la del panel activo al cargarla.
+    pub root: String,
+    pub mask: String,
+    pub mask_regex: bool,
+    pub text: String,
+    pub text_regex: bool,
+    pub text_case: bool,
+    pub whole_word: bool,
+    pub invert: bool,
+    pub depth: Option<u32>,
+    pub hidden: bool,
+    pub kind: String,
+    pub dupes: bool,
+    pub min_size: Option<u64>,
+}
+
+impl Default for SavedSearch {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            root: String::new(),
+            mask: String::new(),
+            mask_regex: false,
+            text: String::new(),
+            text_regex: false,
+            text_case: false,
+            whole_word: false,
+            invert: false,
+            depth: None,
+            hidden: false,
+            kind: "both".into(),
+            dupes: false,
+            min_size: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -341,6 +385,7 @@ impl Default for Settings {
             buttons: Vec::new(),
             user_menu: Vec::new(),
             rename_presets: Vec::new(),
+            searches: Vec::new(),
             session: Session::default(),
         }
     }
@@ -567,6 +612,22 @@ impl Settings {
             r.counter_digits = r.counter_digits.clamp(1, 20);
             !r.name.is_empty() && names.insert(r.name.to_lowercase())
         });
+        self.searches.truncate(100);
+        let mut names = std::collections::HashSet::new();
+        self.searches.retain_mut(|q| {
+            q.name = q.name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+            for text in [&mut q.mask, &mut q.text] {
+                if text.len() > 1000 || text.chars().any(char::is_control) {
+                    text.clear();
+                }
+            }
+            if q.root.len() > 4096 || q.root.chars().any(char::is_control) {
+                q.root.clear();
+            }
+            one_of(&mut q.kind, &["both", "files", "dirs"], "both");
+            q.depth = q.depth.map(|d| d.min(64));
+            !q.name.is_empty() && names.insert(q.name.to_lowercase())
+        });
         let s = &mut self.session;
         for (tabs, groups) in [(&mut s.left, &mut s.left_groups), (&mut s.right, &mut s.right_groups)] {
             groups.resize(tabs.len(), String::new());
@@ -769,6 +830,20 @@ case = "raro"
 [[rename_presets]]
 name = "fotos"
 
+[[searches]]
+name = "  Fotos grandes  "
+mask = "*.jpg"
+kind = "todo"
+depth = 900
+dupes = true
+
+[[searches]]
+name = "fotos grandes"
+
+[[searches]]
+name = "mala"
+text = "a\u0007b"
+
 [[user_menu]]
 title = "malo"
 program = "a\nb"
@@ -797,6 +872,9 @@ program = "a\nb"
         assert_eq!((s.rename_presets[0].counter_digits, s.rename_presets[0].case.as_str(), s.rename_presets[0].ext_template.as_str()), (20, "unchanged", "[E]"));
         assert!(s.keys.contains_key("dux.tab.new"));
         assert!(s.interface.menu_bar);
+        assert_eq!(s.searches.len(), 2, "nombre repetido sin distinguir mayúsculas");
+        assert_eq!((s.searches[0].name.as_str(), s.searches[0].kind.as_str(), s.searches[0].depth, s.searches[0].dupes), ("Fotos grandes", "both", Some(64), true));
+        assert_eq!((s.searches[1].name.as_str(), s.searches[1].text.as_str()), ("mala", ""), "texto con caracteres de control se vacía");
         assert_eq!(s.syncs.len(), 1, "sin las dos carpetas no se guarda");
         assert_eq!((s.syncs[0].name.as_str(), s.syncs[0].mode.as_str()), ("Fotos", "left_to_right"));
         assert!(s.syncs[0].by_content && s.syncs[0].recursive);

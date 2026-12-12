@@ -802,6 +802,10 @@ fn los_duplicados_respetan_tamano_profundidad_ocultos_y_tope_de_ficheros() {
     assert_eq!(group_names(&with(DupOptions::default())), [["c", "a", "b"]]);
     assert_eq!(group_names(&with(DupOptions { include_hidden: false, ..DupOptions::default() })), [["a", "b"]]);
     assert!(with(DupOptions { max_depth: Some(0), ..DupOptions::default() }).groups.is_empty());
+    let mask = |text: &str| Some(NameMask::parse(text, false).unwrap());
+    assert_eq!(group_names(&with(DupOptions { name: mask("a;c"), ..DupOptions::default() })), [["c", "a"]]);
+    assert_eq!(group_names(&with(DupOptions { name: mask("* | .oculta/"), ..DupOptions::default() })), [["a", "b"]]);
+    assert!(with(DupOptions { name: mask("*.zz"), ..DupOptions::default() }).groups.is_empty());
     assert!(with(DupOptions { min_size: 6, ..DupOptions::default() }).groups.is_empty());
     assert!(with(DupOptions { max_size: Some(4), ..DupOptions::default() }).groups.is_empty());
     assert!(with(DupOptions { max_files: 1, ..DupOptions::default() }).truncated);

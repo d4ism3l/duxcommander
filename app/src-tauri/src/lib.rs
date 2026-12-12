@@ -760,6 +760,16 @@ fn dux_search_start(
 }
 
 #[tauri::command]
+fn dux_dupes_start(
+    searches: State<'_, Arc<search::Searches>>,
+    query: search::DupesDto,
+    on_batch: tauri::ipc::Channel<search::DupBatchDto>,
+) -> Result<u64, String> {
+    let (root, options) = search::build_dupes(query)?;
+    Ok(searches.start_dupes(root, options, on_batch))
+}
+
+#[tauri::command]
 fn dux_search_cancel(searches: State<'_, Arc<search::Searches>>, id: u64) {
     searches.cancel(id);
 }
@@ -1138,6 +1148,7 @@ pub fn run() {
             dux_rename,
             dux_search_start,
             dux_search_cancel,
+            dux_dupes_start,
             dux_view_open,
             dux_view_lines,
             dux_view_hex,

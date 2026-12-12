@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::{ItemError, MAX_ERRORS, io_code, is_hidden, worker_count};
+use crate::{ItemError, MAX_ERRORS, NameMask, io_code, is_hidden, worker_count};
 
 /// Bytes del comienzo del fichero que cubre el hash parcial.
 pub const PARTIAL_BYTES: u64 = 16 * 1024;
@@ -36,6 +36,9 @@ pub struct DupOptions {
     /// sale con `truncated`.
     pub max_files: usize,
     pub threads: Option<usize>,
+    /// Solo los ficheros cuyo nombre acepta la máscara; sus exclusiones de carpetas evitan
+    /// entrar en ellas.
+    pub name: Option<NameMask>,
 }
 
 impl Default for DupOptions {
@@ -48,6 +51,7 @@ impl Default for DupOptions {
             max_depth: None,
             max_files: 5_000_000,
             threads: None,
+            name: None,
         }
     }
 }
@@ -195,7 +199,11 @@ impl Run<'_> {
                 if !self.options.include_hidden && is_hidden(&item.file_name().to_string_lossy(), Some(&meta)) {
                     continue;
                 }
+                let name = item.file_name().to_string_lossy().into_owned();
                 if file_type.is_dir() {
+                    if self.options.name.as_ref().is_some_and(|m| m.excludes_dir(&name)) {
+                        continue;
+                    }
                     if self.options.max_depth.is_none_or(|max| depth < max) {
                         stack.push((path, depth + 1));
                     }
@@ -203,6 +211,9 @@ impl Run<'_> {
                 }
                 self.report.files_scanned += 1;
                 self.progress.files_scanned += 1;
+                if self.options.name.as_ref().is_some_and(|m| !m.matches(&name)) {
+                    continue;
+                }
                 let size = meta.len();
                 let wanted = (size > 0 || self.options.include_empty)
                     && size >= self.options.min_size

@@ -1,18 +1,30 @@
 import { useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Search as SearchIcon, Square } from "lucide-react";
+import { Copy, Save, Search as SearchIcon, Square, Trash2 } from "lucide-react";
 
 import { errorText } from "../errors";
 import { baseName, formatDate, formatSize, safeName } from "../format";
-import { api, type SearchBatch, type SearchMatch, type SearchQuery } from "../ipc";
+import { api, type DupBatch, type DupGroup, type SavedSearch, type SearchBatch, type SearchMatch, type SearchQuery } from "../ipc";
 import { activeTab, navigate, usePanels } from "../store/panels";
-import { localeOf, useSettings, useT } from "../store/settings";
-import { useUi } from "../store/ui";
+import { localeOf, updateSettings, useSettings, useT } from "../store/settings";
+import { toast, useUi } from "../store/ui";
 import { useDialog } from "./Chrome";
 
 type Stats = Omit<SearchBatch, "matches">;
+type DupStats = Omit<DupBatch, "groups">;
+
+/** Fila de resultados de duplicados: cabecera de grupo o uno de sus ficheros. */
+export type DupRow = { kind: "group"; group: number; size: number; count: number } | { kind: "file"; group: number; size: number; path: string };
+
+/** Campos del formulario que se guardan con una búsqueda. */
+export type SearchForm = Omit<SavedSearch, "name">;
 
 const ROW_H = 26;
+
+export const EMPTY_FORM: SearchForm = {
+  root: "", mask: "", mask_regex: false, text: "", text_regex: false, text_case: false, whole_word: false,
+  invert: false, depth: null, hidden: false, kind: "both", dupes: false, min_size: null,
+};
 
 function parentOf(path: string): string {
   const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
@@ -21,30 +33,40 @@ function parentOf(path: string): string {
   return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
 }
 
+/** Aplana los grupos de duplicados en filas: una cabecera por grupo seguida de sus ficheros. */
+export function flattenGroups(groups: DupGroup[]): DupRow[] {
+  const rows: DupRow[] = [];
+  groups.forEach((g, group) => {
+    rows.push({ kind: "group", group, size: g.size, count: g.files.length });
+    for (const path of g.files) rows.push({ kind: "file", group, size: g.size, path });
+  });
+  return rows;
+}
+
+/** Bytes que se liberarían dejando una sola copia de cada grupo. */
+export function wastedBytes(groups: DupGroup[]): number {
+  return groups.reduce((n, g) => n + g.size * Math.max(0, g.files.length - 1), 0);
+}
+
 export function SearchDialog() {
   const t = useT();
   const open = useUi((s) => s.searchOpen);
   const settings = useSettings((s) => s.settings);
+  const saved = settings.searches;
   const locale = localeOf(settings);
-  const [name, setName] = useState("");
-  const [root, setRoot] = useState("");
-  const [text, setText] = useState("");
-  const [nameRegex, setNameRegex] = useState(false);
-  const [textRegex, setTextRegex] = useState(false);
-  const [textCase, setTextCase] = useState(false);
-  const [word, setWord] = useState(false);
-  const [invert, setInvert] = useState(false);
-  const [depth, setDepth] = useState("all");
-  const [hidden, setHidden] = useState(false);
-  const [kind, setKind] = useState<SearchQuery["kind"]>("both");
+  const [form, setForm] = useState<SearchForm>(EMPTY_FORM);
+  const [chosen, setChosen] = useState("");
   const [results, setResults] = useState<SearchMatch[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
+  const [groups, setGroups] = useState<DupGroup[]>([]);
+  const [dupStats, setDupStats] = useState<DupStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
   const running = useRef<number | null>(null);
   const run = useRef(0);
   const [busy, setBusy] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+  const set = <K extends keyof SearchForm>(key: K, value: SearchForm[K]) => setForm((f) => ({ ...f, [key]: value }));
 
   const stop = () => {
     if (running.current != null) void api.searchCancel(running.current);
@@ -56,46 +78,70 @@ export function SearchDialog() {
   };
   const dialog = useDialog(open, close);
 
-  useEffect(() => {
-    if (!open) return;
-    setRoot(activeTab(usePanels.getState().activeSide).path);
+  const clearResults = () => {
     setResults([]);
     setStats(null);
+    setGroups([]);
+    setDupStats(null);
     setError(null);
-    if (/^(sftp|ftps?):\/\//.test(root.trim())) {
-      setError("remote_unsupported");
-      return;
-    }
+    setCursor(0);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    setForm((f) => ({ ...f, root: activeTab(usePanels.getState().activeSide).path }));
+    clearResults();
     setBusy(false);
   }, [open]);
 
-  const virtualizer = useVirtualizer({ count: results.length, getScrollElement: () => scroller.current, estimateSize: () => ROW_H, overscan: 10 });
+  const dupRows = form.dupes || dupStats ? flattenGroups(groups) : [];
+  const showingDupes = dupStats != null;
+  const count = showingDupes ? dupRows.length : results.length;
+  const virtualizer = useVirtualizer({ count, getScrollElement: () => scroller.current, estimateSize: () => ROW_H, overscan: 10 });
 
   const start = async (e: React.FormEvent) => {
     e.preventDefault();
     stop();
     const mine = ++run.current;
-    setResults([]);
-    setStats(null);
-    setError(null);
-    setCursor(0);
+    clearResults();
+    const root = form.root.trim();
+    if (/^(sftp|ftps?):\/\//.test(root)) {
+      setError("remote_unsupported");
+      return;
+    }
     setBusy(true);
-    const query: SearchQuery = {
-      root: root.trim(), name: name.trim(), name_regex: nameRegex, case_sensitive: false,
-      max_depth: depth === "all" ? null : Number(depth), include_hidden: hidden, kind: text ? "files" : kind,
-      min_size: null, max_size: null, modified_from_ms: null, modified_to_ms: null,
-      text, text_regex: textRegex, text_case_sensitive: textCase, whole_word: word, text_invert: invert,
+    const finish = () => {
+      running.current = null;
+      setBusy(false);
     };
     try {
+      if (form.dupes) {
+        running.current = await api.dupesStart(
+          { root, name: form.mask.trim(), include_hidden: form.hidden, max_depth: form.depth, min_size: form.min_size == null ? null : form.min_size * 1024 },
+          (batch) => {
+            if (run.current !== mine) return;
+            const { groups: found, ...rest } = batch;
+            setDupStats(rest);
+            if (batch.done) {
+              setGroups(found);
+              finish();
+            }
+          },
+        );
+        return;
+      }
+      const query: SearchQuery = {
+        root, name: form.mask.trim(), name_regex: form.mask_regex, case_sensitive: false,
+        max_depth: form.depth, include_hidden: form.hidden, kind: form.text ? "files" : form.kind,
+        min_size: null, max_size: null, modified_from_ms: null, modified_to_ms: null,
+        text: form.text, text_regex: form.text_regex, text_case_sensitive: form.text_case, whole_word: form.whole_word, text_invert: form.invert,
+      };
       running.current = await api.searchStart(query, (batch) => {
         if (run.current !== mine) return;
         const { matches, ...rest } = batch;
         if (matches.length) setResults((r) => r.concat(matches));
         setStats(rest);
-        if (batch.done) {
-          running.current = null;
-          setBusy(false);
-        }
+        if (batch.done) finish();
       });
     } catch (err) {
       setError(String(err));
@@ -103,15 +149,79 @@ export function SearchDialog() {
     }
   };
 
-  const goTo = (m: SearchMatch | undefined) => {
-    if (!m) return;
+  const goTo = (path: string | undefined, dir = false) => {
+    if (!path) return;
     const side = usePanels.getState().activeSide;
     close();
-    void navigate(side, activeTab(side).key, { path: m.dir ? m.path : parentOf(m.path) }, m.dir ? {} : { focusName: baseName(m.path) });
+    void navigate(side, activeTab(side).key, { path: dir ? path : parentOf(path) }, dir ? {} : { focusName: baseName(path) });
+  };
+  const goToCursor = () => {
+    if (showingDupes) {
+      const row = dupRows[cursor];
+      if (row?.kind === "file") goTo(row.path);
+    } else {
+      const m = results[cursor];
+      if (m) goTo(m.path, m.dir);
+    }
+  };
+  const cursorIsFile = showingDupes ? dupRows[cursor]?.kind === "file" : results[cursor] != null;
+
+  const loadSaved = (name: string) => {
+    setChosen(name);
+    const q = saved.find((x) => x.name === name);
+    if (!q) return;
+    const { name: _name, ...rest } = q;
+    setForm({ ...EMPTY_FORM, ...rest, root: rest.root || form.root });
+    clearResults();
+  };
+  const saveCurrent = () => {
+    useUi.setState({
+      prompt: {
+        title: t("search.saved.saveTitle"),
+        label: t("search.saved.name"),
+        initial: chosen,
+        submit: async (value) => {
+          const name = value.trim();
+          if (!name) return "search_no_name";
+          updateSettings((d) => {
+            const next: SavedSearch = { ...form, name };
+            const i = d.searches.findIndex((x) => x.name.toLowerCase() === name.toLowerCase());
+            if (i >= 0) d.searches[i] = next;
+            else d.searches.push(next);
+          });
+          setChosen(name);
+          toast(t("search.saved.saved", { name: safeName(name) }));
+          return null;
+        },
+      },
+    });
+  };
+  const deleteSaved = () => {
+    if (!chosen) return;
+    updateSettings((d) => {
+      d.searches = d.searches.filter((x) => x.name !== chosen);
+    });
+    setChosen("");
+  };
+  const copyList = () => {
+    const text = showingDupes ? groups.map((g) => g.files.join("\n")).join("\n\n") : results.map((m) => m.path).join("\n");
+    void navigator.clipboard?.writeText(text).then(() => toast(t("search.copied", { count: showingDupes ? groups.reduce((n, g) => n + g.files.length, 0) : results.length })));
   };
 
   let status = "";
-  if (stats) {
+  if (dupStats) {
+    const files = groups.reduce((n, g) => n + g.files.length, 0);
+    const vars = {
+      files: dupStats.phase === "done" ? files : dupStats.files_scanned,
+      current: dupStats.current,
+      candidates: dupStats.candidates,
+      percent: dupStats.bytes_total ? Math.floor((dupStats.bytes_hashed / dupStats.bytes_total) * 100) : 0,
+      groups: groups.length,
+      wasted: formatSize(wastedBytes(groups), "short", locale),
+    };
+    status = dupStats.truncated && dupStats.done ? t("search.dupes.truncated", vars) : t(`search.dupes.${dupStats.phase}`, vars);
+    if (dupStats.done && dupStats.errors) status += ` · ${t("search.status.errors", { errors: dupStats.errors })}`;
+  } else if (stats) {
     const vars = { count: results.length, files: stats.files_scanned, dirs: stats.dirs_scanned, current: stats.current };
     status = !stats.done ? t("search.status.running", vars)
       : stats.truncated ? t("search.status.truncated", vars)
@@ -119,49 +229,69 @@ export function SearchDialog() {
       : t("search.status.done", vars);
     if (stats.done && stats.errors) status += ` · ${t("search.status.errors", { errors: stats.errors })}`;
   }
+  const empty = showingDupes ? dupStats.done && !dupStats.cancelled && groups.length === 0 : stats?.done && results.length === 0;
 
   return (
     <dialog {...dialog} className="dialog search" aria-labelledby="search-title">
       {open && (
         <form onSubmit={start} className="search-layout">
-          <h2 id="search-title">{t("search.title")}</h2>
+          <div className="search-head">
+            <h2 id="search-title">{t("search.title")}</h2>
+            <span className="tool-spacer" />
+            <select className="search-saved" value={chosen} aria-label={t("search.saved.label")} onChange={(e) => loadSaved(e.target.value)}>
+              <option value="">{saved.length ? t("search.saved.pick") : t("search.saved.none")}</option>
+              {saved.map((q) => <option key={q.name} value={q.name}>{q.name}</option>)}
+            </select>
+            <button type="button" className="btn ghost" title={t("search.saved.save")} aria-label={t("search.saved.save")} onClick={saveCurrent}><Save size={15} aria-hidden /></button>
+            <button type="button" className="btn ghost" title={t("search.saved.delete")} aria-label={t("search.saved.delete")} disabled={!chosen} onClick={deleteSaved}><Trash2 size={15} aria-hidden /></button>
+          </div>
           <div className="search-grid">
             <label className="field">
               <span>{t("search.name")}</span>
-              <input autoFocus value={name} placeholder={t("search.name.hint")} spellCheck={false} autoComplete="off" onChange={(e) => setName(e.target.value)} />
+              <input autoFocus value={form.mask} placeholder={t("search.name.hint")} spellCheck={false} autoComplete="off" onChange={(e) => set("mask", e.target.value)} />
             </label>
             <label className="field">
               <span>{t("search.in")}</span>
-              <input value={root} spellCheck={false} autoComplete="off" onChange={(e) => setRoot(e.target.value)} />
+              <input value={form.root} spellCheck={false} autoComplete="off" onChange={(e) => set("root", e.target.value)} />
             </label>
-            <label className="field wide">
-              <span>{t("search.text")}</span>
-              <input value={text} spellCheck={false} autoComplete="off" onChange={(e) => setText(e.target.value)} />
-            </label>
+            {form.dupes ? (
+              <label className="field">
+                <span>{t("search.minSize")}</span>
+                <input type="number" min={0} value={form.min_size ?? ""} onChange={(e) => set("min_size", e.target.value === "" ? null : Math.max(0, Math.floor(Number(e.target.value))))} />
+              </label>
+            ) : (
+              <label className="field wide">
+                <span>{t("search.text")}</span>
+                <input value={form.text} spellCheck={false} autoComplete="off" onChange={(e) => set("text", e.target.value)} />
+              </label>
+            )}
           </div>
           <div className="search-options">
-            <label><input type="checkbox" checked={nameRegex} onChange={(e) => setNameRegex(e.target.checked)} /> {t("search.regex")} ({t("col.name").toLowerCase()})</label>
-            <label><input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} /> {t("search.hidden")}</label>
+            <label><input type="checkbox" checked={form.dupes} onChange={(e) => set("dupes", e.target.checked)} /> {t("search.dupes")}</label>
+            {!form.dupes && <label><input type="checkbox" checked={form.mask_regex} onChange={(e) => set("mask_regex", e.target.checked)} /> {t("search.regex")} ({t("col.name").toLowerCase()})</label>}
+            <label><input type="checkbox" checked={form.hidden} onChange={(e) => set("hidden", e.target.checked)} /> {t("search.hidden")}</label>
             <label>
               {t("search.subdirs")}{" "}
-              <select value={depth} onChange={(e) => setDepth(e.target.value)}>
+              <select value={form.depth == null ? "all" : String(form.depth)} onChange={(e) => set("depth", e.target.value === "all" ? null : Number(e.target.value))}>
                 <option value="all">{t("search.depth.all")}</option>
                 <option value="0">{t("search.depth.none")}</option>
                 {[1, 2, 3, 5].map((n) => <option key={n} value={n}>{t("search.depth.n", { n })}</option>)}
               </select>
             </label>
-            <label>
-              {t("search.kind")}{" "}
-              <select value={kind} disabled={!!text} onChange={(e) => setKind(e.target.value as SearchQuery["kind"])}>
-                {(["both", "files", "dirs"] as const).map((k) => <option key={k} value={k}>{t(`opt.${k}`)}</option>)}
-              </select>
-            </label>
-            {text && (
+            {!form.dupes && (
+              <label>
+                {t("search.kind")}{" "}
+                <select value={form.kind} disabled={!!form.text} onChange={(e) => set("kind", e.target.value as SearchQuery["kind"])}>
+                  {(["both", "files", "dirs"] as const).map((k) => <option key={k} value={k}>{t(`opt.${k}`)}</option>)}
+                </select>
+              </label>
+            )}
+            {!form.dupes && form.text && (
               <>
-                <label><input type="checkbox" checked={textRegex} onChange={(e) => setTextRegex(e.target.checked)} /> {t("search.regex")}</label>
-                <label><input type="checkbox" checked={textCase} onChange={(e) => setTextCase(e.target.checked)} /> {t("search.case")}</label>
-                <label><input type="checkbox" checked={word} onChange={(e) => setWord(e.target.checked)} /> {t("search.word")}</label>
-                <label><input type="checkbox" checked={invert} onChange={(e) => setInvert(e.target.checked)} /> {t("search.invert")}</label>
+                <label><input type="checkbox" checked={form.text_regex} onChange={(e) => set("text_regex", e.target.checked)} /> {t("search.regex")}</label>
+                <label><input type="checkbox" checked={form.text_case} onChange={(e) => set("text_case", e.target.checked)} /> {t("search.case")}</label>
+                <label><input type="checkbox" checked={form.whole_word} onChange={(e) => set("whole_word", e.target.checked)} /> {t("search.word")}</label>
+                <label><input type="checkbox" checked={form.invert} onChange={(e) => set("invert", e.target.checked)} /> {t("search.invert")}</label>
               </>
             )}
             <span className="tool-spacer" />
@@ -180,34 +310,54 @@ export function SearchDialog() {
             onKeyDown={(e) => {
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
-                const next = Math.max(0, Math.min(results.length - 1, cursor + (e.key === "ArrowDown" ? 1 : -1)));
+                const next = Math.max(0, Math.min(count - 1, cursor + (e.key === "ArrowDown" ? 1 : -1)));
                 setCursor(next);
                 virtualizer.scrollToIndex(next);
               }
               if (e.key === "Enter") {
                 e.preventDefault();
-                goTo(results[cursor]);
+                goToCursor();
               }
             }}
           >
-            {stats?.done && results.length === 0 && <p className="muted search-empty">{t("search.empty")}</p>}
+            {empty && <p className="muted search-empty">{showingDupes ? t("search.dupes.empty") : t("search.empty")}</p>}
             <div className="file-list-sizer" style={{ height: virtualizer.getTotalSize() }}>
               {virtualizer.getVirtualItems().map((item) => {
+                const style = { height: ROW_H, transform: `translateY(${item.start}px)` };
+                const on = item.index === cursor;
+                if (showingDupes) {
+                  const row = dupRows[item.index];
+                  if (row.kind === "group") {
+                    return (
+                      <div key={item.key} role="option" aria-selected={on} className="search-row search-group" data-on={on || undefined} style={style} onMouseDown={() => setCursor(item.index)}>
+                        <span>{t("search.dupes.group", { count: row.count, size: formatSize(row.size, "short", locale) })}</span>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={item.key} role="option" aria-selected={on} className="search-row search-dup" data-on={on || undefined} style={style} onMouseDown={() => setCursor(item.index)} onDoubleClick={() => goTo(row.path)} title={safeName(row.path)}>
+                      <span className="search-path">{safeName(row.path)}</span>
+                      <span />
+                      <span className="muted search-size">{formatSize(row.size, "short", locale)}</span>
+                      <span />
+                    </div>
+                  );
+                }
                 const m = results[item.index];
                 return (
                   <div
                     key={item.key}
                     role="option"
-                    aria-selected={item.index === cursor}
+                    aria-selected={on}
                     className="search-row"
-                    data-on={item.index === cursor || undefined}
-                    style={{ height: ROW_H, transform: `translateY(${item.start}px)` }}
+                    data-on={on || undefined}
+                    style={style}
                     onMouseDown={() => setCursor(item.index)}
-                    onDoubleClick={() => goTo(m)}
+                    onDoubleClick={() => goTo(m.path, m.dir)}
                     title={safeName(m.path)}
                   >
                     <span className="search-path">{safeName(m.path)}</span>
-                    {m.line && <span className="search-line muted">{m.line[0]}: {m.line[1]}</span>}
+                    {m.line ? <span className="search-line muted">{m.line[0]}: {m.line[1]}</span> : <span />}
                     <span className="muted search-size">{m.dir ? t("size.dir") : formatSize(m.size, "short", locale)}</span>
                     <span className="muted search-date">{formatDate(m.mtime, "iso", locale)}</span>
                   </div>
@@ -217,7 +367,8 @@ export function SearchDialog() {
           </div>
           <div className="search-foot">
             <span className="muted search-status" aria-live="polite">{status}</span>
-            <button type="button" className="btn" disabled={!results[cursor]} onClick={() => goTo(results[cursor])}>{t("search.goto")}</button>
+            <button type="button" className="btn" disabled={count === 0 || busy} onClick={copyList}><Copy size={13} aria-hidden /> {t("search.copy")}</button>
+            <button type="button" className="btn" disabled={!cursorIsFile} onClick={goToCursor}>{t("search.goto")}</button>
             <button type="button" className="btn" onClick={close}>{t("common.close")}</button>
           </div>
         </form>

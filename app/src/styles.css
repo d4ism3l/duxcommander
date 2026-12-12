@@ -1943,6 +1943,36 @@ kbd {
   padding: 16px;
 }
 
+.search-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.search-head h2 {
+  margin: 0;
+}
+
+.search-saved {
+  height: 28px;
+  max-width: 260px;
+  background: var(--dux-panel);
+  border: 1px solid var(--dux-border);
+  border-radius: var(--dux-radius);
+}
+
+.search-row.search-group {
+  display: flex;
+  font-weight: 600;
+  color: var(--dux-text2);
+  background: var(--dux-card);
+  border-top: 1px solid var(--dux-divider);
+}
+
+.search-row.search-dup .search-path {
+  padding-left: 14px;
+}
+
 .search-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

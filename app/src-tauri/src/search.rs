@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dux_search::{ContentQuery, Event, KindFilter, NamePattern, Query};
+use dux_search::{ContentQuery, DupOptions, DupPhase, Event, KindFilter, NameMask, NamePattern, Query};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
@@ -92,7 +92,109 @@ pub fn build_query(dto: QueryDto) -> Result<Query, String> {
     Ok(query)
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct DupesDto {
+    pub root: String,
+    pub name: String,
+    pub include_hidden: bool,
+    pub max_depth: Option<u32>,
+    pub min_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DupGroupDto {
+    pub size: u64,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct DupBatchDto {
+    pub phase: &'static str,
+    pub files_scanned: u64,
+    pub candidates: u64,
+    pub bytes_hashed: u64,
+    pub bytes_total: u64,
+    pub current: String,
+    pub groups: Vec<DupGroupDto>,
+    pub errors: u64,
+    pub done: bool,
+    pub cancelled: bool,
+    pub truncated: bool,
+}
+
+fn phase_name(phase: DupPhase) -> &'static str {
+    match phase {
+        DupPhase::Scanning => "scanning",
+        DupPhase::PartialHash => "partial",
+        DupPhase::FullHash => "full",
+        DupPhase::Done => "done",
+        DupPhase::Cancelled => "cancelled",
+    }
+}
+
+pub fn build_dupes(dto: DupesDto) -> Result<(PathBuf, DupOptions), String> {
+    if dto.root.is_empty() {
+        return Err("no_roots".into());
+    }
+    let name = dto.name.trim();
+    let mask = if name.is_empty() { None } else { Some(NameMask::parse_search(name, false).map_err(|e| e.code().to_owned())?) };
+    let options = DupOptions {
+        include_hidden: dto.include_hidden,
+        max_depth: dto.max_depth,
+        min_size: dto.min_size.unwrap_or(0),
+        name: mask,
+        ..DupOptions::default()
+    };
+    Ok((PathBuf::from(dto.root), options))
+}
+
 impl Searches {
+    /// Busca ficheros de contenido idéntico; el progreso llega por lotes y los grupos en el último.
+    pub fn start_dupes(self: &Arc<Self>, root: PathBuf, options: DupOptions, on_batch: Channel<DupBatchDto>) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.running.lock().unwrap().insert(id, cancel.clone());
+        let searches = self.clone();
+        std::thread::spawn(move || {
+            let report = dux_search::find_duplicates(&[root], &options, &cancel, &mut |p| {
+                let _ = on_batch.send(DupBatchDto {
+                    phase: phase_name(p.phase),
+                    files_scanned: p.files_scanned,
+                    candidates: p.candidates,
+                    bytes_hashed: p.bytes_hashed,
+                    bytes_total: p.bytes_total,
+                    current: p.current.to_string_lossy().into_owned(),
+                    ..DupBatchDto::default()
+                });
+            });
+            searches.running.lock().unwrap().remove(&id);
+            let mut files = 0u64;
+            let mut truncated = report.truncated;
+            let mut groups = Vec::new();
+            for g in report.groups {
+                if files + g.files.len() as u64 > MAX_RESULTS {
+                    truncated = true;
+                    break;
+                }
+                files += g.files.len() as u64;
+                groups.push(DupGroupDto { size: g.size, files: g.files.iter().map(|f| f.to_string_lossy().into_owned()).collect() });
+            }
+            let _ = on_batch.send(DupBatchDto {
+                phase: if report.cancelled { "cancelled" } else { "done" },
+                files_scanned: report.files_scanned,
+                candidates: files,
+                groups,
+                errors: report.errors.len() as u64 + report.errors_dropped,
+                done: true,
+                cancelled: report.cancelled,
+                truncated,
+                ..DupBatchDto::default()
+            });
+        });
+        id
+    }
+
+
     pub fn start(self: &Arc<Self>, query: Query, on_batch: Channel<BatchDto>) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -168,6 +270,44 @@ mod tests {
         let bad = QueryDto { name: "([".into(), name_regex: true, ..dto("/tmp") };
         assert_eq!(build_query(bad).err(), Some("invalid_pattern".to_owned()));
         assert!(build_query(dto("/tmp")).is_ok());
+    }
+
+    #[test]
+    fn la_busqueda_de_duplicados_entrega_los_grupos_en_el_ultimo_lote() {
+        use std::sync::mpsc;
+        use tauri::ipc::InvokeResponseBody;
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("sub")).unwrap();
+        std::fs::write(tmp.path().join("a.jpg"), "misma foto").unwrap();
+        std::fs::write(tmp.path().join("sub/b.jpg"), "misma foto").unwrap();
+        std::fs::write(tmp.path().join("c.txt"), "misma foto").unwrap();
+        std::fs::write(tmp.path().join("d.jpg"), "otra").unwrap();
+
+        let (tx, rx) = mpsc::channel::<String>();
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(json) = body {
+                let _ = tx.send(json);
+            }
+            Ok(())
+        });
+        let dto = DupesDto { root: tmp.path().to_string_lossy().into_owned(), name: "*.jpg".into(), include_hidden: true, max_depth: None, min_size: None };
+        let (root, options) = build_dupes(dto).unwrap();
+        Arc::new(Searches::default()).start_dupes(root, options, channel);
+        loop {
+            let batch: serde_json::Value = serde_json::from_str(&rx.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
+            if batch["done"] == true {
+                let groups = batch["groups"].as_array().unwrap();
+                assert_eq!(groups.len(), 1);
+                let files: Vec<&str> = groups[0]["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+                assert_eq!(files.len(), 2);
+                assert!(files[0].ends_with("a.jpg") && files[1].ends_with("b.jpg"));
+                assert_eq!(batch["phase"], "done");
+                break;
+            }
+        }
+        let bad = DupesDto { root: String::new(), name: String::new(), include_hidden: true, max_depth: None, min_size: None };
+        assert_eq!(build_dupes(bad).err(), Some("no_roots".to_owned()));
     }
 
     #[test]

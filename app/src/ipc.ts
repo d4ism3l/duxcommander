@@ -336,6 +336,7 @@ export interface Settings {
   buttons: UserItem[];
   user_menu: UserItem[];
   rename_presets: RenamePreset[];
+  searches: SavedSearch[];
   session: {
     left: string[];
     right: string[];
@@ -531,6 +532,51 @@ export interface SearchQuery {
   text_invert: boolean;
 }
 
+/** Búsqueda guardada: campos y opciones del diálogo de búsqueda. */
+export interface SavedSearch {
+  name: string;
+  root: string;
+  mask: string;
+  mask_regex: boolean;
+  text: string;
+  text_regex: boolean;
+  text_case: boolean;
+  whole_word: boolean;
+  invert: boolean;
+  depth: number | null;
+  hidden: boolean;
+  kind: "both" | "files" | "dirs";
+  dupes: boolean;
+  min_size: number | null;
+}
+
+export interface DupesQuery {
+  root: string;
+  name: string;
+  include_hidden: boolean;
+  max_depth: number | null;
+  min_size: number | null;
+}
+
+export interface DupGroup {
+  size: number;
+  files: string[];
+}
+
+export interface DupBatch {
+  phase: "scanning" | "partial" | "full" | "done" | "cancelled";
+  files_scanned: number;
+  candidates: number;
+  bytes_hashed: number;
+  bytes_total: number;
+  current: string;
+  groups: DupGroup[];
+  errors: number;
+  done: boolean;
+  cancelled: boolean;
+  truncated: boolean;
+}
+
 export interface SearchMatch {
   path: string;
   dir: boolean;
@@ -629,6 +675,7 @@ export interface Backend {
   selectionLoad(id: number, path: string): Promise<number[]>;
   searchStart(query: SearchQuery, onBatch: (b: SearchBatch) => void): Promise<number>;
   searchCancel(id: number): Promise<void>;
+  dupesStart(query: DupesQuery, onBatch: (b: DupBatch) => void): Promise<number>;
   viewOpen(id: number, index: number, encoding?: string): Promise<ViewInfo>;
   viewLines(id: number, first: number, count: number): Promise<ViewLines>;
   viewHex(id: number, offset: number, len: number): Promise<HexRow[]>;
@@ -726,6 +773,11 @@ const tauriBackend: Backend = {
     return invoke("dux_search_start", { query, onBatch: channel });
   },
   searchCancel: (id) => invoke("dux_search_cancel", { id }),
+  dupesStart: (query, onBatch) => {
+    const channel = new Channel<DupBatch>();
+    channel.onmessage = onBatch;
+    return invoke("dux_dupes_start", { query, onBatch: channel });
+  },
   viewOpen: (id, index, encoding) => invoke("dux_view_open", { id, index, encoding: encoding ?? null }),
   viewLines: (id, first, count) => invoke("dux_view_lines", { id, first, count }),
   viewHex: (id, offset, len) => invoke("dux_view_hex", { id, offset, len }),
@@ -855,6 +907,7 @@ export const api: Backend = {
   selectionLoad: (...a) => backend.selectionLoad(...a),
   searchStart: (...a) => backend.searchStart(...a),
   searchCancel: (...a) => backend.searchCancel(...a),
+  dupesStart: (...a) => backend.dupesStart(...a),
   viewOpen: (...a) => backend.viewOpen(...a),
   viewLines: (...a) => backend.viewLines(...a),
   viewHex: (...a) => backend.viewHex(...a),
