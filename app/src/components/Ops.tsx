@@ -8,6 +8,8 @@ import { answerConflict, closeOpDialog, controlJob, discardPending, dismissJob, 
 import { activeTab, getEntry } from "../store/panels";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useDialog } from "./Chrome";
+import type { QueueProbe } from "../features/queue/api";
+import { dialogTarget, enqueue, probe } from "../features/queue/store";
 
 const POLICIES: ConflictPolicy[] = ["ask", "skip", "overwrite", "overwrite_older", "keep_both"];
 const ICONS = { copy: Copy, move: FolderInput, delete: Trash2, pack: Package, unpack: PackageOpen, undo: Undo2, redo: Redo2, resume: Play };
@@ -99,6 +101,7 @@ export function OpDialog() {
   const behavior = useSettings((s) => s.settings.behavior);
   const [dest, setDest] = useState("");
   const [conflict, setConflict] = useState<ConflictPolicy>("skip");
+  const [queue, setQueue] = useState<QueueProbe | null>(null);
   const dialog = useDialog(d != null, closeOpDialog);
 
   useEffect(() => {
@@ -106,6 +109,19 @@ export function OpDialog() {
     setDest(d.dest);
     setConflict(behavior.default_conflict);
   }, [d, behavior.default_conflict]);
+
+  useEffect(() => {
+    setQueue(null);
+    if (!d || d.kind === "delete" || !dest.trim()) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      probe(dialogTarget(d, dest.trim())).then((p) => live && setQueue(p), () => undefined);
+    }, 200);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [d, dest]);
 
   if (!d) return <dialog {...dialog} className="dialog" />;
   const toTrash = d.kind === "delete" && !d.permanent && behavior.delete_to_trash;
@@ -125,8 +141,27 @@ export function OpDialog() {
     void startJob(d, dest.trim(), conflict, false);
   };
 
+  const toQueue = () => {
+    const target = dest.trim();
+    if (!target) return;
+    if (queue?.direct) {
+      void startJob(d, target, conflict, false);
+      return;
+    }
+    closeOpDialog();
+    void enqueue(dialogTarget(d, target), d.indices, conflict);
+  };
+
+  const hint = !queue ? "" : queue.direct ? t(`queue.direct.${queue.direct}`) : queue.job != null ? t("queue.willAppend", { label: queue.label, n: queue.batches + 1 }) : t("queue.willCreate", { label: queue.label });
+
   return (
-    <dialog {...dialog} className="dialog prompt" aria-labelledby="op-title">
+    <dialog {...dialog} className="dialog prompt" aria-labelledby="op-title" onKeyDown={(e) => {
+      if (e.key === "F2" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        toQueue();
+      }
+    }}>
       <form onSubmit={submit}>
         <h2 id="op-title">{title}</h2>
         <label className="field">
@@ -139,8 +174,12 @@ export function OpDialog() {
             {POLICIES.map((p) => <option key={p} value={p}>{t(`opt.${p}`)}</option>)}
           </select>
         </label>
+        <p className="muted q-hint-line" aria-live="polite">{hint}</p>
         <div className="dialog-actions" onKeyDown={onArrowKeys}>
           <button type="button" className="btn" onClick={closeOpDialog}>{t("common.cancel")}</button>
+          <button type="button" className="btn" onClick={toQueue} title={hint}>
+            {t("queue.toQueue")} <kbd>F2</kbd>
+          </button>
           <button type="submit" className="btn primary">
             {t(d.kind === "copy" ? "cmd.dux.ops.copy" : "ops.move")}
           </button>

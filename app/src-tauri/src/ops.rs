@@ -194,7 +194,7 @@ pub enum OpKind {
     Delete,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictDto {
     Skip,
@@ -474,6 +474,25 @@ impl Jobs {
 
     pub fn set_limit(&self, max_jobs: usize) {
         self.gate.set_limit(max_jobs);
+    }
+
+    /// Identificador nuevo, del mismo contador que los trabajos, para turnos de la cola.
+    pub fn new_id(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Espera turno en la misma cola que los demás trabajos. `false` si se canceló esperando.
+    pub fn wait_turn(&self, id: u64, cancelled: &dyn Fn() -> bool, on_wait: &mut dyn FnMut()) -> bool {
+        self.gate.acquire(id, cancelled, on_wait)
+    }
+
+    pub fn end_turn(&self) {
+        self.gate.release();
+    }
+
+    /// Salta la cola con `id` si está esperando turno.
+    pub fn force_turn(&self, id: u64) -> bool {
+        self.gate.force(id)
     }
 
     /// Entrega la respuesta del usuario a un conflicto pendiente.

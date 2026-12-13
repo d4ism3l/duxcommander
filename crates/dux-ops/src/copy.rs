@@ -73,81 +73,106 @@ fn parent_intact(dst: &Path, parent: Option<DirId>) -> bool {
 }
 
 pub(crate) fn copy_all(ctx: &mut Ctx<'_>, sources: &[PathBuf], dest_dir: &Path, conflict: Conflict) -> Result<(), Halt> {
-    for src in sources {
-        ctx.control.check()?;
-        scan(ctx, src)?;
+    match ctx.planned.take().filter(|plan| plan.len() == sources.len()) {
+        Some(plan) => {
+            ctx.progress.files_total += plan.iter().map(|t| t.files).sum::<u64>();
+            ctx.progress.bytes_total += plan.iter().map(|t| t.bytes).sum::<u64>();
+        }
+        None => {
+            for src in sources {
+                ctx.control.check()?;
+                scan(ctx, src)?;
+            }
+        }
     }
     ctx.progress.phase = Phase::Running;
     ctx.emit();
     let root = DirId::read(dest_dir, true);
-    for src in sources {
-        let Some(name) = src.file_name() else {
-            ctx.fail(src, "invalid_source");
-            continue;
-        };
-        if let Some(code) = placement_error(src, dest_dir) {
-            ctx.fail(src, code);
-            continue;
-        }
-        let target = dest_dir.join(name);
-        let policy = if target == *src { Conflict::KeepBoth } else { conflict };
-        copy_entry(ctx, src, &target, policy, root)?;
+    let (mut cursor, mut seen) = (0, vec![false; sources.len()]);
+    while let Some(index) = ctx.next_index(&mut cursor, &mut seen) {
+        let mark = ctx.begin_item(index);
+        let done = copy_one(ctx, &sources[index], dest_dir, conflict, root);
+        ctx.end_item(mark, done.is_err());
+        done?;
     }
     Ok(())
 }
 
+fn copy_one(ctx: &mut Ctx<'_>, src: &Path, dest_dir: &Path, conflict: Conflict, root: Option<DirId>) -> Result<(), Halt> {
+    let Some(name) = src.file_name() else {
+        ctx.fail(src, "invalid_source");
+        return Ok(());
+    };
+    if let Some(code) = placement_error(src, dest_dir) {
+        ctx.fail(src, code);
+        return Ok(());
+    }
+    let target = dest_dir.join(name);
+    let policy = if target == *src { Conflict::KeepBoth } else { conflict };
+    copy_entry(ctx, src, &target, policy, root)
+}
+
 pub(crate) fn move_all(ctx: &mut Ctx<'_>, sources: &[PathBuf], dest_dir: &Path, conflict: Conflict) -> Result<(), Halt> {
+    ctx.planned = None;
     ctx.progress.phase = Phase::Running;
     ctx.progress.files_total = sources.len() as u64;
     let root = DirId::read(dest_dir, true);
-    for src in sources {
-        ctx.control.check()?;
-        let Some(name) = src.file_name() else {
-            ctx.fail(src, "invalid_source");
-            ctx.progress.files_done += 1;
-            continue;
-        };
-        ctx.progress.current = src.to_string_lossy().into_owned();
-        ctx.emit();
-        let target = dest_dir.join(name);
-        if target == *src {
-            ctx.progress.skipped += 1;
-            ctx.progress.files_done += 1;
-            continue;
-        }
-        if already_moved(ctx, src, dest_dir) {
-            ctx.progress.files_done += 1;
-            continue;
-        }
-        if let Some(code) = placement_error(src, dest_dir) {
-            ctx.fail(src, code);
-            ctx.progress.files_done += 1;
-            continue;
-        }
-        if fs::symlink_metadata(&target).is_err() {
-            ctx.log(Rec::Moving { src: src.clone(), dst: target.clone() });
-            match fs::rename(src, &target) {
-                Ok(()) => {
-                    if ctx.sync {
-                        fsync_dir(dest_dir);
-                        fsync_parent(src);
-                    }
-                    ctx.undo.push(UndoOp::Moved { from: src.clone(), to: target, stamp: None, overwrote: false });
-                    ctx.progress.files_done += 1;
-                    ctx.fault.item_done()?;
-                    continue;
+    let (mut cursor, mut seen) = (0, vec![false; sources.len()]);
+    while let Some(index) = ctx.next_index(&mut cursor, &mut seen) {
+        let mark = ctx.begin_item(index);
+        let done = move_one(ctx, &sources[index], dest_dir, conflict, root);
+        ctx.end_item(mark, done.is_err());
+        done?;
+    }
+    Ok(())
+}
+
+fn move_one(ctx: &mut Ctx<'_>, src: &PathBuf, dest_dir: &Path, conflict: Conflict, root: Option<DirId>) -> Result<(), Halt> {
+    ctx.control.check()?;
+    let Some(name) = src.file_name() else {
+        ctx.fail(src, "invalid_source");
+        ctx.progress.files_done += 1;
+        return Ok(());
+    };
+    ctx.progress.current = src.to_string_lossy().into_owned();
+    ctx.emit();
+    let target = dest_dir.join(name);
+    if target == *src {
+        ctx.progress.skipped += 1;
+        ctx.progress.files_done += 1;
+        return Ok(());
+    }
+    if already_moved(ctx, src, dest_dir) {
+        ctx.progress.files_done += 1;
+        return Ok(());
+    }
+    if let Some(code) = placement_error(src, dest_dir) {
+        ctx.fail(src, code);
+        ctx.progress.files_done += 1;
+        return Ok(());
+    }
+    if fs::symlink_metadata(&target).is_err() {
+        ctx.log(Rec::Moving { src: src.clone(), dst: target.clone() });
+        match fs::rename(src, &target) {
+            Ok(()) => {
+                if ctx.sync {
+                    fsync_dir(dest_dir);
+                    fsync_parent(src);
                 }
-                Err(e) if e.kind() == ErrorKind::CrossesDevices => {}
-                Err(e) => {
-                    ctx.fail_io(src, &e);
-                    ctx.progress.files_done += 1;
-                    continue;
-                }
+                ctx.undo.push(UndoOp::Moved { from: src.clone(), to: target, stamp: None, overwrote: false });
+                ctx.progress.files_done += 1;
+                return ctx.fault.item_done();
+            }
+            Err(e) if e.kind() == ErrorKind::CrossesDevices => {}
+            Err(e) => {
+                ctx.fail_io(src, &e);
+                ctx.progress.files_done += 1;
+                return Ok(());
             }
         }
-        move_by_copy(ctx, src, &target, conflict, root)?;
-        ctx.progress.files_done += 1;
     }
+    move_by_copy(ctx, src, &target, conflict, root)?;
+    ctx.progress.files_done += 1;
     Ok(())
 }
 

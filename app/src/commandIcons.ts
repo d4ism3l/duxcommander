@@ -12,6 +12,7 @@ import {
 export const COMMAND_ICONS: Record<string, LucideIcon> = {
   "dux.app.about": Info, "dux.app.palette": Command, "dux.app.quit": LogOut, "dux.app.settings": Settings,
   "dux.archive.pack": Package, "dux.archive.unpack": PackageOpen,
+  "dux.queue.toggle": Layers, "dux.queue.export": FileDown, "dux.queue.import": FileUp, "dux.queue.clear": XCircle,
   "dux.clip.copyNames": ClipboardCopy, "dux.clip.copyPaths": ClipboardList,
   "dux.entry.edit": FilePen, "dux.entry.open": FolderOpen, "dux.entry.openWith": AppWindow, "dux.entry.view": Eye, "dux.file.comment": MessageSquareText, "dux.file.properties": FileText,
   "dux.ftp.connect": Upload, "dux.link.send": Send,

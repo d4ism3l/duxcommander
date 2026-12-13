@@ -1,5 +1,5 @@
 import { ColumnSetsDialog } from "./components/Columns";
-import { useEffect, useMemo } from "react";
+import { Fragment, useEffect, useMemo } from "react";
 
 import { buildKeymap, runCommand } from "./commands";
 import { CommandLine, CommandPalette, ContextMenu, FnBar, MenuBar, PromptDialog, Toasts, Toolbar } from "./components/Chrome";
@@ -18,7 +18,8 @@ import { Panel } from "./components/Panel";
 import { SearchDialog } from "./components/Search";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ViewerDialog } from "./components/Viewer";
-import { FeatureRoots } from "./features";
+import { FeatureRoots, QueueDock, QueuePanel } from "./features";
+import { useQueue } from "./features/queue/store";
 import { TERM_PASS } from "./features/term/sessions";
 import { comboFromEvent } from "./format";
 import { clearQuick, quickBackspace, quickSearch, refreshAll, usePanels } from "./store/panels";
@@ -32,6 +33,7 @@ function isEditable(target: EventTarget | null): boolean {
 
 export function App() {
   const settings = useSettings((s) => s.settings);
+  const queueSide = useQueue((s) => s.panel?.side ?? null);
   const keymap = useMemo(() => buildKeymap(settings.keys), [settings.keys]);
   const { show_hidden, dirs_first, show_parent_row } = settings.panels;
   const quickMode = settings.behavior.quick_search;
@@ -90,9 +92,16 @@ export function App() {
       {ui.menu_bar && <MenuBar />}
       {ui.toolbar && <Toolbar />}
       <main className="panels">
-        <Panel side="left" />
-        <Panel side="right" />
+        {(["left", "right"] as const).map((side) => (
+          <Fragment key={side}>
+            <div className="panel-slot" hidden={queueSide === side}>
+              <Panel side={side} />
+            </div>
+            {queueSide === side && <QueuePanel />}
+          </Fragment>
+        ))}
       </main>
+      <QueueDock />
       <JobsPanel />
       {ui.command_line && <CommandLine />}
       {ui.fn_bar && <FnBar />}

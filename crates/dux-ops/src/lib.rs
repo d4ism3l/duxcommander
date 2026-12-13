@@ -27,7 +27,7 @@ use undo::UndoLog;
 
 pub use control::Control;
 pub use journal::{JOURNAL_EXTENSION, JOURNAL_VERSION, PendingJob, discard, pending_jobs};
-pub use options::{ConflictAnswer, ConflictInfo, DEFAULT_CHECKPOINT, Decision, Fault, Options};
+pub use options::{ConflictAnswer, ConflictInfo, DEFAULT_CHECKPOINT, Decision, Fault, ItemEnd, ItemResult, ItemTotals, Options};
 pub use paths::Stamp;
 pub use undo::{MAX_UNDO_OPS, UNDO_VERSION, UndoKind, UndoOp, UndoRecord, create_dir_with_undo, rename_with_undo, undo};
 
@@ -77,6 +77,8 @@ pub struct Progress {
     pub errors: Vec<ItemError>,
     /// Errores que no caben en `errors` (se guardan los primeros `MAX_ERRORS`).
     pub errors_dropped: u64,
+    /// Índice en `sources` del elemento de primer nivel en curso (copiar y mover).
+    pub item: Option<u32>,
 }
 
 pub const MAX_ERRORS: usize = 200;
@@ -95,6 +97,7 @@ impl Default for Progress {
             skipped: 0,
             errors: Vec::new(),
             errors_dropped: 0,
+            item: None,
         }
     }
 }
@@ -115,6 +118,8 @@ pub struct Outcome {
 }
 
 type AskFn<'a> = dyn FnMut(&ConflictInfo) -> ConflictAnswer + 'a;
+type NextFn<'a> = dyn FnMut() -> Option<usize> + 'a;
+type ItemFn<'a> = dyn FnMut(&ItemEnd) + 'a;
 
 pub(crate) struct Ctx<'a> {
     pub progress: Progress,
@@ -135,6 +140,17 @@ pub(crate) struct Ctx<'a> {
     /// Se está moviendo por copia: lo copiado se anota como movido.
     pub moving: bool,
     pub reused_bytes: u64,
+    pub next_item: Option<Box<NextFn<'a>>>,
+    pub on_item: Option<Box<ItemFn<'a>>>,
+    pub planned: Option<Vec<ItemTotals>>,
+}
+
+/// Marca de lo que llevaba el trabajo al empezar un elemento, para saber cómo acabó.
+pub(crate) struct ItemMark {
+    index: usize,
+    errors: u64,
+    skipped: u64,
+    bytes: u64,
 }
 
 impl<'a> Ctx<'a> {
@@ -157,7 +173,61 @@ impl<'a> Ctx<'a> {
             undo: UndoLog::default(),
             moving: false,
             reused_bytes: 0,
+            next_item: options.next_item.map(|f| Box::new(f) as Box<NextFn<'a>>),
+            on_item: options.on_item.map(|f| Box::new(f) as Box<ItemFn<'a>>),
+            planned: options.planned,
         }
+    }
+
+    /// Siguiente elemento de primer nivel: el que diga `next_item` o, sin él, el siguiente en
+    /// orden. Nunca devuelve dos veces el mismo ni uno fuera de rango.
+    pub fn next_index(&mut self, cursor: &mut usize, seen: &mut [bool]) -> Option<usize> {
+        let mut misses = 0;
+        loop {
+            let index = match self.next_item.as_mut() {
+                Some(next) => next()?,
+                None => {
+                    *cursor += 1;
+                    *cursor - 1
+                }
+            };
+            if index < seen.len() && !seen[index] {
+                seen[index] = true;
+                return Some(index);
+            }
+            if self.next_item.is_none() || misses > seen.len() {
+                return None;
+            }
+            misses += 1;
+        }
+    }
+
+    pub fn begin_item(&mut self, index: usize) -> ItemMark {
+        self.progress.item = u32::try_from(index).ok();
+        ItemMark { index, errors: self.error_count(), skipped: self.progress.skipped, bytes: self.progress.bytes_done }
+    }
+
+    /// Avisa de cómo terminó el elemento comparando con lo que había al empezarlo.
+    pub fn end_item(&mut self, mark: ItemMark, halted: bool) {
+        let result = if halted {
+            ItemResult::Cancelled
+        } else if self.error_count() > mark.errors {
+            let code = self.progress.errors.get(usize::try_from(mark.errors).unwrap_or(usize::MAX)).map_or_else(|| "failed".to_owned(), |e| e.code.clone());
+            ItemResult::Failed(code)
+        } else if self.progress.skipped > mark.skipped {
+            ItemResult::Skipped
+        } else {
+            ItemResult::Done
+        };
+        let end = ItemEnd { index: mark.index, result, bytes: self.progress.bytes_done.saturating_sub(mark.bytes) };
+        self.progress.item = None;
+        if let Some(on_item) = self.on_item.as_mut() {
+            on_item(&end);
+        }
+    }
+
+    fn error_count(&self) -> u64 {
+        self.progress.errors.len() as u64 + self.progress.errors_dropped
     }
 
     pub fn emit(&mut self) {
@@ -195,6 +265,37 @@ impl<'a> Ctx<'a> {
         };
         self.undo.push(op);
     }
+}
+
+/// Cuenta ficheros y bytes de cada origen de un trabajo sin seguir enlaces, como hace el trabajo
+/// antes de copiar. Devuelve `None` si se cancela.
+pub fn plan(job: &Job, control: &Control) -> Option<Vec<ItemTotals>> {
+    let sources = match job {
+        Job::Copy { sources, .. } | Job::Move { sources, .. } | Job::Delete { sources, .. } => sources,
+    };
+    let mut out = Vec::with_capacity(sources.len());
+    for src in sources {
+        let mut totals = ItemTotals::default();
+        let mut stack = vec![src.clone()];
+        while let Some(path) = stack.pop() {
+            if control.is_cancelled() {
+                return None;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+            if meta.is_dir() {
+                if let Ok(children) = fs::read_dir(&path) {
+                    stack.extend(children.flatten().map(|c| c.path()));
+                }
+            } else {
+                totals.files += 1;
+                if meta.is_file() {
+                    totals.bytes += meta.len();
+                }
+            }
+        }
+        out.push(totals);
+    }
+    Some(out)
 }
 
 pub(crate) fn io_code(e: &std::io::Error) -> String {
@@ -374,3 +475,5 @@ mod tests_journal;
 mod tests_options;
 #[cfg(test)]
 mod tests_undo;
+#[cfg(test)]
+mod tests_items;

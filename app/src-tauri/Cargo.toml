@@ -43,5 +43,8 @@ percent-encoding = "2"
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

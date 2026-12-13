@@ -80,6 +80,40 @@ pub struct Options<'a> {
     /// Quién decide cuando la política es `Conflict::Ask`. Sin él, `Ask` omite.
     pub on_conflict: Option<&'a mut dyn FnMut(&ConflictInfo) -> ConflictAnswer>,
     pub fault: Option<Fault>,
+    /// Qué elemento de primer nivel (índice en `sources`) se hace a continuación; `None` termina
+    /// el trabajo. Los índices fuera de rango o ya hechos se ignoran. Sin él, en orden.
+    pub next_item: Option<&'a mut dyn FnMut() -> Option<usize>>,
+    /// Se llama al terminar cada elemento de primer nivel de copiar o mover.
+    pub on_item: Option<&'a mut dyn FnMut(&ItemEnd)>,
+    /// Recuento ya hecho con [`crate::plan`] para no volver a recorrer los orígenes al copiar.
+    /// Se ignora si no tiene un total por origen.
+    pub planned: Option<Vec<ItemTotals>>,
+}
+
+/// Ficheros y bytes de un elemento de primer nivel (una carpeta cuenta todo lo que tiene dentro).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ItemTotals {
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// Cómo terminó un elemento de primer nivel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemResult {
+    Done,
+    /// Se omitió entero o en parte (conflicto, mismo sitio).
+    Skipped,
+    /// Falló algo dentro; el código es el del primer fallo.
+    Failed(String),
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemEnd {
+    pub index: usize,
+    pub result: ItemResult,
+    /// Bytes escritos para este elemento.
+    pub bytes: u64,
 }
 
 impl Default for Options<'_> {
@@ -94,6 +128,9 @@ impl Default for Options<'_> {
             checkpoint_bytes: DEFAULT_CHECKPOINT,
             on_conflict: None,
             fault: None,
+            next_item: None,
+            on_item: None,
+            planned: None,
         }
     }
 }

@@ -17,6 +17,8 @@ mod usage;
 mod openwith;
 mod organize;
 mod props;
+mod queue;
+mod queuefile;
 mod remote;
 mod sshkeys;
 mod term;
@@ -41,6 +43,9 @@ where
 {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|_| "task_failed".to_owned())?
 }
+
+const QUEUE_FILE: &str = "queue.duxqueue";
+const RECOVERED_QUEUE: &str = "queue.recovered.duxqueue";
 
 fn journal_dir(app: &AppHandle) -> Option<PathBuf> {
     dirs::data_dir(app).map(|d| d.join("journal"))
@@ -741,6 +746,185 @@ fn start_remote_job(
     Ok(jobs.start_task(on_progress, move |cancel, emit, ask| remote::copy_items(&src_side, &items, &dst_side, &dest_dir, policy, move_after, cancel, emit, ask)))
 }
 
+/// Por qué un envío a la cola va directo como trabajo normal: origen o destino remoto o dentro
+/// de un comprimido, o mover dentro del mismo dispositivo (es un renombrado instantáneo).
+fn queue_target(app: &AppHandle, kind: queue::BatchKind, id: u64, dest_id: Option<u64>, dest_path: Option<&str>) -> Result<Result<(Arc<listing::Listing>, PathBuf), String>, String> {
+    let listings = app.state::<Listings>();
+    let source = listings.get(id)?;
+    if source.remote.is_some() || source.archive.is_some() {
+        return Ok(Err("queue_unsupported".into()));
+    }
+    let dest = match (dest_path.filter(|p| !p.is_empty()), dest_id) {
+        (Some(p), _) if remote::is_remote(p) => return Ok(Err("queue_unsupported".into())),
+        (Some(p), _) => PathBuf::from(p),
+        (None, Some(d)) => {
+            let dest = listings.get(d)?;
+            if dest.remote.is_some() || dest.archive.is_some() {
+                return Ok(Err("queue_unsupported".into()));
+            }
+            dest.dir.clone()
+        }
+        (None, None) => return Err("not_a_directory".into()),
+    };
+    if !dest.is_dir() {
+        return Err("not_a_directory".into());
+    }
+    if kind == queue::BatchKind::Move && queue::dest_key(&source.dir).0 == queue::dest_key(&dest).0 {
+        return Ok(Err("same_device".into()));
+    }
+    Ok(Ok((source, dest)))
+}
+
+#[derive(serde::Serialize)]
+struct QueueProbe {
+    /// Motivo para hacerlo como trabajo normal en vez de encolarlo.
+    direct: Option<String>,
+    job: Option<u64>,
+    label: String,
+    batches: usize,
+}
+
+#[tauri::command]
+async fn dux_queue_probe(app: AppHandle, kind: queue::BatchKind, id: u64, dest_id: Option<u64>, dest_path: Option<String>) -> Result<QueueProbe, String> {
+    blocking(move || {
+        Ok(match queue_target(&app, kind, id, dest_id, dest_path.as_deref())? {
+            Err(reason) => QueueProbe { direct: Some(reason), job: None, label: String::new(), batches: 0 },
+            Ok((_, dest)) => {
+                let p = app.state::<Arc<queue::Queues>>().probe(&dest);
+                QueueProbe { direct: None, job: p.job, label: p.label, batches: p.batches }
+            }
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn dux_queue_add(app: AppHandle, kind: queue::BatchKind, id: u64, indices: Vec<u32>, dest_id: Option<u64>, dest_path: Option<String>, conflict: ops::ConflictDto) -> Result<queue::AddResult, String> {
+    blocking(move || {
+        let (source, dest_dir) = queue_target(&app, kind, id, dest_id, dest_path.as_deref())??;
+        let sources = indices.iter().map(|&i| listing::child_path(&source, i as usize).map(|(p, _)| p)).collect::<Result<Vec<_>, _>>()?;
+        app.state::<Arc<ops::Jobs>>().set_limit(job_options(&app).max_jobs);
+        app.state::<Arc<queue::Queues>>().add(queue::NewBatch { kind, sources, dest_dir, conflict, planned: None })
+    })
+    .await
+}
+
+#[tauri::command]
+fn dux_queue_list(queues: State<'_, Arc<queue::Queues>>) -> Vec<queue::JobFull> {
+    queues.list()
+}
+
+#[tauri::command]
+fn dux_queue_control(queues: State<'_, Arc<queue::Queues>>, job: u64, action: queue::JobAction) -> Result<(), String> {
+    queues.control(job, action)
+}
+
+#[tauri::command]
+fn dux_queue_answer(queues: State<'_, Arc<queue::Queues>>, job: u64, decision: String, apply_to_all: bool, new_name: Option<String>) -> Result<(), String> {
+    queues.answer(job, &decision, apply_to_all, new_name)
+}
+
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum QueueEdit {
+    Remove,
+    Top,
+    Up,
+    Down,
+    Bottom,
+    Before,
+}
+
+impl QueueEdit {
+    fn place(self, before: Option<u32>) -> Result<Option<queue::Place>, String> {
+        Ok(match self {
+            Self::Remove => None,
+            Self::Top => Some(queue::Place::Top),
+            Self::Up => Some(queue::Place::Up),
+            Self::Down => Some(queue::Place::Down),
+            Self::Bottom => Some(queue::Place::Bottom),
+            Self::Before => Some(queue::Place::Before(before.ok_or("invalid_place")?)),
+        })
+    }
+}
+
+#[tauri::command]
+fn dux_queue_batch(queues: State<'_, Arc<queue::Queues>>, job: u64, batch: u64, action: QueueEdit) -> Result<(), String> {
+    match action.place(Some(u32::MAX))? {
+        Some(place) => queues.move_batch(job, batch, place),
+        None => queues.remove_batch(job, batch),
+    }
+}
+
+#[tauri::command]
+fn dux_queue_items(queues: State<'_, Arc<queue::Queues>>, job: u64, batch: u64, indices: Vec<u32>, action: QueueEdit, before: Option<u32>) -> Result<(), String> {
+    match action.place(before)? {
+        Some(place) => queues.move_items(job, batch, &indices, place),
+        None => queues.remove_items(job, batch, &indices),
+    }
+}
+
+#[tauri::command]
+fn dux_queue_dismiss(queues: State<'_, Arc<queue::Queues>>, job: Option<u64>) -> Vec<u64> {
+    queues.dismiss(job)
+}
+
+/// Guarda lo pendiente de un trabajo (o de todos) en `path`. Devuelve cuántos elementos.
+#[tauri::command]
+async fn dux_queue_export(app: AppHandle, job: Option<u64>, path: String, overwrite: bool) -> Result<usize, String> {
+    blocking(move || {
+        let remaining = app.state::<Arc<queue::Queues>>().remaining(job, false);
+        let count = remaining.iter().flat_map(|r| &r.batches).map(|b| b.items.len()).sum();
+        if count == 0 {
+            return Err("nothing_to_export".into());
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        queuefile::write(Path::new(&path), &queuefile::build(&remaining, now), overwrite)?;
+        Ok(count)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn dux_queue_import(app: AppHandle, path: String) -> Result<queuefile::Preview, String> {
+    blocking(move || app.state::<Arc<queue::Queues>>().import_preview(Path::new(&path), None)).await
+}
+
+#[tauri::command]
+async fn dux_queue_import_commit(app: AppHandle, token: u64, with_warnings: bool) -> Result<usize, String> {
+    blocking(move || {
+        app.state::<Arc<ops::Jobs>>().set_limit(job_options(&app).max_jobs);
+        let queues = app.state::<Arc<queue::Queues>>().inner().clone();
+        Ok(queues.import_commit(token, with_warnings)?.len())
+    })
+    .await
+}
+
+#[tauri::command]
+fn dux_queue_import_discard(queues: State<'_, Arc<queue::Queues>>, token: u64) {
+    queues.import_discard(token);
+}
+
+/// La cola que quedó pendiente en la sesión anterior, ya validada, si la hay.
+#[tauri::command]
+async fn dux_queue_recovered(app: AppHandle) -> Result<Option<queuefile::Preview>, String> {
+    blocking(move || {
+        let Some(path) = dirs::data_dir(&app).map(|d| d.join(RECOVERED_QUEUE)) else { return Ok(None) };
+        if !path.is_file() {
+            return Ok(None);
+        }
+        match app.state::<Arc<queue::Queues>>().import_preview(&path, Some(path.clone())) {
+            Ok(preview) => Ok(Some(preview)),
+            Err(_) => {
+                let _ = std::fs::remove_file(&path);
+                Ok(None)
+            }
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 fn dux_ops_control(jobs: State<'_, Arc<ops::Jobs>>, id: u64, action: ops::ControlAction) -> Result<(), String> {
     jobs.control(id, action)
@@ -1203,6 +1387,15 @@ pub fn run() {
             app.manage(organize::Organizer::load(dirs::data_dir(app.handle()), own));
             app.manage(remote::SshCatalog::load(dirs::data_dir(app.handle())));
             app.manage(remote::FtpCatalog::load(dirs::data_dir(app.handle())));
+            let (emitter, settings_app) = (app.handle().clone(), app.handle().clone());
+            let jobs = app.state::<Arc<ops::Jobs>>().inner().clone();
+            let mut queues = queue::Queues::new(jobs, move || job_options(&settings_app), move |event| {
+                let _ = emitter.emit("dux://queue", event);
+            });
+            if let Some(dir) = dirs::data_dir(app.handle()) {
+                queues = queues.with_store(dir.join(QUEUE_FILE), &dir.join(RECOVERED_QUEUE));
+            }
+            app.manage(Arc::new(queues));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1223,6 +1416,19 @@ pub fn run() {
             dux_entry_open,
             dux_make_dir,
             dux_ops_start,
+            dux_queue_probe,
+            dux_queue_add,
+            dux_queue_list,
+            dux_queue_control,
+            dux_queue_answer,
+            dux_queue_batch,
+            dux_queue_items,
+            dux_queue_dismiss,
+            dux_queue_export,
+            dux_queue_import,
+            dux_queue_import_commit,
+            dux_queue_import_discard,
+            dux_queue_recovered,
             dux_ops_control,
             dux_ops_answer,
             dux_ops_undo,
