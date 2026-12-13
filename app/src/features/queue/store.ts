@@ -5,7 +5,7 @@ import type { ConflictDecision, ConflictPolicy } from "../../ipc";
 import { refresh, other, usePanels, type Side } from "../../store/panels";
 import { currentT } from "../../store/settings";
 import { toast } from "../../store/ui";
-import { queueApi, reorderLocal, type ImportPreview, type JobAction, type QueueEdit, type QueueEvent, type QueueItem, type QueueJob, type QueueTarget } from "./api";
+import { queueApi, reorderLocal, type HistoryEntry, type HistorySummary, type ImportPreview, type JobAction, type QueueEdit, type QueueEvent, type QueueItem, type QueueJob, type QueueTarget } from "./api";
 
 export type QueueFilter = "all" | "pending" | "done" | "error";
 
@@ -17,14 +17,20 @@ interface QueueState {
   pending: Record<string, number[]>;
   /** Pendientes elegidos por lote, para moverlos o quitarlos juntos. */
   chosen: Record<string, number[]>;
-  /** Trabajo abierto en el panel lateral y lado que ocupa. */
-  panel: { job: number; side: Side } | null;
+  /** Trabajo abierto en el panel lateral y lado que ocupa; con `history`, `job` es la entrada del historial. */
+  panel: { job: number; side: Side; history?: boolean } | null;
+  history: HistorySummary[];
+  /** Entrada del historial cargada en el panel (`null` mientras se lee). */
+  viewing: HistoryEntry | null;
+  historyOpen: boolean;
   filter: QueueFilter;
   speed: Record<number, number>;
   importing: (ImportPreview & { recovered: boolean }) | null;
 }
 
-export const useQueue = create<QueueState>(() => ({ jobs: [], items: {}, pending: {}, chosen: {}, panel: null, filter: "all", speed: {}, importing: null }));
+export const useQueue = create<QueueState>(() => ({
+  jobs: [], items: {}, pending: {}, chosen: {}, panel: null, history: [], viewing: null, historyOpen: false, filter: "all", speed: {}, importing: null,
+}));
 
 export const batchKey = (job: number, batch: number) => `${job}:${batch}`;
 
@@ -45,7 +51,7 @@ function speedOf(job: QueueJob): number {
 }
 
 /** Aplica un evento de la cola al estado (función pura, para poder probarla). */
-export function applyEvent(s: Pick<QueueState, "jobs" | "items" | "pending" | "chosen" | "panel">, e: QueueEvent): Partial<QueueState> {
+export function applyEvent(s: Pick<QueueState, "jobs" | "items" | "pending" | "chosen" | "panel" | "history">, e: QueueEvent): Partial<QueueState> {
   switch (e.kind) {
     case "job": {
       const at = s.jobs.findIndex((j) => j.id === e.job.id);
@@ -69,8 +75,13 @@ export function applyEvent(s: Pick<QueueState, "jobs" | "items" | "pending" | "c
         items: drop(s.items),
         pending: drop(s.pending),
         chosen: drop(s.chosen),
-        panel: s.panel?.job === e.job ? null : s.panel,
+        panel: s.panel?.job === e.job && !s.panel.history ? null : s.panel,
       };
+    }
+    case "history": {
+      const history = [e.entry, ...s.history.filter((h) => h.id !== e.entry.id)].slice(0, 50);
+      const follow = s.panel && !s.panel.history && s.panel.job === e.entry.job.id;
+      return { history, ...(follow ? { panel: { job: e.entry.id, side: s.panel!.side, history: true }, viewing: null } : {}) };
     }
   }
 }
@@ -95,6 +106,11 @@ export function batchRows(items: QueueItem[], pending: number[], filter: QueueFi
   }
 }
 
+/** Trabajos que siguen en la cola (los terminados pasan al historial). */
+export function activeJobs(jobs: QueueJob[]): QueueJob[] {
+  return jobs.filter((j) => j.state === "queued" || j.state === "running");
+}
+
 /** Color de estado de un trabajo en el dock. */
 export function jobTone(job: QueueJob): "run" | "wait" | "pause" | "error" | "done" {
   if (job.errors_total > 0 && (job.state === "done" || job.state === "cancelled")) return "error";
@@ -112,6 +128,10 @@ export function initQueue(): void {
   started = true;
   void queueApi.onEvent((e) => {
     useQueue.setState((s) => applyEvent(s, e));
+    if (e.kind === "history") {
+      const panel = useQueue.getState().panel;
+      if (panel?.history && panel.job === e.entry.id) void loadViewing(e.entry.id);
+    }
     if (e.kind === "job") {
       useQueue.setState((s) => ({ speed: { ...s.speed, [e.job.id]: speedOf(e.job) } }));
       if (e.job.state === "done" || e.job.state === "cancelled") {
@@ -133,6 +153,7 @@ export function initQueue(): void {
       return next;
     });
   });
+  void queueApi.history().then((history) => useQueue.setState({ history }), () => undefined);
   void queueApi.recovered().then((preview) => {
     if (preview) useQueue.setState({ importing: { ...preview, recovered: true } });
   });
@@ -144,24 +165,68 @@ export function initQueue(): void {
 
 const fail = (e: unknown) => toast(errorText(currentT(), e), "error");
 
+const panelSide = () => useQueue.getState().panel?.side ?? other(usePanels.getState().activeSide);
+
 export function openPanel(job: number): void {
   const current = useQueue.getState().panel;
-  if (current?.job === job) {
+  if (current?.job === job && !current.history) {
     useQueue.setState({ panel: null });
     return;
   }
-  useQueue.setState({ panel: { job, side: current?.side ?? other(usePanels.getState().activeSide) }, filter: "all" });
+  useQueue.setState({ panel: { job, side: panelSide() }, filter: "all", historyOpen: false });
+}
+
+async function loadViewing(id: number): Promise<void> {
+  try {
+    const entry = await queueApi.historyEntry(id);
+    const panel = useQueue.getState().panel;
+    if (panel?.history && panel.job === id) useQueue.setState({ viewing: entry });
+  } catch (e) {
+    useQueue.setState({ panel: null, viewing: null });
+    fail(e);
+  }
+}
+
+/** Carga un trabajo terminado del historial en el panel lateral. */
+export function openHistory(id: number): void {
+  useQueue.setState({ panel: { job: id, side: panelSide(), history: true }, viewing: null, filter: "all", historyOpen: false });
+  void loadViewing(id);
+}
+
+export function toggleHistory(): void {
+  const open = !useQueue.getState().historyOpen;
+  useQueue.setState({ historyOpen: open });
+  if (open) void queueApi.history().then((history) => useQueue.setState({ history }), fail);
+}
+
+export function removeHistory(id: number | null): void {
+  useQueue.setState((s) => ({
+    history: id == null ? [] : s.history.filter((h) => h.id !== id),
+    ...(s.panel?.history && (id == null || s.panel.job === id) ? { panel: null, viewing: null } : {}),
+  }));
+  queueApi.historyRemove(id).catch(fail);
+}
+
+export async function retryHistory(id: number): Promise<void> {
+  try {
+    const batches = await queueApi.retry(id);
+    toast(currentT()("queue.toast.retried", { count: batches }));
+  } catch (e) {
+    fail(e);
+  }
 }
 
 export function togglePanel(): void {
-  const { panel, jobs } = useQueue.getState();
+  const { panel, jobs, history } = useQueue.getState();
+  const active = activeJobs(jobs);
   if (panel) useQueue.setState({ panel: null });
-  else if (jobs.length) openPanel(jobs[jobs.length - 1].id);
+  else if (active.length) openPanel(active[active.length - 1].id);
+  else if (history.length) openHistory(history[0].id);
   else toast(currentT()("queue.empty"));
 }
 
 export function closePanel(): void {
-  useQueue.setState({ panel: null });
+  useQueue.setState({ panel: null, viewing: null });
 }
 
 export async function enqueue(t: QueueTarget, indices: number[], conflict: ConflictPolicy): Promise<void> {
@@ -210,9 +275,6 @@ export function choose(job: number, batch: number, index: number, mode: "only" |
   });
 }
 
-export function dismiss(job: number | null): void {
-  queueApi.dismiss(job).catch(fail);
-}
 
 export async function importQueue(path: string): Promise<string | null> {
   try {

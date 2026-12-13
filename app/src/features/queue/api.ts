@@ -69,11 +69,27 @@ export interface JobFull {
   items: { batch: number; items: QueueItem[]; pending: number[] }[];
 }
 
+export interface HistorySummary {
+  id: number;
+  job: QueueJob;
+  /** Elementos que fallaron o se cancelaron y se pueden reintentar. */
+  failed: number;
+}
+
+export interface HistoryEntry {
+  id: number;
+  job: QueueJob;
+  items: { batch: number; items: QueueItem[]; pending: number[] }[];
+  /** Solo se guardó lo que no se copió (trabajo muy largo de una sesión anterior). */
+  truncated: boolean;
+}
+
 export type QueueEvent =
   | { kind: "job"; job: QueueJob }
   | { kind: "items"; job: number; batch: number; items: QueueItem[] }
   | { kind: "order"; job: number; batch: number; pending: number[] }
-  | { kind: "removed"; job: number };
+  | { kind: "removed"; job: number }
+  | { kind: "history"; entry: HistorySummary };
 
 export interface QueueProbe {
   /** Motivo para hacerlo como trabajo normal (`queue_unsupported`, `same_device`). */
@@ -122,7 +138,10 @@ export interface QueueBackend {
   answer(job: number, decision: ConflictDecision, applyToAll: boolean): Promise<void>;
   batch(job: number, batch: number, action: QueueEdit): Promise<void>;
   items(job: number, batch: number, indices: number[], action: QueueEdit, before?: number): Promise<void>;
-  dismiss(job: number | null): Promise<number[]>;
+  history(): Promise<HistorySummary[]>;
+  historyEntry(id: number): Promise<HistoryEntry>;
+  historyRemove(id: number | null): Promise<void>;
+  retry(id: number): Promise<number>;
   exportTo(job: number | null, path: string, overwrite: boolean): Promise<number>;
   importFrom(path: string): Promise<ImportPreview>;
   importCommit(token: number, withWarnings: boolean): Promise<number>;
@@ -141,7 +160,10 @@ const tauriBackend: QueueBackend = {
   answer: (job, decision, applyToAll) => invoke("dux_queue_answer", { job, decision, applyToAll }),
   batch: (job, batch, action) => invoke("dux_queue_batch", { job, batch, action }),
   items: (job, batch, indices, action, before) => invoke("dux_queue_items", { job, batch, indices, action, before: before ?? null }),
-  dismiss: (job) => invoke("dux_queue_dismiss", { job }),
+  history: () => invoke("dux_queue_history"),
+  historyEntry: (id) => invoke("dux_queue_history_entry", { id }),
+  historyRemove: (id) => invoke("dux_queue_history_remove", { id }),
+  retry: (id) => invoke("dux_queue_retry", { id }),
   exportTo: (job, path, overwrite) => invoke("dux_queue_export", { job, path, overwrite }),
   importFrom: (path) => invoke("dux_queue_import", { path }),
   importCommit: (token, withWarnings) => invoke("dux_queue_import_commit", { token, withWarnings }),
@@ -159,6 +181,21 @@ interface MockJob {
 }
 
 const mockJobs = new Map<number, MockJob>();
+const mockHistory: { summary: HistorySummary; entry: HistoryEntry }[] = [];
+let mockHistoryNext = 0;
+
+function mockArchive(m: MockJob): void {
+  const id = ++mockHistoryNext;
+  const job = structuredClone({ ...m.job, current: "", free: null });
+  const items = m.job.batches.map((b) => ({ batch: b.id, items: structuredClone(m.items.get(b.id) ?? []), pending: [] }));
+  const failed = items.reduce((s, b) => s + b.items.filter((i) => i.state === "error" || i.state === "cancelled").length, 0);
+  const summary = { id, job, failed };
+  mockHistory.unshift({ summary, entry: { id, job, items, truncated: false } });
+  mockHistory.splice(50);
+  mockJobs.delete(m.job.id);
+  mockEmit({ kind: "history", entry: structuredClone(summary) });
+  mockEmit({ kind: "removed", job: m.job.id });
+}
 const listeners = new Set<(e: QueueEvent) => void>();
 let mockNext = 100;
 
@@ -207,6 +244,7 @@ function mockTick(m: MockJob): void {
     m.timer = null;
     summarize(m);
     mockEmit({ kind: "job", job: structuredClone(j) });
+    mockArchive(m);
     return;
   }
   batch.state = "run";
@@ -307,8 +345,14 @@ const mockBackend: QueueBackend = {
       m.job.finished_ms = Date.now();
       if (m.timer) clearInterval(m.timer);
       m.timer = null;
+      for (const b of m.job.batches) {
+        if (b.state !== "done") b.state = "cancelled";
+        for (const i of m.items.get(b.id) ?? []) if (i.state === "wait" || i.state === "run") i.state = "cancelled";
+      }
+      summarize(m);
     }
     mockEmit({ kind: "job", job: structuredClone(m.job) });
+    if (action === "cancel") mockArchive(m);
   },
   async answer() {},
   async batch(id, batchId, action) {
@@ -333,13 +377,22 @@ const mockBackend: QueueBackend = {
     }
     mockEmit({ kind: "order", job: id, batch: batchId, pending: [...next] });
   },
-  async dismiss(id) {
-    const gone = [...mockJobs.values()].filter((m) => (id == null || m.job.id === id) && (m.job.state === "done" || m.job.state === "cancelled")).map((m) => m.job.id);
-    for (const g of gone) {
-      mockJobs.delete(g);
-      mockEmit({ kind: "removed", job: g });
-    }
-    return gone;
+  async history() {
+    return mockHistory.map((h) => structuredClone(h.summary));
+  },
+  async historyEntry(id) {
+    const h = mockHistory.find((x) => x.summary.id === id);
+    if (!h) throw "history_gone";
+    return structuredClone(h.entry);
+  },
+  async historyRemove(id) {
+    for (let i = mockHistory.length - 1; i >= 0; i--) if (id == null || mockHistory[i].summary.id === id) mockHistory.splice(i, 1);
+  },
+  async retry(id) {
+    const h = mockHistory.find((x) => x.summary.id === id);
+    if (!h) throw "history_gone";
+    if (!h.summary.failed) throw "nothing_to_retry";
+    return 1;
   },
   async exportTo(_job, path) {
     if (!path.startsWith("/")) throw "path_not_absolute";

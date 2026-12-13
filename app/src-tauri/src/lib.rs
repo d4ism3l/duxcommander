@@ -17,6 +17,7 @@ mod usage;
 mod openwith;
 mod organize;
 mod props;
+mod history;
 mod queue;
 mod queuefile;
 mod remote;
@@ -46,6 +47,7 @@ where
 
 const QUEUE_FILE: &str = "queue.duxqueue";
 const RECOVERED_QUEUE: &str = "queue.recovered.duxqueue";
+const QUEUE_HISTORY: &str = "queue-history.json";
 
 fn journal_dir(app: &AppHandle) -> Option<PathBuf> {
     dirs::data_dir(app).map(|d| d.join("journal"))
@@ -866,8 +868,25 @@ fn dux_queue_items(queues: State<'_, Arc<queue::Queues>>, job: u64, batch: u64, 
 }
 
 #[tauri::command]
-fn dux_queue_dismiss(queues: State<'_, Arc<queue::Queues>>, job: Option<u64>) -> Vec<u64> {
-    queues.dismiss(job)
+fn dux_queue_history(queues: State<'_, Arc<queue::Queues>>) -> Vec<history::Summary> {
+    queues.history()
+}
+
+#[tauri::command]
+fn dux_queue_history_entry(queues: State<'_, Arc<queue::Queues>>, id: u64) -> Result<history::Entry, String> {
+    queues.history_entry(id).ok_or_else(|| "history_gone".to_owned())
+}
+
+/// Borra una entrada del historial, o todo con `id` vacío.
+#[tauri::command]
+fn dux_queue_history_remove(queues: State<'_, Arc<queue::Queues>>, id: Option<u64>) {
+    queues.history_remove(id);
+}
+
+/// Vuelve a poner en la cola lo que falló de un trabajo del historial. Devuelve cuántos lotes.
+#[tauri::command]
+async fn dux_queue_retry(app: AppHandle, id: u64) -> Result<usize, String> {
+    blocking(move || app.state::<Arc<queue::Queues>>().retry(id).map(|added| added.len())).await
 }
 
 /// Guarda lo pendiente de un trabajo (o de todos) en `path`. Devuelve cuántos elementos.
@@ -1393,7 +1412,7 @@ pub fn run() {
                 let _ = emitter.emit("dux://queue", event);
             });
             if let Some(dir) = dirs::data_dir(app.handle()) {
-                queues = queues.with_store(dir.join(QUEUE_FILE), &dir.join(RECOVERED_QUEUE));
+                queues = queues.with_store(dir.join(QUEUE_FILE), &dir.join(RECOVERED_QUEUE)).with_history(dir.join(QUEUE_HISTORY));
             }
             app.manage(Arc::new(queues));
             Ok(())
@@ -1423,7 +1442,10 @@ pub fn run() {
             dux_queue_answer,
             dux_queue_batch,
             dux_queue_items,
-            dux_queue_dismiss,
+            dux_queue_history,
+            dux_queue_history_entry,
+            dux_queue_history_remove,
+            dux_queue_retry,
             dux_queue_export,
             dux_queue_import,
             dux_queue_import_commit,

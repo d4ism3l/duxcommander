@@ -117,7 +117,7 @@ pub struct JobOptions {
     pub copy_comments: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AskDto {
     pub src: String,
     pub dst: String,
@@ -214,7 +214,7 @@ pub enum ControlAction {
     StartNow,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ErrorDto {
     pub path: String,
     pub code: String,

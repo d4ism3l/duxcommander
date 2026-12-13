@@ -43,7 +43,7 @@ describe("batchRows", () => {
 });
 
 describe("applyEvent", () => {
-  const empty: State = { jobs: [], items: {}, pending: {}, chosen: {}, panel: null };
+  const empty: State = { jobs: [], items: {}, pending: {}, chosen: {}, panel: null, history: [] };
   it("añade y reemplaza trabajos, mezcla elementos y limpia lo elegido que ya empezó", () => {
     let s: State = { ...empty, ...applyEvent(empty, { kind: "job", job: job() }) };
     s = { ...s, ...applyEvent(s, { kind: "job", job: job({ bytes_done: 5 }) }) };
@@ -55,11 +55,20 @@ describe("applyEvent", () => {
     expect(s.chosen["1:7"]).toEqual([0]);
   });
   it("al quitar un trabajo borra sus lotes y cierra su panel", () => {
-    const s: State = { jobs: [job()], items: { "1:7": [], "2:8": [] }, pending: { "1:7": [] }, chosen: {}, panel: { job: 1, side: "right" } };
+    const s: State = { jobs: [job()], items: { "1:7": [], "2:8": [] }, pending: { "1:7": [] }, chosen: {}, panel: { job: 1, side: "right" }, history: [] };
     const next = applyEvent(s, { kind: "removed", job: 1 });
     expect(next.jobs).toEqual([]);
     expect(Object.keys(next.items ?? {})).toEqual(["2:8"]);
     expect(next.panel).toBeNull();
+  });
+  it("al pasar al historial, el panel abierto sigue al trabajo y quitarlo de la cola no lo cierra", () => {
+    let s: State = { ...empty, jobs: [job({ state: "done" })], panel: { job: 1, side: "left" } };
+    s = { ...s, ...applyEvent(s, { kind: "history", entry: { id: 9, job: job({ state: "done" }), failed: 2 } }) };
+    expect(s.panel).toEqual({ job: 9, side: "left", history: true });
+    expect(s.history.map((h) => h.id)).toEqual([9]);
+    s = { ...s, ...applyEvent(s, { kind: "removed", job: 1 }) };
+    expect(s.jobs).toEqual([]);
+    expect(s.panel).toEqual({ job: 9, side: "left", history: true });
   });
 });
 

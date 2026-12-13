@@ -26,7 +26,7 @@ pub enum BatchKind {
     Move,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemState {
     Wait,
@@ -44,7 +44,7 @@ impl ItemState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BatchState {
     Planning,
@@ -54,7 +54,7 @@ pub enum BatchState {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobState {
     Queued,
@@ -63,7 +63,7 @@ pub enum JobState {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ItemDto {
     pub index: u32,
     pub name: String,
@@ -78,7 +78,7 @@ pub struct ItemDto {
     pub seq: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BatchDto {
     pub id: u64,
     pub kind: BatchKind,
@@ -96,7 +96,7 @@ pub struct BatchDto {
     pub warning: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobDto {
     pub id: u64,
     pub label: String,
@@ -122,7 +122,7 @@ pub struct JobDto {
     pub batches: Vec<BatchDto>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BatchItems {
     pub batch: u64,
     pub items: Vec<ItemDto>,
@@ -142,6 +142,8 @@ pub enum QueueEvent {
     Items { job: u64, batch: u64, items: Vec<ItemDto> },
     Order { job: u64, batch: u64, pending: Vec<u32> },
     Removed { job: u64 },
+    /// Un trabajo terminó y pasó al historial (el trabajo vivo se quita a continuación).
+    History { entry: Box<crate::history::Summary> },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -374,6 +376,7 @@ pub struct Queues {
     next_batch: AtomicU64,
     emit: Emit,
     options: OptionsFn,
+    history: Mutex<crate::history::History>,
 }
 
 fn now_ms() -> u64 {
@@ -480,7 +483,64 @@ impl Queues {
             next_batch: AtomicU64::new(0),
             emit: Box::new(emit),
             options: Box::new(options),
+            history: Mutex::new(crate::history::History::default()),
         }
+    }
+
+    /// Conserva los trabajos terminados en `path` entre sesiones.
+    pub fn with_history(self, path: PathBuf) -> Self {
+        *self.history.lock().unwrap() = crate::history::History::load(path);
+        self
+    }
+
+    pub fn history(&self) -> Vec<crate::history::Summary> {
+        self.history.lock().unwrap().list()
+    }
+
+    pub fn history_entry(&self, id: u64) -> Option<crate::history::Entry> {
+        self.history.lock().unwrap().get(id).cloned()
+    }
+
+    /// Borra una entrada del historial, o todas con `None`.
+    pub fn history_remove(&self, id: Option<u64>) {
+        self.history.lock().unwrap().remove(id);
+    }
+
+    /// Vuelve a poner en la cola lo que falló o se canceló de un trabajo del historial. Solo lo
+    /// que sigue existiendo; devuelve los lotes añadidos.
+    pub fn retry(self: &Arc<Self>, id: u64) -> Result<Vec<AddResult>, String> {
+        let retry = self.history.lock().unwrap().get(id).map(|e| e.retry.clone()).ok_or("history_gone")?;
+        let added: Vec<AddResult> = retry
+            .into_iter()
+            .filter_map(|r| {
+                let sources: Vec<PathBuf> = r.paths.into_iter().filter(|p| p.symlink_metadata().is_ok()).collect();
+                self.add(NewBatch { kind: r.kind, sources, dest_dir: r.dest_dir, conflict: r.conflict, planned: None }).ok()
+            })
+            .collect();
+        if added.is_empty() {
+            return Err("nothing_to_retry".into());
+        }
+        Ok(added)
+    }
+
+    /// Pasa el trabajo terminado `id` al historial y lo quita de la cola.
+    fn archive(&self, id: u64) {
+        let full = {
+            let mut state = self.lock();
+            let Some(at) = state.iter().position(|j| j.id == id) else { return };
+            let job = state.remove(at);
+            let conflicts: Vec<_> = job.batches.iter().map(|b| (b.id, b.kind, b.dest_dir.clone(), b.conflict)).collect();
+            (job.full(), conflicts)
+        };
+        {
+            let mut history = self.history.lock().unwrap();
+            let hid = history.next_id();
+            let entry = crate::history::Entry::from_full(hid, full.0, &full.1);
+            let summary = entry.summary();
+            history.push(entry);
+            (self.emit)(QueueEvent::History { entry: Box::new(summary) });
+        }
+        (self.emit)(QueueEvent::Removed { job: id });
     }
 
     /// Guarda lo pendiente en `path` a cada cambio. Lo que hubiera de una sesión anterior se
@@ -722,6 +782,7 @@ impl Queues {
             }
         }
         self.publish(id, true);
+        self.archive(id);
         self.persist();
     }
 
@@ -1049,19 +1110,6 @@ impl Queues {
     }
 
     /// Olvida un trabajo terminado (o todos los terminados con `None`).
-    pub fn dismiss(&self, id: Option<u64>) -> Vec<u64> {
-        let gone: Vec<u64> = {
-            let mut state = self.lock();
-            let gone = state.iter().filter(|j| !matches!(j.state, JobState::Queued | JobState::Running) && id.is_none_or(|id| id == j.id)).map(|j| j.id).collect::<Vec<_>>();
-            state.retain(|j| !gone.contains(&j.id));
-            gone
-        };
-        for &job in &gone {
-            (self.emit)(QueueEvent::Removed { job });
-        }
-        gone
-    }
-
     pub fn list(&self) -> Vec<JobFull> {
         self.lock().iter().map(QJob::full).collect()
     }
@@ -1112,9 +1160,10 @@ mod tests {
     fn wait_done(q: &Queues, id: u64) -> JobFull {
         let start = Instant::now();
         loop {
-            let full = q.list().into_iter().find(|f| f.job.id == id).unwrap();
-            if matches!(full.job.state, JobState::Done | JobState::Cancelled) {
-                return full;
+            let hid = q.history().iter().find(|e| e.job.id == id).map(|e| e.id);
+            if let Some(entry) = hid.and_then(|h| q.history_entry(h)) {
+                assert!(q.list().iter().all(|f| f.job.id != id), "terminado: sale de la cola");
+                return JobFull { job: entry.job, items: entry.items };
             }
             assert!(start.elapsed() < Duration::from_secs(20), "el trabajo no terminó");
             std::thread::sleep(Duration::from_millis(20));
@@ -1227,9 +1276,9 @@ mod tests {
         let events = events.lock().unwrap();
         assert!(events.iter().any(|e| matches!(e, QueueEvent::Items { .. })));
         assert!(events.iter().any(|e| matches!(e, QueueEvent::Order { pending, .. } if pending.first() == Some(&2))));
+        assert!(events.iter().any(|e| matches!(e, QueueEvent::History { entry } if entry.job.id == first.job)));
         drop(events);
         assert!(q.add(batch(files(&tmp.path().join("c"), &["6.txt"]), &dest)).unwrap().job != first.job, "terminado: trabajo nuevo");
-        assert_eq!(q.dismiss(Some(first.job)), vec![first.job]);
     }
 
     #[test]
@@ -1247,6 +1296,13 @@ mod tests {
         assert_eq!((items[0].state, items[1].state), (ItemState::Done, ItemState::Error));
         assert_eq!(items[1].code.as_deref(), Some("not_found"));
         assert_eq!(full.job.errors_total, 1);
+        let hid = q.history().iter().find(|e| e.job.id == added.job).unwrap().id;
+        assert_eq!(q.history_entry(hid).unwrap().retry[0].paths, vec![tmp.path().join("a/fantasma.txt")]);
+        assert_eq!(q.retry(hid).unwrap_err(), "nothing_to_retry", "lo que falló ya no existe");
+        files(&tmp.path().join("a"), &["fantasma.txt"]);
+        let again = q.retry(hid).unwrap();
+        assert_eq!(wait_done(&q, again[0].job).job.items_done, 1);
+        assert!(dest.join("fantasma.txt").exists(), "reintentar copia lo que ahora sí existe");
 
         assert!(jobs.wait_turn(u64::MAX - 1, &|| false, &mut || {}));
         let paused = q.add(batch(files(&tmp.path().join("b"), &["x.txt"]), &dest)).unwrap();
@@ -1263,5 +1319,33 @@ mod tests {
         assert_eq!(q.add(NewBatch { sources: vec![], ..batch(vec![], &dest) }).unwrap_err(), "nothing_selected");
         assert!(q.remaining(None, false).is_empty(), "lo cancelado no queda pendiente");
         assert_eq!(q.add(batch(vec![tmp.path().join("a/bien.txt")], &tmp.path().join("no"))).unwrap_err(), "not_a_directory");
+    }
+
+    #[test]
+    fn el_historial_se_guarda_recortado_y_se_lee_en_la_sesion_siguiente() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("destino");
+        std::fs::create_dir_all(&dest).unwrap();
+        let path = tmp.path().join("estado/queue-history.json");
+        let jobs = Arc::new(Jobs::default());
+        let q = Arc::new(Queues::new(jobs, JobOptions::default, |_| {}).with_history(path.clone()));
+        let added = q.add(batch(files(&tmp.path().join("a"), &["1.txt", "2.txt"]), &dest)).unwrap();
+        wait_done(&q, added.job);
+        let next = Queues::new(Arc::new(Jobs::default()), JobOptions::default, |_| {}).with_history(path.clone());
+        let list = next.history();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].job.items_done, list[0].failed), (2, 0));
+        let mut entry = next.history_entry(list[0].id).unwrap();
+        assert_eq!(entry.items[0].items.len(), 2);
+        assert!(!entry.truncated);
+
+        let template = entry.items[0].items[0].clone();
+        entry.items[0].items = (0..1500u32).map(|i| ItemDto { index: i, state: if i % 3 == 0 { ItemState::Error } else { ItemState::Done }, ..template.clone() }).collect();
+        let mut history = crate::history::History::load(path.clone());
+        history.push(entry);
+        let reloaded = crate::history::History::load(path);
+        let big = reloaded.get(reloaded.list()[0].id).unwrap();
+        assert!(big.truncated, "más de 1000 elementos: se recorta");
+        assert_eq!(big.items[0].items.len(), 500, "solo lo que no se copió");
     }
 }

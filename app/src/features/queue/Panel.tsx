@@ -1,13 +1,13 @@
 import { useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AlertCircle, ArrowDown, ArrowUp, CheckCircle2, ChevronsUp, Clock, Download, GripVertical, LoaderCircle, MinusCircle, Pause, Play, SkipForward, Trash2, X, FastForward } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowUp, CheckCircle2, ChevronsUp, Clock, Download, GripVertical, LoaderCircle, MinusCircle, Pause, Play, RotateCcw, SkipForward, Trash2, X, FastForward } from "lucide-react";
 
 import { errorText } from "../../errors";
 import { baseName, formatDate, formatDuration, formatSize, safeName } from "../../format";
 import { localeOf, useSettings, useT } from "../../store/settings";
 import type { QueueBatch, QueueItem, QueueJob } from "./api";
 import { promptExport } from "./prompts";
-import { answer, batchKey, batchRows, choose, closePanel, control, dismiss, editBatch, editItems, jobTone, useQueue, type QueueFilter } from "./store";
+import { answer, batchKey, batchRows, choose, closePanel, control, editBatch, editItems, jobTone, removeHistory, retryHistory, useQueue, type QueueFilter } from "./store";
 
 type Row = { kind: "batch"; batch: QueueBatch; n: number } | { kind: "item"; batch: QueueBatch; item: QueueItem; visible: number[] };
 
@@ -172,9 +172,14 @@ export function QueuePanel() {
   const t = useT();
   const size = useSize();
   const panel = useQueue((s) => s.panel);
-  const job = useQueue((s) => s.jobs.find((j) => j.id === s.panel?.job));
-  const items = useQueue((s) => s.items);
-  const pending = useQueue((s) => s.pending);
+  const viewing = useQueue((s) => (s.panel?.history ? s.viewing : null));
+  const live = useQueue((s) => (s.panel?.history ? undefined : s.jobs.find((j) => j.id === s.panel?.job)));
+  const liveItems = useQueue((s) => s.items);
+  const livePending = useQueue((s) => s.pending);
+  const summary = useQueue((s) => (s.panel?.history ? s.history.find((h) => h.id === s.panel?.job) : undefined));
+  const job = viewing?.job ?? live;
+  const items = viewing ? Object.fromEntries(viewing.items.map((b) => [batchKey(viewing.job.id, b.batch), b.items])) : liveItems;
+  const pending = viewing ? {} : livePending;
   const chosen = useQueue((s) => s.chosen);
   const filter = useQueue((s) => s.filter);
   const speed = useQueue((s) => (job ? s.speed[job.id] ?? 0 : 0));
@@ -199,7 +204,15 @@ export function QueuePanel() {
     overscan: 8,
   });
 
+  if (panel?.history && !viewing) {
+    return (
+      <section className="panel q-panel" aria-busy="true">
+        <p className="muted q-empty">{t("status.loading")}</p>
+      </section>
+    );
+  }
   if (!panel || !job) return null;
+  const historyId = panel.history ? panel.job : null;
   const finished = job.state === "done" || job.state === "cancelled";
   const tone = jobTone(job);
   const running = job.batches.find((b) => b.state === "run");
@@ -265,16 +278,18 @@ export function QueuePanel() {
           {!finished && running && <button className="btn" onClick={() => control(job.id, "skip_batch")}><SkipForward size={15} aria-hidden /> {t("queue.skipBatch")}</button>}
           {!finished && <button className="btn" onClick={() => control(job.id, "cancel")}><X size={15} aria-hidden /> {t("queue.cancel")}</button>}
           {!finished && <button className="btn" onClick={() => promptExport(job.id)}><Download size={15} aria-hidden /> {t("queue.export")}</button>}
-          {finished && <button className="btn" onClick={() => dismiss(job.id)}><Trash2 size={15} aria-hidden /> {t("queue.dismiss")}</button>}
+          {historyId != null && (summary?.failed ?? 0) > 0 && <button className="btn" onClick={() => void retryHistory(historyId)}><RotateCcw size={15} aria-hidden /> {t("queue.retry", { count: summary?.failed ?? 0 })}</button>}
+          {historyId != null && <button className="btn" onClick={() => removeHistory(historyId)}><Trash2 size={15} aria-hidden /> {t("queue.dismiss")}</button>}
         </div>
         <Ask job={job} />
+        {viewing?.truncated && <p className="muted q-note-line">{t("queue.truncated")}</p>}
       </div>
       <div className="q-filters" role="tablist" aria-label={t("queue.filter")}>
         {FILTERS.map((f) => (
           <button key={f} role="tab" aria-selected={filter === f} className="q-filter" onClick={() => useQueue.setState({ filter: f })}>{t(`queue.filter.${f}`)}</button>
         ))}
         <span className="tool-spacer" />
-        <span className="muted q-hint">{t("queue.hint")}</span>
+        {!finished && <span className="muted q-hint">{t("queue.hint")}</span>}
       </div>
       <div className="q-list" ref={scroller}>
         <div style={{ height: virtual.getTotalSize(), position: "relative" }}>
