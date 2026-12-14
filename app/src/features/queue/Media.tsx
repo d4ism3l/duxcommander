@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { Cpu, HardDrive, MemoryStick, Server, Usb, Zap, type LucideIcon } from "lucide-react";
+import { Cpu, Gauge, HardDrive, MemoryStick, Server, Usb, Zap, type LucideIcon } from "lucide-react";
 
 import { errorText } from "../../errors";
 import { formatSize } from "../../format";
 import { activeTab, usePanels, type Side } from "../../store/panels";
 import { localeOf, updateSettings, useSettings, useT } from "../../store/settings";
-import { queueApi, type MediaKind, type MediaReport } from "./api";
+import { queueApi, type MediaKind, type MediaMeasure, type MediaReport } from "./api";
 
 const ICONS: Record<MediaKind, LucideIcon> = { nvme: Zap, ssd: HardDrive, hdd: HardDrive, usb: Usb, network: Server, memory: MemoryStick, unknown: HardDrive };
 
@@ -29,6 +29,8 @@ export function QueueMediaView() {
   const rightKey = usePanels((s) => activeTab("right", s)?.path);
   const [report, setReport] = useState<MediaReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [measuring, setMeasuring] = useState<Side | null>(null);
+  const [measured, setMeasured] = useState<{ side: Side; path: string; result: MediaMeasure } | { side: Side; path: string; error: string } | null>(null);
   const sides = (["left", "right"] as Side[]).map((side) => ({ side, path: localPath(side) })).filter((p): p is { side: Side; path: string } => !!p.path);
 
   useEffect(() => {
@@ -42,6 +44,22 @@ export function QueueMediaView() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leftKey, rightKey, queue]);
+
+  const measure = (side: Side, path: string) => {
+    setMeasuring(side);
+    setMeasured(null);
+    queueApi.measure(path).then(
+      (result) => setMeasured({ side, path, result }),
+      (e) => setMeasured({ side, path, error: errorText(t, e) }),
+    ).finally(() => setMeasuring(null));
+  };
+  const applyMeasured = (m: MediaMeasure) =>
+    updateSettings((d) => {
+      d.queue.mode = "manual";
+      d.queue.parallel_devices = report?.machine.parallel_devices ?? d.queue.parallel_devices;
+      d.queue.small_workers = m.small_workers;
+      d.queue.same_device = m.same_device;
+    });
 
   if (error) return <p className="field-error" role="alert">{error}</p>;
   if (!report) return <p className="muted">{t("status.loading")}</p>;
@@ -70,7 +88,7 @@ export function QueueMediaView() {
       </p>
       {sides.length > 0 && (
         <ul className="q-media-paths">
-          {sides.map(({ side }, i) => {
+          {sides.map(({ side, path }, i) => {
             const info = report.paths[i];
             if (!info) return null;
             return (
@@ -78,10 +96,32 @@ export function QueueMediaView() {
                 <span className="q-media-side">{t(`queue.media.${side}`)}</span>
                 <span className="q-media-kind"><MediaIcon kind={info.kind} /> {t(`queue.media.kind.${info.kind}`)}</span>
                 <span className="muted mono">{[info.disk, info.fs, info.mount].filter(Boolean).join(" · ")}</span>
+                <button type="button" className="btn q-media-measure" disabled={measuring !== null} title={t("queue.media.measureHint", { path })} onClick={() => measure(side, path)}>
+                  <Gauge size={13} aria-hidden /> {measuring === side ? t("queue.media.measuring") : t("queue.media.measure")}
+                </button>
               </li>
             );
           })}
         </ul>
+      )}
+      {measured && "error" in measured && <p className="field-error" role="alert">{measured.error}</p>}
+      {measured && "result" in measured && (
+        <div className="q-media-result" role="status">
+          <p>
+            {t("queue.media.measured", {
+              side: t(`queue.media.${measured.side}`),
+              files: Math.round(Math.max(...measured.result.small.map((r) => r.files_per_s))),
+              big: Math.round(measured.result.big_mb_s),
+              parallel: Math.round(measured.result.parallel_mb_s),
+              seconds: measured.result.seconds.toFixed(1),
+            })}
+          </p>
+          <p className="muted mono">{measured.result.small.map((r) => `${r.threads}: ${Math.round(r.files_per_s)}/s`).join(" · ")}</p>
+          <p>
+            {t("queue.media.measuredRec", { workers: measured.result.small_workers, same: measured.result.same_device })}{" "}
+            <button type="button" className="btn" onClick={() => applyMeasured(measured.result)}>{t("queue.media.useMeasured")}</button>
+          </p>
+        </div>
       )}
       {limits && (
         <p className="q-media-now">

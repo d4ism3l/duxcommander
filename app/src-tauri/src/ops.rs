@@ -435,6 +435,10 @@ impl Jobs {
                 Work::Run(job) => crate::slots::of_job(job, &opts.queue),
                 Work::Resume(_) | Work::Undo(..) => Vec::new(),
             };
+            let small_threads = match &work {
+                Work::Run(job) => crate::slots::small_threads_of(job, &opts.queue),
+                Work::Resume(_) | Work::Undo(..) => 1,
+            };
             if !jobs.gate.acquire(id, &slots, &|| control.is_cancelled(), &mut queued) {
                 jobs.running.lock().unwrap().remove(&id);
                 jobs.answers.lock().unwrap().remove(&id);
@@ -478,6 +482,7 @@ impl Jobs {
                 rate_limit: (opts.rate_limit > 0).then_some(opts.rate_limit),
                 sync: Some(opts.durable),
                 on_conflict: Some(&mut ask),
+                small_threads,
                 ..Options::default()
             };
             let carry = match &work {

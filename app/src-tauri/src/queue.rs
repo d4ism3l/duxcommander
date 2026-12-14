@@ -1,6 +1,7 @@
 //! Cola de copias por destino. Un trabajo agrupa los lotes que van al mismo dispositivo (o a la
-//! misma carpeta si no se sabe el dispositivo) y los hace de uno en uno, en un solo hilo; trabajos
-//! de dispositivos distintos corren en paralelo con el mismo límite que el resto de trabajos.
+//! misma carpeta si no se sabe el dispositivo) y los hace de uno en uno; con «Lotes del mismo
+//! trabajo a la vez» y un disco que lo admita, varios lotes corren a la vez, cada uno con su turno.
+//! Trabajos de dispositivos distintos corren en paralelo con el mismo límite que el resto.
 //! Cada lote es un `dux_ops::Job` con su diario y su registro para deshacer; el orden de sus
 //! elementos pendientes se puede cambiar mientras corre. El estado llega a la interfaz con
 //! `emit`: un resumen del trabajo como mucho cada 100 ms y solo los elementos que cambiaron.
@@ -16,6 +17,7 @@ use dux_ops::{Conflict, ConflictAnswer, ConflictInfo, Control, Decision, ItemEnd
 use serde::{Deserialize, Serialize};
 
 use crate::ops::{AskDto, ConflictDto, ErrorDto, JobOptions, Jobs};
+use crate::slots::Slot;
 
 const EMIT_EVERY: Duration = Duration::from_millis(100);
 
@@ -226,6 +228,11 @@ struct Batch {
     skipped: u64,
     warning: Option<String>,
     dirty: HashSet<u32>,
+    control: Option<Arc<Control>>,
+    answer: Option<Sender<ConflictAnswer>>,
+    /// Elemento en curso y lo que llevaba el lote al empezarlo (bytes y ficheros).
+    running: Option<(u32, u64, u64)>,
+    run_files: u64,
 }
 
 impl Batch {
@@ -284,15 +291,16 @@ struct QJob {
     paused: bool,
     cancelled: bool,
     batches: Vec<Batch>,
-    control: Option<Arc<Control>>,
-    answer: Option<Sender<ConflictAnswer>>,
     ask: Option<AskDto>,
+    /// Lote cuyo conflicto se está preguntando: las preguntas van de una en una.
+    asking: Option<u64>,
     current: String,
     current_done: u64,
     current_total: u64,
-    /// Elemento en curso y lo que llevaba el lote al empezarlo (bytes y ficheros).
-    running: Option<(usize, u32, u64, u64)>,
-    run_files: u64,
+    /// Discos que ocupa el trabajo, para los turnos de los lotes que van a la vez.
+    slots: Vec<Slot>,
+    /// Hilos de lotes a la vez en marcha o esperando turno, además del principal.
+    lanes: usize,
     seq: u64,
     started_ms: u64,
     finished_ms: Option<u64>,
@@ -319,7 +327,7 @@ impl QJob {
                 }
             }
         }
-        files_done += self.run_files;
+        files_done += self.batches.iter().map(|b| b.run_files).sum::<u64>();
         JobDto {
             id: self.id,
             label: self.label.clone(),
@@ -676,6 +684,10 @@ impl Queues {
             skipped: 0,
             warning: None,
             dirty: (0..new.sources.len() as u32).collect(),
+            control: None,
+            answer: None,
+            running: None,
+            run_files: 0,
         };
         let (job_id, appended) = {
             let mut state = self.lock();
@@ -697,14 +709,13 @@ impl Queues {
                         paused: false,
                         cancelled: false,
                         batches: vec![batch],
-                        control: None,
-                        answer: None,
                         ask: None,
+                        asking: None,
                         current: String::new(),
                         current_done: 0,
                         current_total: 0,
-                        running: None,
-                        run_files: 0,
+                        slots: Vec::new(),
+                        lanes: 0,
                         seq: 0,
                         started_ms: now_ms(),
                         finished_ms: None,
@@ -725,6 +736,8 @@ impl Queues {
         if !appended {
             let queues = self.clone();
             std::thread::spawn(move || queues.work(job_id));
+        } else {
+            self.spawn_lanes(job_id);
         }
         self.publish(job_id, true);
         self.send_order(job_id, batch_id);
@@ -732,7 +745,7 @@ impl Queues {
         Ok(AddResult { job: job_id, batch: batch_id, appended })
     }
 
-    fn plan_batch(&self, job_id: u64, batch_id: u64, job: &Job) {
+    fn plan_batch(self: &Arc<Self>, job_id: u64, batch_id: u64, job: &Job) {
         let control = Control::default();
         let totals = dux_ops::plan(job, &control).unwrap_or_default();
         {
@@ -754,6 +767,7 @@ impl Queues {
             }
         }
         self.wake.notify_all();
+        self.spawn_lanes(job_id);
         self.publish(job_id, true);
     }
 
@@ -769,9 +783,11 @@ impl Queues {
         if started {
             if let Some(job) = self.lock().iter_mut().find(|j| j.id == id) {
                 job.state = JobState::Running;
+                job.slots = slots;
             }
             self.publish(id, true);
             while let Some(batch) = self.next_batch(id) {
+                self.spawn_lanes(id);
                 self.run_batch(id, batch);
             }
             self.jobs.end_turn(id);
@@ -782,7 +798,6 @@ impl Queues {
                 job.state = if job.cancelled { JobState::Cancelled } else { JobState::Done };
                 job.finished_ms = Some(now_ms());
                 job.current.clear();
-                job.control = None;
                 for batch in &mut job.batches {
                     if matches!(batch.state, BatchState::Planning | BatchState::Wait) {
                         batch.state = BatchState::Cancelled;
@@ -799,27 +814,88 @@ impl Queues {
         self.persist();
     }
 
-    /// El siguiente lote listo. Espera mientras el trabajo está en pausa o el lote siguiente aún
-    /// se está contando; `None` cuando no queda nada o se canceló (y entonces ya no admite lotes).
+    /// El siguiente lote listo, ya marcado en curso. Espera mientras el trabajo está en pausa, el
+    /// lote siguiente aún se está contando u otro lote del trabajo sigue en curso; `None` cuando
+    /// no queda nada o se canceló (y entonces ya no admite lotes).
     fn next_batch(&self, id: u64) -> Option<u64> {
         let mut state = self.lock();
         loop {
             let job = state.iter_mut().find(|j| j.id == id)?;
-            if job.cancelled {
+            let running = job.batches.iter().any(|b| b.state == BatchState::Run);
+            if job.cancelled && !running {
                 job.state = JobState::Cancelled;
                 return None;
             }
-            let ready = job.batches.iter().find(|b| b.state == BatchState::Wait).map(|b| b.id);
-            let planning = job.batches.iter().any(|b| b.state == BatchState::Planning);
-            match ready {
-                Some(batch) if !job.paused => return Some(batch),
-                None if !planning => {
-                    job.state = JobState::Done;
-                    return None;
-                }
-                _ => state = self.wake.wait_timeout(state, Duration::from_millis(200)).unwrap().0,
+            if !job.cancelled && !job.paused && let Some(batch) = Self::take_ready(job) {
+                return Some(batch);
             }
+            let busy = job.batches.iter().any(|b| matches!(b.state, BatchState::Planning | BatchState::Run));
+            if !busy {
+                job.state = JobState::Done;
+                return None;
+            }
+            state = self.wake.wait_timeout(state, Duration::from_millis(200)).unwrap().0;
         }
+    }
+
+    fn take_ready(job: &mut QJob) -> Option<u64> {
+        let batch = job.batches.iter_mut().find(|b| b.state == BatchState::Wait)?;
+        batch.state = BatchState::Run;
+        Some(batch.id)
+    }
+
+    /// Lotes de un trabajo que pueden ir a la vez: uno salvo con «Lotes del mismo trabajo a la
+    /// vez», y entonces lo que admite el disco más lento que ocupa. Si no se reconoce ningún
+    /// disco, solo el valor manual; en automático, uno.
+    fn lanes_for(&self, slots: &[Slot]) -> usize {
+        let queue = (self.options)().queue;
+        if !queue.batches_parallel {
+            return 1;
+        }
+        let unknown = if queue.mode == "manual" { queue.same_device as usize } else { 1 };
+        slots.iter().map(|s| s.cap).min().unwrap_or(unknown).max(1)
+    }
+
+    /// Lanza hilos para los lotes en espera que pueden ir a la vez que el que está en curso.
+    fn spawn_lanes(self: &Arc<Self>, id: u64) {
+        let extra = {
+            let mut state = self.lock();
+            let Some(job) = state.iter_mut().find(|j| j.id == id && j.state == JobState::Running && !j.cancelled) else { return };
+            let waiting = job.batches.iter().filter(|b| b.state == BatchState::Wait).count();
+            let room = self.lanes_for(&job.slots).saturating_sub(1 + job.lanes);
+            let extra = room.min(waiting);
+            job.lanes += extra;
+            (extra, job.slots.clone())
+        };
+        for _ in 0..extra.0 {
+            let (queues, slots) = (self.clone(), extra.1.clone());
+            std::thread::spawn(move || queues.lane(id, &slots));
+        }
+    }
+
+    /// Un hilo de lotes a la vez: pide su propio turno en los discos del trabajo, hace lotes en
+    /// espera mientras los haya y suelta el turno.
+    fn lane(&self, id: u64, slots: &[Slot]) {
+        let turn = self.jobs.new_id();
+        let idle = || self.lock().iter().find(|j| j.id == id).is_none_or(|j| !j.live() || j.paused || !j.batches.iter().any(|b| b.state == BatchState::Wait));
+        if self.jobs.wait_turn(turn, slots, &idle, &mut || {}) {
+            loop {
+                let batch = {
+                    let mut state = self.lock();
+                    match state.iter_mut().find(|j| j.id == id) {
+                        Some(job) if job.live() && !job.paused => Self::take_ready(job),
+                        _ => None,
+                    }
+                };
+                let Some(batch) = batch else { break };
+                self.run_batch(id, batch);
+            }
+            self.jobs.end_turn(turn);
+        }
+        if let Some(job) = self.lock().iter_mut().find(|j| j.id == id) {
+            job.lanes = job.lanes.saturating_sub(1);
+        }
+        self.wake.notify_all();
     }
 
     fn run_batch(&self, id: u64, batch_id: u64) {
@@ -828,11 +904,14 @@ impl Queues {
         let (sources, dest_dir, kind, conflict, planned) = {
             let mut state = self.lock();
             let Some(job) = state.iter_mut().find(|j| j.id == id) else { return };
-            job.control = Some(control.clone());
-            job.answer = Some(tx);
-            job.running = None;
-            job.run_files = 0;
+            if job.paused {
+                control.pause();
+            }
             let Some(batch) = job.batch(batch_id) else { return };
+            batch.control = Some(control.clone());
+            batch.answer = Some(tx);
+            batch.running = None;
+            batch.run_files = 0;
             batch.state = BatchState::Run;
             let sources: Vec<PathBuf> = batch.items.iter().map(|i| PathBuf::from(&i.path)).collect();
             let planned: Vec<ItemTotals> = batch.items.iter().map(|i| ItemTotals { files: i.files, bytes: i.bytes }).collect();
@@ -844,11 +923,12 @@ impl Queues {
             BatchKind::Move => Job::Move { sources, dest_dir, conflict: dux_conflict(conflict) },
         };
         let opts = (self.options)();
+        let small_threads = crate::slots::small_threads_of(&job, &opts.queue);
         let carry = opts.copy_comments.then(|| crate::comments::CarryPlan::of(&job));
         let mut next = || self.take_next(id, batch_id);
         let mut on_item = |end: &ItemEnd| self.item_ended(id, batch_id, end);
         let mut report = |p: &Progress| self.progress(id, batch_id, p);
-        let mut ask = |info: &ConflictInfo| self.ask(id, info, &rx);
+        let mut ask = |info: &ConflictInfo| self.ask(id, batch_id, info, &rx);
         let options = Options {
             journal_dir: opts.journal_dir.clone(),
             verify: opts.verify,
@@ -858,6 +938,7 @@ impl Queues {
             next_item: Some(&mut next),
             on_item: Some(&mut on_item),
             planned: Some(planned),
+            small_threads,
             ..Options::default()
         };
         let outcome = dux_ops::run_with(job, options, &control, &mut report);
@@ -870,15 +951,20 @@ impl Queues {
         {
             let mut state = self.lock();
             if let Some(job) = state.iter_mut().find(|j| j.id == id) {
-                job.control = None;
-                job.answer = None;
-                job.ask = None;
-                job.running = None;
-                job.run_files = 0;
-                job.current.clear();
-                job.current_done = 0;
-                job.current_total = 0;
+                if job.asking == Some(batch_id) {
+                    job.asking = None;
+                    job.ask = None;
+                }
+                if !job.batches.iter().any(|b| b.id != batch_id && b.state == BatchState::Run) {
+                    job.current.clear();
+                    job.current_done = 0;
+                    job.current_total = 0;
+                }
                 if let Some(batch) = job.batch(batch_id) {
+                    batch.control = None;
+                    batch.answer = None;
+                    batch.running = None;
+                    batch.run_files = 0;
                     let p = &outcome.progress;
                     batch.errors = p.errors.iter().map(|e| ErrorDto { path: e.path.clone(), code: e.code.clone() }).collect();
                     batch.errors_total = p.errors.len() as u64 + p.errors_dropped;
@@ -893,6 +979,7 @@ impl Queues {
                 }
             }
         }
+        self.wake.notify_all();
         self.publish(id, true);
         self.persist();
     }
@@ -914,9 +1001,9 @@ impl Queues {
     fn item_ended(&self, id: u64, batch_id: u64, end: &ItemEnd) {
         let mut state = self.lock();
         let Some(job) = state.iter_mut().find(|j| j.id == id) else { return };
-        job.running = None;
-        job.run_files = 0;
         let Some(batch) = job.batch(batch_id) else { return };
+        batch.running = None;
+        batch.run_files = 0;
         let Some(item) = batch.items.get_mut(end.index) else { return };
         let (state, code) = match &end.result {
             ItemResult::Done => (ItemState::Done, None),
@@ -935,21 +1022,24 @@ impl Queues {
         {
             let mut state = self.lock();
             let Some(job) = state.iter_mut().find(|j| j.id == id) else { return };
-            job.current.clone_from(&p.current);
-            job.current_done = p.current_done;
-            job.current_total = p.current_total;
-            if let Some(index) = p.item {
-                let base = match job.running {
-                    Some((b, i, bytes, files)) if b as u64 == batch_id && i == index => (bytes, files),
+            let first = job.batches.iter().find(|b| b.state == BatchState::Run).map(|b| b.id);
+            if first.is_none_or(|b| b == batch_id) {
+                job.current.clone_from(&p.current);
+                job.current_done = p.current_done;
+                job.current_total = p.current_total;
+            }
+            if let Some(index) = p.item
+                && let Some(batch) = job.batch(batch_id)
+            {
+                let base = match batch.running {
+                    Some((i, bytes, files)) if i == index => (bytes, files),
                     _ => {
-                        job.running = Some((batch_id as usize, index, p.bytes_done, p.files_done));
+                        batch.running = Some((index, p.bytes_done, p.files_done));
                         (p.bytes_done, p.files_done)
                     }
                 };
-                job.run_files = p.files_done.saturating_sub(base.1);
-                if let Some(batch) = job.batch(batch_id)
-                    && let Some(item) = batch.items.get_mut(index as usize)
-                {
+                batch.run_files = p.files_done.saturating_sub(base.1);
+                if let Some(item) = batch.items.get_mut(index as usize) {
                     item.done = p.bytes_done.saturating_sub(base.0).min(item.bytes);
                 }
             }
@@ -957,9 +1047,22 @@ impl Queues {
         self.publish(id, false);
     }
 
-    fn ask(&self, id: u64, info: &ConflictInfo, rx: &std::sync::mpsc::Receiver<ConflictAnswer>) -> ConflictAnswer {
+    /// Pregunta un conflicto y espera la respuesta. Si otro lote del trabajo ya está preguntando,
+    /// espera a que termine: las preguntas van de una en una.
+    fn ask(&self, id: u64, batch_id: u64, info: &ConflictInfo, rx: &std::sync::mpsc::Receiver<ConflictAnswer>) -> ConflictAnswer {
         let millis = |t: Option<SystemTime>| t.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).and_then(|d| i64::try_from(d.as_millis()).ok());
-        if let Some(job) = self.lock().iter_mut().find(|j| j.id == id) {
+        let mut state = self.lock();
+        loop {
+            match state.iter().find(|j| j.id == id) {
+                Some(job) if job.cancelled => return ConflictAnswer { decision: Decision::Cancel, apply_to_all: false },
+                Some(job) if job.asking.is_some_and(|b| b != batch_id) => {
+                    state = self.wake.wait_timeout(state, Duration::from_millis(200)).unwrap().0;
+                }
+                _ => break,
+            }
+        }
+        if let Some(job) = state.iter_mut().find(|j| j.id == id) {
+            job.asking = Some(batch_id);
             job.ask = Some(AskDto {
                 src: info.src.to_string_lossy().into_owned(),
                 dst: info.dst.to_string_lossy().into_owned(),
@@ -969,11 +1072,14 @@ impl Queues {
                 dst_mtime: millis(info.dst_modified),
             });
         }
+        drop(state);
         self.publish(id, true);
         let answer = rx.recv().unwrap_or(ConflictAnswer { decision: Decision::Cancel, apply_to_all: false });
         if let Some(job) = self.lock().iter_mut().find(|j| j.id == id) {
             job.ask = None;
+            job.asking = None;
         }
+        self.wake.notify_all();
         self.publish(id, true);
         answer
     }
@@ -987,40 +1093,51 @@ impl Queues {
             "cancel" => Decision::Cancel,
             _ => return Err("invalid_decision".into()),
         };
-        let sender = self.lock().iter().find(|j| j.id == id).and_then(|j| j.answer.clone()).ok_or("job_gone")?;
+        let sender = self
+            .lock()
+            .iter()
+            .find(|j| j.id == id)
+            .and_then(|j| j.asking.and_then(|b| j.batches.iter().find(|x| x.id == b)).and_then(|b| b.answer.clone()))
+            .ok_or("job_gone")?;
         sender.send(ConflictAnswer { decision, apply_to_all }).map_err(|_| "job_gone".to_owned())
     }
 
-    pub fn control(&self, id: u64, action: JobAction) -> Result<(), String> {
+    pub fn control(self: &Arc<Self>, id: u64, action: JobAction) -> Result<(), String> {
         {
             let mut state = self.lock();
             let job = state.iter_mut().find(|j| j.id == id && j.live()).ok_or("job_gone")?;
             match action {
                 JobAction::Pause => {
                     job.paused = true;
-                    if let Some(c) = &job.control {
-                        c.pause();
-                    }
+                    job.batches.iter().filter_map(|b| b.control.as_ref()).for_each(|c| c.pause());
                 }
                 JobAction::Resume => {
                     job.paused = false;
-                    if let Some(c) = &job.control {
-                        c.resume();
-                    }
+                    job.batches.iter().filter_map(|b| b.control.as_ref()).for_each(|c| c.resume());
                 }
                 JobAction::Cancel => {
                     job.cancelled = true;
-                    if let Some(c) = &job.control {
-                        c.cancel();
-                    }
-                    if let Some(tx) = &job.answer {
-                        let _ = tx.send(ConflictAnswer { decision: Decision::Cancel, apply_to_all: false });
+                    for batch in &job.batches {
+                        if let Some(c) = &batch.control {
+                            c.cancel();
+                        }
+                        if let Some(tx) = &batch.answer {
+                            let _ = tx.send(ConflictAnswer { decision: Decision::Cancel, apply_to_all: false });
+                        }
                     }
                 }
                 JobAction::SkipBatch => {
-                    let c = job.control.as_ref().ok_or("not_running")?;
-                    c.cancel();
-                    if let Some(tx) = &job.answer {
+                    let asking = job.asking;
+                    let batch = job
+                        .batches
+                        .iter()
+                        .find(|b| Some(b.id) == asking && b.control.is_some())
+                        .or_else(|| job.batches.iter().find(|b| b.control.is_some()))
+                        .ok_or("not_running")?;
+                    if let Some(c) = &batch.control {
+                        c.cancel();
+                    }
+                    if let Some(tx) = &batch.answer {
                         let _ = tx.send(ConflictAnswer { decision: Decision::Cancel, apply_to_all: false });
                     }
                 }
@@ -1032,6 +1149,9 @@ impl Queues {
             }
         }
         self.wake.notify_all();
+        if matches!(action, JobAction::Resume) {
+            self.spawn_lanes(id);
+        }
         self.publish(id, true);
         Ok(())
     }
@@ -1304,6 +1424,46 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, QueueEvent::History { entry } if entry.job.id == first.job)));
         drop(events);
         assert!(q.add(batch(files(&tmp.path().join("c"), &["6.txt"]), &dest)).unwrap().job != first.job, "terminado: trabajo nuevo");
+    }
+
+    #[test]
+    fn con_lotes_a_la_vez_dos_lotes_del_mismo_trabajo_corren_juntos_y_sin_el_ajuste_de_uno_en_uno() {
+        let run = |parallel: bool| {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("destino");
+            std::fs::create_dir_all(&dest).unwrap();
+            let jobs = Arc::new(Jobs::default());
+            jobs.set_limit(0);
+            let options = move || JobOptions {
+                rate_limit: 64 * 1024,
+                queue: crate::settings::QueueSettings { mode: "manual".into(), same_device: 2, batches_parallel: parallel, ..Default::default() },
+                ..JobOptions::default()
+            };
+            let q = Arc::new(Queues::new(jobs, options, |_| {}));
+            let big = |dir: &str| {
+                let d = tmp.path().join(dir);
+                std::fs::create_dir_all(&d).unwrap();
+                let p = d.join(format!("{dir}.bin"));
+                std::fs::write(&p, vec![7u8; 96 * 1024]).unwrap();
+                vec![p]
+            };
+            let first = q.add(batch(big("a"), &dest)).unwrap();
+            let second = q.add(batch(big("b"), &dest)).unwrap();
+            assert_eq!(first.job, second.job);
+            let mut most = 0;
+            let start = Instant::now();
+            while q.list().iter().any(|f| f.job.id == first.job) && start.elapsed() < Duration::from_secs(20) {
+                let now = q.list().iter().filter(|f| f.job.id == first.job).map(|f| f.job.batches.iter().filter(|b| b.state == BatchState::Run).count()).sum::<usize>();
+                most = most.max(now);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let full = wait_done(&q, first.job);
+            assert_eq!(full.job.state, JobState::Done);
+            assert!(dest.join("a.bin").exists() && dest.join("b.bin").exists());
+            most
+        };
+        assert_eq!(run(true), 2, "con el ajuste, los dos lotes a la vez");
+        assert_eq!(run(false), 1, "sin el ajuste, de uno en uno");
     }
 
     #[test]

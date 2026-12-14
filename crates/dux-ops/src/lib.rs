@@ -15,6 +15,7 @@ mod copy;
 mod journal;
 mod options;
 mod paths;
+mod small;
 mod undo;
 
 use std::fs;
@@ -143,6 +144,9 @@ pub(crate) struct Ctx<'a> {
     pub next_item: Option<Box<NextFn<'a>>>,
     pub on_item: Option<Box<ItemFn<'a>>>,
     pub planned: Option<Vec<ItemTotals>>,
+    pub small_threads: usize,
+    /// Búfer de copia que se reutiliza de un fichero a otro.
+    pub buf: Vec<u8>,
 }
 
 /// Marca de lo que llevaba el trabajo al empezar un elemento, para saber cómo acabó.
@@ -176,7 +180,14 @@ impl<'a> Ctx<'a> {
             next_item: options.next_item.map(|f| Box::new(f) as Box<NextFn<'a>>),
             on_item: options.on_item.map(|f| Box::new(f) as Box<ItemFn<'a>>),
             planned: options.planned,
+            small_threads: options.small_threads.max(1),
+            buf: Vec::new(),
         }
+    }
+
+    /// Hilos para los ficheros pequeños: uno si algo exige ir de uno en uno.
+    pub fn small_threads(&self) -> usize {
+        if self.verify || self.limiter.is_some() || self.sparse || !self.fault.idle() { 1 } else { self.small_threads }
     }
 
     /// Siguiente elemento de primer nivel: el que diga `next_item` o, sin él, el siguiente en
@@ -477,3 +488,5 @@ mod tests_options;
 mod tests_undo;
 #[cfg(test)]
 mod tests_items;
+#[cfg(test)]
+mod tests_small;

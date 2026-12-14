@@ -27,6 +27,17 @@ export interface QueueLimits extends Recommendation {
   parallel_devices: number;
 }
 
+/** Resultado del botón «Medir». */
+export interface MediaMeasure {
+  media: MediaInfo;
+  small: { threads: number; files_per_s: number }[];
+  small_workers: number;
+  big_mb_s: number;
+  parallel_mb_s: number;
+  same_device: number;
+  seconds: number;
+}
+
 export interface MediaReport {
   machine: { cpus: number; memory: number | null; parallel_devices: number };
   paths: MediaInfo[];
@@ -176,6 +187,7 @@ export interface QueueBackend {
   importDiscard(token: number): Promise<void>;
   recovered(): Promise<ImportPreview | null>;
   mediaReport(paths: string[]): Promise<MediaReport>;
+  measure(path: string): Promise<MediaMeasure>;
   onEvent(handler: (e: QueueEvent) => void): Promise<() => void>;
 }
 
@@ -199,6 +211,7 @@ const tauriBackend: QueueBackend = {
   importDiscard: (token) => invoke("dux_queue_import_discard", { token }),
   recovered: () => invoke("dux_queue_recovered"),
   mediaReport: (paths) => invoke("dux_media_report", { paths }),
+  measure: (path) => invoke("dux_media_measure", { path }),
   onEvent: (handler) => listen<QueueEvent>("dux://queue", (e) => handler(e.payload)),
 };
 
@@ -322,7 +335,7 @@ export function mockMedia(path: string): MediaInfo {
 }
 
 const MOCK_BASE: Record<MediaKind, Recommendation> = {
-  nvme: { same_device: 2, small_workers: 16 }, memory: { same_device: 2, small_workers: 16 }, ssd: { same_device: 2, small_workers: 8 },
+  nvme: { same_device: 2, small_workers: 32 }, memory: { same_device: 2, small_workers: 8 }, ssd: { same_device: 2, small_workers: 8 },
   hdd: { same_device: 1, small_workers: 2 }, usb: { same_device: 1, small_workers: 3 }, network: { same_device: 1, small_workers: 16 }, unknown: { same_device: 1, small_workers: 4 },
 };
 
@@ -464,6 +477,14 @@ const mockBackend: QueueBackend = {
       table: MEDIA_KINDS.map((kind) => ({ kind, recommended: workers(MOCK_BASE[kind]) })),
       limits,
     };
+  },
+  async measure(path) {
+    await new Promise((r) => setTimeout(r, 400));
+    const media = mockMedia(path);
+    const slow = media.kind === "hdd" || media.kind === "usb";
+    const small = [1, 2, 4, 8, 16].map((threads) => ({ threads, files_per_s: slow ? 90 + threads * 2 : 360 * Math.min(threads, 8) }));
+    const big = slow ? 110 : 1040;
+    return { media, small, small_workers: slow ? 1 : 8, big_mb_s: big, parallel_mb_s: slow ? 104 : 1900, same_device: slow ? 1 : 2, seconds: 2.3 };
   },
   async exportTo(_job, path) {
     if (!path.startsWith("/")) throw "path_not_absolute";

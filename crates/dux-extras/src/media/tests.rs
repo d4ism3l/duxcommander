@@ -11,7 +11,7 @@ fn manda_el_medio_mas_lento_y_el_mismo_disco_duro_no_escribe_en_paralelo() {
     let nvme = info(MediaKind::Nvme, "nvme0n1");
     let hdd = info(MediaKind::Hdd, "sda");
     let usb = info(MediaKind::Usb, "sdb");
-    assert_eq!(recommend(&nvme, &nvme, 16), Recommendation { same_device: 2, small_workers: 16 });
+    assert_eq!(recommend(&nvme, &nvme, 16), Recommendation { same_device: 2, small_workers: 32 }, "medido en H5: un NVMe con fsync sigue ganando hasta 32 hilos");
     assert_eq!(recommend(&hdd, &nvme, 16).small_workers, 2, "un disco duro de origen limita los hilos");
     assert_eq!(recommend(&nvme, &usb, 16), Recommendation { same_device: 1, small_workers: 3 });
     assert_eq!(recommend(&hdd, &hdd, 16).same_device, 1);

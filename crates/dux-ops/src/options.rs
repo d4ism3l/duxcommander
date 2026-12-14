@@ -88,6 +88,9 @@ pub struct Options<'a> {
     /// Recuento ya hecho con [`crate::plan`] para no volver a recorrer los orígenes al copiar.
     /// Se ignora si no tiene un total por origen.
     pub planned: Option<Vec<ItemTotals>>,
+    /// Hilos para los ficheros pequeños de una carpeta. 1 (o 0): de uno en uno. Sin efecto con
+    /// verificación, límite de velocidad, copia dispersa o fallos inyectados.
+    pub small_threads: usize,
 }
 
 /// Ficheros y bytes de un elemento de primer nivel (una carpeta cuenta todo lo que tiene dentro).
@@ -131,6 +134,7 @@ impl Default for Options<'_> {
             next_item: None,
             on_item: None,
             planned: None,
+            small_threads: 1,
         }
     }
 }
@@ -150,6 +154,11 @@ impl FaultState {
 
     pub fn wrote(&mut self, bytes: u64) -> Result<(), Halt> {
         Self::spend(&mut self.bytes_left, bytes)
+    }
+
+    /// Sin fallos inyectados.
+    pub fn idle(&self) -> bool {
+        self.bytes_left.is_none() && self.files_left.is_none() && !self.corrupt
     }
 
     pub fn item_done(&mut self) -> Result<(), Halt> {

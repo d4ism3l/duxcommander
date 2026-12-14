@@ -1,5 +1,6 @@
 mod archive;
 mod backup;
+mod bench;
 mod attrs;
 mod dirs;
 mod dragout;
@@ -915,6 +916,12 @@ async fn dux_media_report(app: AppHandle, paths: Vec<String>) -> Result<MediaRep
     .await
 }
 
+/// Botón «Medir»: copia un juego de prueba a la ruta y recomienda hilos y copias a la vez.
+#[tauri::command]
+async fn dux_media_measure(path: String) -> Result<bench::Measure, String> {
+    blocking(move || bench::measure(Path::new(&path))).await
+}
+
 #[tauri::command]
 fn dux_queue_history(queues: State<'_, Arc<queue::Queues>>) -> Vec<history::Summary> {
     queues.history()
@@ -1496,6 +1503,7 @@ pub fn run() {
             dux_queue_history_entry,
             dux_queue_history_remove,
             dux_media_report,
+            dux_media_measure,
             dux_queue_retry,
             dux_queue_export,
             dux_queue_import,

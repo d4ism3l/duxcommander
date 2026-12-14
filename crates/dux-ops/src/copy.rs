@@ -65,7 +65,7 @@ impl DirId {
     }
 }
 
-fn parent_intact(dst: &Path, parent: Option<DirId>) -> bool {
+pub(crate) fn parent_intact(dst: &Path, parent: Option<DirId>) -> bool {
     match (parent, dst.parent()) {
         (Some(id), Some(dir)) => id.holds(dir),
         _ => true,
@@ -314,6 +314,11 @@ fn finished(ctx: &mut Ctx<'_>, src: &Path, target: &Path, meta: &Metadata, overw
     if ctx.sync {
         fsync_parent(target);
     }
+    settle(ctx, src, target, meta, overwrote);
+}
+
+/// Anota como terminado un elemento cuya carpeta ya está asegurada en disco.
+pub(crate) fn settle(ctx: &mut Ctx<'_>, src: &Path, target: &Path, meta: &Metadata, overwrote: bool) {
     let Some(stamp) = Stamp::at(target) else { return };
     ctx.log(Rec::Done { src: src.to_path_buf(), dst: target.to_path_buf(), src_stamp: Stamp::of(meta), dst_stamp: stamp, over: overwrote });
     ctx.record_copy(src, target, stamp, overwrote);
@@ -330,7 +335,7 @@ fn sibling(candidate: &Path, expected: &Path) -> bool {
 /// También cubre el corte entre el renombrado final y su anotación: sin temporal a la vista y
 /// con un destino del mismo tamaño y fecha que el origen, la copia se da por hecha. Eso solo se
 /// puede saber cuando se conservan las fechas.
-fn already_copied(ctx: &mut Ctx<'_>, src: &Path, dst: &Path, meta: &Metadata) -> Option<(PathBuf, Stamp, bool)> {
+pub(crate) fn already_copied(ctx: &mut Ctx<'_>, src: &Path, dst: &Path, meta: &Metadata) -> Option<(PathBuf, Stamp, bool)> {
     let resume = ctx.resume.as_ref()?;
     let now = Stamp::of(meta);
     if let Some(done) = resume.done.get(src)
@@ -404,9 +409,24 @@ fn copy_dir(ctx: &mut Ctx<'_>, src: &Path, dst: &Path, meta: &Metadata, conflict
             return Ok(());
         }
     };
+    let threads = ctx.small_threads();
+    let mut small = Vec::new();
     for child in children.flatten() {
-        copy_entry(ctx, &child.path(), &dst.join(child.file_name()), conflict, Some(id))?;
+        let (path, target) = (child.path(), dst.join(child.file_name()));
+        let meta = if threads > 1 { fs::symlink_metadata(&path).ok().filter(crate::small::fits) } else { None };
+        let Some(meta) = meta else {
+            crate::small::run(ctx, &mut small, &dst, Some(id))?;
+            copy_entry(ctx, &path, &target, conflict, Some(id))?;
+            continue;
+        };
+        if small.len() >= crate::small::FLUSH || crate::small::clashes(&small, &target) || fs::symlink_metadata(&target).is_ok() {
+            crate::small::run(ctx, &mut small, &dst, Some(id))?;
+        }
+        if let Some(task) = crate::small::prepare(ctx, &path, &target, meta, conflict, Some(id))? {
+            small.push(task);
+        }
     }
+    crate::small::run(ctx, &mut small, &dst, Some(id))?;
     if ctx.preserve && id.holds(&dst) {
         stamp_dir(&dst, meta);
     }
@@ -440,7 +460,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 /// Decide dónde escribir cuando el destino ya existe: la ruta y si pisa algo. `None` significa
 /// omitir.
-fn resolve_conflict(ctx: &mut Ctx<'_>, src: &Path, dst: &Path, src_meta: &Metadata, conflict: Conflict) -> Result<Option<(PathBuf, bool)>, Halt> {
+pub(crate) fn resolve_conflict(ctx: &mut Ctx<'_>, src: &Path, dst: &Path, src_meta: &Metadata, conflict: Conflict) -> Result<Option<(PathBuf, bool)>, Halt> {
     let mut dst = dst.to_path_buf();
     for _ in 0..MAX_ASKS {
         let Ok(existing) = fs::symlink_metadata(&dst) else { return Ok(Some((dst, false))) };
@@ -642,7 +662,7 @@ pub(crate) fn open_source(path: &Path) -> Result<File, String> {
     open_plain(path, File::options().read(true))
 }
 
-fn create_temp(tmp: &Path, meta: &Metadata, preserve: bool) -> Result<File, String> {
+pub(crate) fn create_temp(tmp: &Path, meta: &Metadata, preserve: bool) -> Result<File, String> {
     let mut options = File::options();
     options.read(true).write(true).create_new(true);
     no_follow(&mut options);
@@ -687,7 +707,20 @@ macro_rules! item_try {
     };
 }
 
+/// Escribe el temporal con el búfer del trabajo, que se reutiliza de un fichero a otro.
 fn write_temp(ctx: &mut Ctx<'_>, src: &Path, tmp: &Path, meta: &Metadata, offset: u64) -> Result<Result<(), String>, Halt> {
+    let chunk = CHUNK.min(meta.len().max(1) as usize).max(64 * 1024);
+    let chunk = ctx.limiter.as_ref().map_or(chunk, |l| l.chunk(chunk));
+    let mut buf = std::mem::take(&mut ctx.buf);
+    if buf.len() < chunk {
+        buf.resize(chunk, 0);
+    }
+    let result = write_temp_with(ctx, src, tmp, meta, offset, &mut buf[..chunk]);
+    ctx.buf = buf;
+    result
+}
+
+fn write_temp_with(ctx: &mut Ctx<'_>, src: &Path, tmp: &Path, meta: &Metadata, offset: u64, buf: &mut [u8]) -> Result<Result<(), String>, Halt> {
     let mut input = match open_source(src) {
         Ok(f) => f,
         Err(code) => return Ok(Err(code)),
@@ -697,9 +730,6 @@ fn write_temp(ctx: &mut Ctx<'_>, src: &Path, tmp: &Path, meta: &Metadata, offset
         Ok(f) => f,
         Err(code) => return Ok(Err(code)),
     };
-    let chunk = CHUNK.min(meta.len().max(1) as usize).max(64 * 1024);
-    let chunk = ctx.limiter.as_ref().map_or(chunk, |l| l.chunk(chunk));
-    let mut buf = vec![0u8; chunk];
     let mut hasher = ctx.verify.then(blake3::Hasher::new);
     let mut pos = 0u64;
 
@@ -731,11 +761,41 @@ fn write_temp(ctx: &mut Ctx<'_>, src: &Path, tmp: &Path, meta: &Metadata, offset
     }
 
     let sparse = ctx.sparse || is_sparse(meta);
+    let mut fast = hasher.is_none() && ctx.limiter.is_none() && !sparse;
     let mut hole = false;
     let mut since_checkpoint = 0u64;
     loop {
         ctx.control.check()?;
-        let n = match input.read(&mut buf) {
+        if fast {
+            match crate::small::range_chunk(&input, &output, buf.len()) {
+                Some(Ok(0)) => break,
+                Some(Ok(n)) => {
+                    pos += n as u64;
+                    ctx.progress.bytes_done += n as u64;
+                    ctx.progress.current_done = pos;
+                    ctx.emit();
+                    since_checkpoint += n as u64;
+                    if ctx.journal.is_some() && since_checkpoint >= ctx.checkpoint {
+                        since_checkpoint = 0;
+                        if ctx.sync {
+                            item_try!(output.sync_data());
+                        }
+                        ctx.log(Rec::Part { src: src.to_path_buf(), bytes: pos });
+                        if let Some(journal) = ctx.journal.as_mut() {
+                            journal.flush();
+                        }
+                    }
+                    ctx.fault.wrote(n as u64)?;
+                    continue;
+                }
+                Some(Err(e)) if pos > offset || !crate::small::range_unsupported(&e) => return Ok(Err(io_code(&e))),
+                _ => {
+                    fast = false;
+                    continue;
+                }
+            }
+        }
+        let n = match input.read(buf) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
@@ -785,7 +845,7 @@ fn write_temp(ctx: &mut Ctx<'_>, src: &Path, tmp: &Path, meta: &Metadata, offset
             item_try!(output.seek(SeekFrom::Start(0)));
             item_try!(output.write_all(&[!first[0]]));
         }
-        match hash_matches(ctx, &mut output, hasher.finalize(), &mut buf)? {
+        match hash_matches(ctx, &mut output, hasher.finalize(), buf)? {
             Ok(true) => {}
             Ok(false) => return Ok(Err("verify_failed".into())),
             Err(code) => return Ok(Err(code)),

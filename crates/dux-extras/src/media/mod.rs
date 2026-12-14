@@ -115,7 +115,8 @@ pub fn parallel_devices(cpus: u32) -> u32 {
 
 fn base(kind: MediaKind) -> Recommendation {
     let (same_device, small_workers) = match kind {
-        MediaKind::Nvme | MediaKind::Memory => (2, 16),
+        MediaKind::Nvme => (2, 32),
+        MediaKind::Memory => (2, 8),
         MediaKind::Ssd => (2, 8),
         MediaKind::Hdd => (1, 2),
         MediaKind::Usb => (1, 3),

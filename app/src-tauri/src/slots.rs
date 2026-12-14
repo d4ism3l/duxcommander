@@ -52,6 +52,25 @@ pub fn of_paths(sources: &[PathBuf], dest: Option<&Path>, queue: &QueueSettings)
     from_media(&found, queue, media::machine().cpus)
 }
 
+/// Hilos para los ficheros pequeños al copiar de la carpeta de `source` a `dest`: el valor
+/// manual o el recomendado para los dos medios y el equipo.
+pub fn small_threads(source: Option<&Path>, dest: &Path, queue: &QueueSettings) -> usize {
+    if queue.mode == "manual" {
+        return queue.small_workers.max(1) as usize;
+    }
+    let to = media::detect(dest);
+    let from = source.map(|s| media::detect(s.parent().unwrap_or(s))).unwrap_or_else(|| to.clone());
+    media::recommend(&from, &to, media::machine().cpus).small_workers.max(1) as usize
+}
+
+/// Los hilos para ficheros pequeños de un trabajo de copiar o mover; uno para el resto.
+pub fn small_threads_of(job: &dux_ops::Job, queue: &QueueSettings) -> usize {
+    match job {
+        dux_ops::Job::Copy { sources, dest_dir, .. } | dux_ops::Job::Move { sources, dest_dir, .. } => small_threads(sources.first().map(PathBuf::as_path), dest_dir, queue),
+        dux_ops::Job::Delete { .. } => 1,
+    }
+}
+
 pub fn of_job(job: &dux_ops::Job, queue: &QueueSettings) -> Vec<Slot> {
     match job {
         dux_ops::Job::Copy { sources, dest_dir, .. } | dux_ops::Job::Move { sources, dest_dir, .. } => of_paths(sources, Some(dest_dir), queue),
