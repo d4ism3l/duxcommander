@@ -85,6 +85,7 @@ const PAGES: Page[] = [
       { kind: "select", key: "language", options: ["es", "en"] },
       { kind: "bool", key: "menu_bar" },
       { kind: "bool", key: "toolbar" },
+      { kind: "range", key: "toolbar_frequent", min: 0, max: 8, unit: "" },
       { kind: "bool", key: "drive_bar" },
       { kind: "bool", key: "tab_bar" },
       { kind: "bool", key: "status_line" },

@@ -98,7 +98,7 @@ function BatchHeader({ job, batch, n }: { job: QueueJob; batch: QueueBatch; n: n
   );
 }
 
-function ItemRow({ job, batch, item, visible, dragging, setDragging }: { job: QueueJob; batch: QueueBatch; item: QueueItem; visible: number[]; dragging: { batch: number; index: number } | null; setDragging: (d: { batch: number; index: number } | null) => void }) {
+function ItemRow({ job, batch, item, visible, dragging, setDragging }: { job: QueueJob; batch: QueueBatch; item: QueueItem; visible: number[]; dragging: { batch: number; index: number; over: number | null } | null; setDragging: (d: { batch: number; index: number; over: number | null } | null) => void }) {
   const t = useT();
   const size = useSize();
   const key = batchKey(job.id, batch.id);
@@ -117,24 +117,41 @@ function ItemRow({ job, batch, item, visible, dragging, setDragging }: { job: Qu
       className="q-item"
       data-state={item.state}
       data-chosen={chosen || undefined}
-      data-drop={dragging && dragging.batch === batch.id && waiting && dragging.index !== item.index ? true : undefined}
-      draggable={waiting}
-      onDragStart={(e) => {
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", String(item.index));
-        if (!chosen) choose(job.id, batch.id, item.index, "only", visible);
-        setDragging({ batch: batch.id, index: item.index });
-      }}
-      onDragEnd={() => setDragging(null)}
-      onDragOver={(e) => {
-        if (dragging?.batch === batch.id && waiting) e.preventDefault();
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        if (dragging?.batch !== batch.id || !waiting) return;
-        const moving = useQueue.getState().chosen[key] ?? [dragging.index];
-        if (!moving.includes(item.index)) editItems(job.id, batch.id, moving, "before", item.index);
-        setDragging(null);
+      data-drop={dragging && dragging.batch === batch.id && dragging.over === item.index && waiting && dragging.index !== item.index ? true : undefined}
+      data-q-batch={batch.id}
+      data-q-index={item.index}
+      data-q-wait={waiting || undefined}
+      onPointerDown={(e) => {
+        if (!waiting || e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+        const x0 = e.clientX;
+        const y0 = e.clientY;
+        let moving = false;
+        let over: number | null = null;
+        const stop = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", stop);
+          setDragging(null);
+        };
+        const onMove = (ev: PointerEvent) => {
+          if (!moving && Math.abs(ev.clientX - x0) < 5 && Math.abs(ev.clientY - y0) < 5) return;
+          if (!moving) {
+            moving = true;
+            if (!chosen) choose(job.id, batch.id, item.index, "only", visible);
+          }
+          const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>(".q-item[data-q-wait]");
+          over = el && Number(el.dataset.qBatch) === batch.id ? Number(el.dataset.qIndex) : null;
+          setDragging({ batch: batch.id, index: item.index, over });
+        };
+        const onUp = () => {
+          stop();
+          if (!moving || over == null) return;
+          const moved = useQueue.getState().chosen[key] ?? [item.index];
+          if (!moved.includes(over)) editItems(job.id, batch.id, moved, "before", over);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", stop);
       }}
     >
       <span className="q-grip" aria-hidden>{waiting && <GripVertical size={14} />}</span>
@@ -183,7 +200,7 @@ export function QueuePanel() {
   const chosen = useQueue((s) => s.chosen);
   const filter = useQueue((s) => s.filter);
   const speed = useQueue((s) => (job ? s.speed[job.id] ?? 0 : 0));
-  const [dragging, setDragging] = useState<{ batch: number; index: number } | null>(null);
+  const [dragging, setDragging] = useState<{ batch: number; index: number; over: number | null } | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
 
   const rows: Row[] = [];

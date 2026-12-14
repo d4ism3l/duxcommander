@@ -2,6 +2,7 @@ mod archive;
 mod backup;
 mod attrs;
 mod dirs;
+mod dragout;
 mod extras;
 mod comments;
 mod listing;
@@ -1465,6 +1466,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            dragout::dux_drag_start,
+            dragout::dux_drop_source,
             dux_list_open,
             dux_list_page,
             dux_list_close,

@@ -11,6 +11,7 @@ import {
 } from "../store/panels";
 import { useSettings } from "../store/settings";
 import { useUi } from "../store/ui";
+import { armFileDrag } from "../store/dnd";
 import { FileIcon, ParentIcon } from "./FileIcon";
 import { Marks } from "./Marks";
 
@@ -115,6 +116,7 @@ export function ThumbList({ side, tab, active }: Props) {
     if (e.shiftKey) selectRange(side, tab.cursor, row);
     else if (e.ctrlKey) toggleSelectRow(side, row);
     setCursor(side, row);
+    armFileDrag(side, tab, row, e);
   };
 
   const cells = [];

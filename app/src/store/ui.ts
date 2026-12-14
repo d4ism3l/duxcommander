@@ -47,12 +47,18 @@ interface UiState {
   tree: { left: boolean; right: boolean };
   /** Panel que muestra la vista rápida del fichero bajo el cursor del otro. */
   quickView: "left" | "right" | null;
+  /** Hueco de la tira de pestañas del panel indicado donde caería la pestaña que se arrastra desde el otro, y si se copia. */
+  tabDrop: { side: "left" | "right"; slot: number; copy: boolean } | null;
+  /** Panel sobre el que se van a soltar ficheros arrastrados. */
+  fileDrop: "left" | "right" | null;
 }
 
 export const useUi = create<UiState>(() => ({
   settingsOpen: false,
   tree: { left: false, right: false },
   quickView: null,
+  tabDrop: null,
+  fileDrop: null,
   settingsPage: "appearance",
   paletteOpen: false,
   favoritesOpen: false,

@@ -20,6 +20,7 @@ dux-view = { path = "crates/dux-view" }
 dux-ssh = { path = "crates/dux-ssh" }
 dux-ftp = { path = "crates/dux-ftp" }
 dux-link = { path = "crates/dux-link" }
+dux-platform = { path = "crates/dux-platform" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

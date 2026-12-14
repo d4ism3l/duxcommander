@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Columns2, Command as CommandIcon, Eye, EyeOff, FolderPlus,
-  Home, Moon, Palette, RefreshCw, Search, Settings as SettingsIcon, SquareTerminal, Sun, Terminal, type LucideIcon, LayoutGrid, List,
+  Home, Moon, Palette, RefreshCw, Search, Settings as SettingsIcon, SquareTerminal, Sun, Terminal, type LucideIcon, LayoutGrid, List, Pin, RotateCcw, Sparkles,
 } from "lucide-react";
 import { safeName } from "../format";
 
 import { COMMANDS, CONTEXT_MENU, FN_BAR, MENUS, command, keysOf, runCommand } from "../commands";
 import { errorText } from "../errors";
 import { activeTab, goTo, usePanels } from "../store/panels";
-import { isDark, useSettings, useT } from "../store/settings";
+import { isDark, updateSettings, useSettings, useT } from "../store/settings";
+import { hideFrequent, resetFrequent, topFrequent, useFrequent } from "../store/frequent";
 import { toast, useUi } from "../store/ui";
 import { focusTerminal, sendToTerminal } from "../features/term/sessions";
 import { RemoteMenu } from "./Remote";
@@ -159,6 +160,98 @@ function ToolButton({ id, icon: Icon, on }: { id: string; icon: LucideIcon; on?:
   );
 }
 
+/** Comandos con botón fijo en la barra: nunca se repiten entre los frecuentes. */
+const FIXED_TOOLS = new Set([
+  "dux.nav.back", "dux.nav.forward", "dux.nav.parent", "dux.nav.home", "dux.view.refresh", "dux.ops.mkdir", "dux.view.toggleHidden",
+  "dux.view.thumbs", "dux.view.swapPanels", "dux.view.toggleLayout", "dux.search.files", "dux.term.new", "dux.term.newLocal",
+  "dux.app.palette", "dux.theme.nextPalette", "dux.theme.toggle", "dux.app.settings",
+]);
+
+/** Botones de los comandos más usados que no están ya en la barra; clic derecho para fijarlos u ocultarlos. */
+function FrequentButtons() {
+  const t = useT();
+  const n = useSettings((s) => s.settings.interface.toolbar_frequent);
+  const buttons = useSettings((s) => s.settings.buttons);
+  const counts = useFrequent((s) => s.counts);
+  const hidden = useFrequent((s) => s.hidden);
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) setMenu(null);
+    };
+    window.addEventListener("mousedown", close, true);
+    window.addEventListener("keydown", close, true);
+    window.addEventListener("blur", close);
+    ref.current?.querySelector<HTMLElement>("button")?.focus();
+    return () => {
+      window.removeEventListener("mousedown", close, true);
+      window.removeEventListener("keydown", close, true);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
+
+  const pinned = new Set(buttons.map((b) => b.command).filter(Boolean));
+  const exclude = new Set([...FIXED_TOOLS, ...pinned]);
+  const ids = topFrequent({ counts, hidden }, n, exclude, (id) => !!command(id)?.run);
+  if (!ids.length) return null;
+
+  const pin = (id: string) => {
+    updateSettings((d) => {
+      d.buttons.push({ title: t(`cmd.${id}`), command: id, program: "", args: "", dir: "", icon: "" });
+    });
+    setMenu(null);
+  };
+  const act = (run: () => void) => {
+    run();
+    setMenu(null);
+  };
+
+  return (
+    <>
+      <span className="tool-sep" />
+      <span className="tool-frequent" role="group" aria-label={t("frequent.title")}>
+        {ids.map((id) => (
+          <span key={id} onContextMenu={(e) => {
+            e.preventDefault();
+            setMenu({ id, x: e.clientX, y: e.clientY });
+          }}>
+            <ToolButton id={id} icon={commandIcon(id) ?? Sparkles} />
+          </span>
+        ))}
+      </span>
+      {menu && (
+        <div
+          ref={ref}
+          className="menu-popup context-menu"
+          role="menu"
+          aria-label={t("frequent.title")}
+          style={{ left: Math.max(4, Math.min(menu.x, window.innerWidth - 240)), top: Math.max(4, Math.min(menu.y, window.innerHeight - 140)) }}
+        >
+          <button role="menuitem" className="menu-item" onClick={() => pin(menu.id)}>
+            <MenuIcon icon={Pin} />
+            <span className="menu-label">{t("frequent.pin")}</span>
+            <span className="menu-key" />
+          </button>
+          <button role="menuitem" className="menu-item" onClick={() => act(() => hideFrequent(menu.id))}>
+            <MenuIcon icon={EyeOff} />
+            <span className="menu-label">{t("frequent.hide")}</span>
+            <span className="menu-key" />
+          </button>
+          <div className="menu-sep" role="separator" />
+          <button role="menuitem" className="menu-item" onClick={() => act(resetFrequent)}>
+            <MenuIcon icon={RotateCcw} />
+            <span className="menu-label">{t("frequent.reset")}</span>
+            <span className="menu-key" />
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
 export function Toolbar() {
   const dark = useSettings(isDark);
   const hidden = useSettings((s) => s.settings.panels.show_hidden);
@@ -184,6 +277,7 @@ export function Toolbar() {
       <ToolButton id="dux.term.newLocal" icon={Terminal} />
       <RemoteMenu />
       <UserButtons />
+      <FrequentButtons />
       <span className="tool-spacer" />
       <ToolButton id="dux.app.palette" icon={CommandIcon} />
       <ToolButton id="dux.theme.nextPalette" icon={Palette} />

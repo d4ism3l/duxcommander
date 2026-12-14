@@ -5,7 +5,7 @@ import { api, isTauri } from "./ipc";
 import { openOpDialog, startJob, startUndo, targetsOf, useOps } from "./store/ops";
 import { PALETTES } from "./palettes";
 import {
-  activateTab, activeTab, addTab, closeTab, entryIndexOfRow, getEntry, goHistory, goParent, goTo, makeDir, moveCursor, moveCursorColumn, moveCursorRow, setView, selectSameExt, saveSelection, restoreSelection, saveSelectionFile, loadSelectionFile, selectionFileDir, toggleTabLock, moveTab, toggleBranch, openRow, other,
+  activateTab, activeTab, addTab, closeTab, entryIndexOfRow, getEntry, goHistory, goParent, goTo, makeDir, moveCursor, moveCursorColumn, moveCursorRow, setView, selectSameExt, saveSelection, restoreSelection, saveSelectionFile, loadSelectionFile, selectionFileDir, toggleTabLock, moveTab, transferActiveTab, copyActiveTab, toggleBranch, openRow, other,
   navigate, refresh, rowCount, selectAll, selectByMask, setActiveSide, setCursor, setSort, swapPanels, targetEqualsSource,
   toggleSelectRow, usePanels,
 } from "./store/panels";
@@ -15,6 +15,7 @@ import { focusMember, rotateGroup, splitTab, unsplit } from "./store/groups";
 import { loadDecor, useDecor } from "./store/decor";
 import { openColumnSets } from "./store/columnsUi";
 import { openQuickWindow } from "./store/quickWindow";
+import { recordUse } from "./store/frequent";
 import { safeName } from "./format";
 
 export interface Command {
@@ -452,6 +453,8 @@ export const COMMANDS: Command[] = [
   { id: "dux.group.unsplit", keys: ["Ctrl+Shift+J"], run: () => unsplit(side()) },
   { id: "dux.tab.moveLeft", keys: ["Ctrl+Shift+PageUp"], run: () => moveTab(side(), -1) },
   { id: "dux.tab.moveRight", keys: ["Ctrl+Shift+PageDown"], run: () => moveTab(side(), 1) },
+  { id: "dux.tab.toOther", keys: ["Ctrl+Shift+M"], run: () => transferActiveTab(side()) },
+  { id: "dux.tab.copyToOther", keys: ["Ctrl+Alt+M"], run: () => copyActiveTab(side()) },
 
   {
     id: "dux.select.toggle", keys: ["Insert", "Space"],
@@ -536,7 +539,7 @@ export const COMMANDS: Command[] = [
   { id: "dux.file.properties", keys: ["Alt+Enter"], run: () => useUi.setState({ props: true, openMenu: null }) },
   { id: "dux.ops.symlink", keys: ["Ctrl+Shift+F5"], run: () => promptLink(true) },
   { id: "dux.ops.hardlink", run: () => promptLink(false) },
-  { id: "dux.archive.pack", keys: ["Alt+F5"], run: () => useUi.setState({ pack: "pack", openMenu: null }) },
+  { id: "dux.archive.pack", keys: ["Alt+F5", "Shift+F5"], run: () => useUi.setState({ pack: "pack", openMenu: null }) },
   { id: "dux.archive.unpack", keys: ["Alt+F9"], run: () => useUi.setState({ pack: "unpack", openMenu: null }) },
   { id: "dux.link.send", phase: "F8" },
   { id: "dux.ftp.connect", keys: ["Ctrl+F"], run: () => useUi.setState({ remoteOpen: "ftp", openMenu: null }) },
@@ -588,6 +591,7 @@ export function runCommand(id: string, combo = ""): void {
     return;
   }
   lastCombo = combo;
+  if (!c.internal) recordUse(id);
   Promise.resolve(c.run()).catch((e) => toast(errorText(currentT(), e), "error"));
 }
 
@@ -610,7 +614,7 @@ export const MENUS: MenuDef[] = [
   { id: "net", title: "menu.net", items: ["dux.remote.menu", null, "dux.ssh.connect", "dux.ssh.catalog", "dux.ssh.keys", "dux.ssh.authorized", null, "dux.term.new", "dux.term.newLocal", "dux.term.toggle", "dux.term.close", null, "dux.ftp.connect", null, "dux.link.send"] },
   {
     id: "view", title: "menu.view",
-    items: ["dux.view.brief", "dux.view.full", "dux.view.thumbs", "dux.view.tree", "dux.view.branch", "dux.view.quick", "dux.view.quickWindow", "dux.view.columns", null, "dux.sort.name", "dux.sort.ext", "dux.sort.date", "dux.sort.size", null, "dux.view.refresh", "dux.view.toggleHidden", "dux.view.toggleLayout", null, "dux.tab.new", "dux.tab.close", "dux.tab.next", "dux.tab.prev", "dux.tab.lock", "dux.tab.list", "dux.tab.moveLeft", "dux.tab.moveRight", null, "dux.group.splitRow", "dux.group.splitColumn", "dux.group.splitTerm", "dux.group.next", "dux.group.prev", "dux.group.rotate", "dux.group.unsplit"],
+    items: ["dux.view.brief", "dux.view.full", "dux.view.thumbs", "dux.view.tree", "dux.view.branch", "dux.view.quick", "dux.view.quickWindow", "dux.view.columns", null, "dux.sort.name", "dux.sort.ext", "dux.sort.date", "dux.sort.size", null, "dux.view.refresh", "dux.view.toggleHidden", "dux.view.toggleLayout", null, "dux.tab.new", "dux.tab.close", "dux.tab.next", "dux.tab.prev", "dux.tab.lock", "dux.tab.list", "dux.tab.moveLeft", "dux.tab.moveRight", "dux.tab.toOther", "dux.tab.copyToOther", null, "dux.group.splitRow", "dux.group.splitColumn", "dux.group.splitTerm", "dux.group.next", "dux.group.prev", "dux.group.rotate", "dux.group.unsplit"],
   },
   { id: "config", title: "menu.config", items: ["dux.app.settings", "dux.view.columns", "dux.user.editButtons", "dux.user.editMenu", null, "dux.backup.export", "dux.backup.restore", null, "dux.theme.toggle", "dux.theme.nextPalette"] },
   { id: "help", title: "menu.help", items: ["dux.app.palette", "dux.app.about"] },

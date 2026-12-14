@@ -25,6 +25,7 @@ import { comboFromEvent } from "./format";
 import { clearQuick, quickBackspace, quickSearch, refreshAll, usePanels } from "./store/panels";
 import { useSettings } from "./store/settings";
 import { modalOpen, useUi } from "./store/ui";
+import { initDnd } from "./store/dnd";
 
 function isEditable(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
@@ -37,6 +38,8 @@ export function App() {
   const keymap = useMemo(() => buildKeymap(settings.keys), [settings.keys]);
   const { show_hidden, dirs_first, show_parent_row } = settings.panels;
   const quickMode = settings.behavior.quick_search;
+
+  useEffect(initDnd, []);
 
   useEffect(() => {
     if (usePanels.getState().roots) refreshAll();

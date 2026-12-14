@@ -28,7 +28,7 @@ export const COMMAND_ICONS: Record<string, LucideIcon> = {
   "dux.shelf.add": FileDown, "dux.shelf.show": FileUp,
   "dux.sort.date": CalendarClock, "dux.sort.ext": FileCode2, "dux.sort.name": ArrowDownAZ, "dux.sort.size": Ruler,
   "dux.ssh.authorized": ShieldCheck, "dux.ssh.catalog": Server, "dux.ssh.connect": TerminalSquare, "dux.ssh.keys": KeyRound,
-  "dux.tab.close": X, "dux.tab.lock": Lock, "dux.tab.moveLeft": ChevronLeft, "dux.tab.moveRight": ChevronRight, "dux.tab.new": Plus,
+  "dux.tab.close": X, "dux.tab.lock": Lock, "dux.tab.moveLeft": ChevronLeft, "dux.tab.moveRight": ChevronRight, "dux.tab.toOther": ArrowLeftRight, "dux.tab.copyToOther": Copy, "dux.tab.new": Plus,
   "dux.tab.next": ChevronRight, "dux.tab.prev": ChevronLeft,
   "dux.term.close": X, "dux.term.new": SquareTerminal, "dux.term.toggle": PanelRight,
   "dux.theme.nextPalette": Palette, "dux.theme.toggle": Moon,

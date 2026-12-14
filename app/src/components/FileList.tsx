@@ -12,6 +12,7 @@ import {
 } from "../store/panels";
 import { effectiveRowHeight, localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
+import { armFileDrag } from "../store/dnd";
 import { ColumnMenu } from "./Columns";
 import { FileIcon, ParentIcon } from "./FileIcon";
 import { Marks } from "./Marks";
@@ -94,6 +95,7 @@ export function FileList({ side, tab, active }: Props) {
     if (e.shiftKey) selectRange(side, tab.cursor, row);
     else if (e.ctrlKey) toggleSelectRow(side, row);
     setCursor(side, row);
+    armFileDrag(side, tab, row, e);
   };
 
   return (

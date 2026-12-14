@@ -48,6 +48,7 @@ export const DEFAULT_SETTINGS: Settings = {
     status_line: true,
     command_line: true,
     fn_bar: true,
+    toolbar_frequent: 5,
   },
   behavior: {
     confirm_delete: true,

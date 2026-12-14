@@ -6,8 +6,8 @@ import { newLocalTerminal, newTerminal, TermPane } from "../features/term";
 import { errorText } from "../errors";
 import { formatSize, baseName, isRemotePath, pathCrumbs, safeName } from "../format";
 import {
-  activateEntry, activateTab, activeTab, addTab, closeEntry, closeTab, goTo, refresh, reorderTab, setActiveSide, setTabWeights,
-  tabEntries, usePanels, type Side, type Tab,
+  activateEntry, activateTab, activeTab, addTab, closeEntry, closeTab, goTo, other, refresh, reorderTab, setActiveSide, setTabWeights,
+  copyTab, tabEntries, transferTab, usePanels, type Side, type Tab,
 } from "../store/panels";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
@@ -119,50 +119,84 @@ function dropSlot(mids: number[], x: number): number {
 }
 
 /**
- * Reordenar pestañas arrastrándolas con el ratón dentro de su panel. Usa eventos de puntero, no el arrastre HTML5,
- * para no chocar con el soltado de ficheros de la ventana. Escape cancela el arrastre.
+ * Reordenar pestañas arrastrándolas con el ratón dentro de su panel, o pasarlas al otro soltándolas sobre su tira; con
+ * Ctrl pulsado al soltar se crea una copia (en el otro panel o en el mismo) y la original se queda.
+ * Usa eventos de puntero, no el arrastre HTML5, para no chocar con el soltado de ficheros de la ventana. Escape cancela
+ * el arrastre.
  */
 function useTabDrag(side: Side) {
   const strip = useRef<HTMLDivElement>(null);
-  const [drag, setDrag] = useState<{ from: number; slot: number; dx: number } | null>(null);
+  const [drag, setDrag] = useState<{ from: number; slot: number; dx: number; copy: boolean } | null>(null);
+  const incoming = useUi((s) => (s.tabDrop?.side === side ? s.tabDrop.slot : null));
+  const incomingCopy = useUi((s) => s.tabDrop?.side === side && s.tabDrop.copy);
 
   const start = useCallback((e: ReactPointerEvent<HTMLDivElement>, from: number) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close")) return;
     const box = strip.current;
     if (!box) return;
-    const tabs = Array.from(box.querySelectorAll<HTMLElement>(":scope > .tab"));
-    const mids = tabs.map((el) => el.offsetLeft + el.offsetWidth / 2);
+    const mids = tabMids(box);
     const x0 = e.clientX;
     const scroll0 = box.scrollLeft;
     const id = e.pointerId;
+    const to = other(side);
     let moving = false;
     let slot = from;
+    let across = false;
+    let copy = false;
+    let lastX = e.clientX;
+    let lastY = e.clientY;
     const contentX = (clientX: number) => clientX - box.getBoundingClientRect().left + box.scrollLeft;
     const stop = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKey, true);
       setDrag(null);
+      useUi.setState({ tabDrop: null });
+    };
+    const place = (clientX: number, clientY: number) => {
+      lastX = clientX;
+      lastY = clientY;
+      const dx = clientX - x0 + box.scrollLeft - scroll0;
+      const target = document.querySelector<HTMLElement>(`.panel[data-side="${to}"] .tab-strip`);
+      const r = target?.getBoundingClientRect();
+      across = !!target && !!r && clientX >= r.left && clientX <= r.right && clientY >= r.top - 12 && clientY <= r.bottom + 12;
+      if (across && target && r) {
+        slot = dropSlot(tabMids(target), clientX - r.left + target.scrollLeft);
+        setDrag({ from, slot: -1, dx, copy });
+        useUi.setState({ tabDrop: { side: to, slot, copy } });
+        return;
+      }
+      slot = dropSlot(mids, contentX(clientX));
+      setDrag({ from, slot, dx, copy });
+      if (useUi.getState().tabDrop) useUi.setState({ tabDrop: null });
     };
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== id) return;
-      const dx = ev.clientX - x0 + box.scrollLeft - scroll0;
-      if (!moving && Math.abs(dx) < 5) return;
+      if (!moving && Math.abs(ev.clientX - x0) < 5 && Math.abs(ev.clientY - e.clientY) < 5) return;
       moving = true;
-      slot = dropSlot(mids, contentX(ev.clientX));
-      setDrag({ from, slot, dx });
+      copy = ev.ctrlKey;
+      place(ev.clientX, ev.clientY);
     };
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== id) return;
       stop();
-      if (moving) reorderTab(side, from, slot > from ? slot - 1 : slot);
+      if (!moving) return;
+      if (ev.ctrlKey) copyTab(side, from, across ? to : side, slot);
+      else if (across) transferTab(side, from, slot);
+      else reorderTab(side, from, slot > from ? slot - 1 : slot);
     };
     const onCancel = (ev: PointerEvent) => {
       if (ev.pointerId === id) stop();
     };
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key !== "Escape" || !moving) return;
+      if (ev.key === "Control" && moving) {
+        copy = ev.type === "keydown";
+        place(lastX, lastY);
+        return;
+      }
+      if (ev.type !== "keydown" || ev.key !== "Escape" || !moving) return;
       ev.preventDefault();
       ev.stopPropagation();
       moving = false;
@@ -172,16 +206,32 @@ function useTabDrag(side: Side) {
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
     window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", onKey, true);
   }, [side]);
 
   const dropMark = (i: number, count: number): "before" | "after" | undefined => {
-    if (!drag || drag.slot === drag.from || drag.slot === drag.from + 1) return undefined;
+    if (incoming != null) {
+      if (incoming === i) return "before";
+      if (incoming >= count && i === count - 1) return "after";
+      return undefined;
+    }
+    if (!drag || drag.slot < 0 || (!drag.copy && (drag.slot === drag.from || drag.slot === drag.from + 1))) return undefined;
     if (drag.slot === i) return "before";
     if (drag.slot === count && i === count - 1) return "after";
     return undefined;
   };
 
-  return { strip, drag, start, dropMark };
+  const copying = incomingCopy || !!drag?.copy;
+  return { strip, drag, start, dropMark, copying };
+}
+
+/** Centro horizontal de cada pestaña de una tira, en coordenadas de su contenido. */
+function tabMids(box: HTMLElement): number[] {
+  const left = box.getBoundingClientRect().left - box.scrollLeft;
+  return Array.from(box.querySelectorAll<HTMLElement>(":scope > .tab")).map((el) => {
+    const r = el.getBoundingClientRect();
+    return r.left - left + r.width / 2;
+  });
 }
 
 function tabTitle(tab: Tab): string {
@@ -332,10 +382,11 @@ export function Panel({ side }: { side: Side }) {
   const closeQuickMenu = useCallback(() => setQuickMenu(null), []);
   const gitBranch = useDecor((s) => (listing ? s.byListing[listing.id]?.git?.branch ?? null : null));
   const tabDrag = useTabDrag(side);
+  const fileDrop = useUi((s) => s.fileDrop === side);
   const entries = tabEntries(panel.tabs);
 
   return (
-    <section className="panel" data-active={active || undefined} data-side={side} onMouseDown={() => setActiveSide(side)}>
+    <section className="panel" data-active={active || undefined} data-side={side} data-file-drop={fileDrop || undefined} onMouseDown={() => setActiveSide(side)}>
       {ui.drive_bar && (
         <div className="drive-bar">
           {roots?.roots.map((r) => (
@@ -361,7 +412,7 @@ export function Panel({ side }: { side: Side }) {
 
       {ui.tab_bar && (
         <div className="tab-bar">
-        <div className="tab-strip" role="tablist" ref={tabDrag.strip} data-dragging={tabDrag.drag ? true : undefined}>
+        <div className="tab-strip" role="tablist" ref={tabDrag.strip} data-dragging={tabDrag.drag ? true : undefined} data-copying={tabDrag.copying || undefined}>
           {entries.map((members, i) => {
             const on = members.includes(panel.active);
             const tb = panel.tabs[on ? panel.active : members[0]];
@@ -378,7 +429,7 @@ export function Panel({ side }: { side: Side }) {
                 data-ended={(!grouped && tb.term?.state === "closed") || undefined}
                 data-dragging={tabDrag.drag?.from === i || undefined}
                 data-drop={tabDrag.dropMark(i, entries.length)}
-                style={tabDrag.drag?.from === i ? { transform: `translateX(${tabDrag.drag.dx}px)` } : undefined}
+                style={tabDrag.drag?.from === i && !tabDrag.drag.copy ? { transform: `translateX(${tabDrag.drag.dx}px)` } : undefined}
                 onPointerDown={(e) => tabDrag.start(e, i)}
                 onMouseDown={(e) => {
                   if (e.button === 1) closeEntry(side, i);

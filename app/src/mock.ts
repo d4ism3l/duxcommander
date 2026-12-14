@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS } from "./defaults";
-import type { Backend, Category, DupBatch, EntryDto, ListOptions, ListingInfo, OpProgress, Settings } from "./ipc";
+import type { Backend, Category, DragEnd, DupBatch, EntryDto, FileDropEvent, ListOptions, ListingInfo, OpProgress, Settings } from "./ipc";
 
 /** Backend simulado para trabajar la interfaz en el navegador. No toca el disco. */
 
@@ -44,6 +44,7 @@ if (typeof window !== "undefined") {
 }
 const mockPrompts = new Map<number, (a: import("./ipc").PromptAnswer) => void>();
 let mockPromptHandler: ((p: import("./ipc").PromptRequest) => void) | null = null;
+let mockDragEnd: ((e: DragEnd) => void) | null = null;
 function mockAsk(p: Partial<import("./ipc").PromptRequest>): Promise<import("./ipc").PromptAnswer | null> {
   if (!mockPromptHandler) return Promise.resolve(null);
   const id = ++nextId;
@@ -216,6 +217,39 @@ export const mockBackend: Backend = {
   },
   async listClose(id) {
     listings.delete(id);
+  },
+  async dragStart(id, indices) {
+    const { path, entries } = need(id);
+    const paths = indices.map((i) => entries[i]).filter((e) => e != null).map((e) => `${path === "/" ? "" : path}/${fullName(e)}`);
+    (window as unknown as { __duxDragged?: string[] }).__duxDragged = paths;
+    setTimeout(() => mockDragEnd?.({ outcome: "none", error: null }), 30);
+  },
+  async onDragEnd(handler) {
+    mockDragEnd = handler;
+    return () => { if (mockDragEnd === handler) mockDragEnd = null; };
+  },
+  async dropSource(paths, options) {
+    const dirOf = (p: string) => p.slice(0, p.lastIndexOf("/")) || "/";
+    const parent = dirOf(paths[0] ?? "");
+    const names = new Set(paths.filter((p) => dirOf(p) === parent).map((p) => p.slice(p.lastIndexOf("/") + 1)));
+    const entries = sortEntries(generate(parent).filter((e) => names.has(fullName(e))), { ...options, show_hidden: true });
+    if (!entries.length) throw "not_found";
+    const id = ++nextId;
+    listings.set(id, { path: parent, entries });
+    const dirs = entries.filter((e) => e.dir).length;
+    return {
+      info: {
+        id, path: parent, parent: parent === "/" ? null : dirOf(parent), total: entries.length, dirs, files: entries.length - dirs,
+        bytes: entries.reduce((n, e) => n + e.size, 0), selected: [], cursor: null, archive: false, rejected: 0, branch: false, remote: false,
+      },
+      indices: entries.map((_, i) => i),
+      skipped: paths.length - names.size,
+    };
+  },
+  async onFileDrop(handler) {
+    const listener = (e: Event) => handler((e as CustomEvent<FileDropEvent>).detail);
+    window.addEventListener("dux-mock-filedrop", listener);
+    return () => window.removeEventListener("dux-mock-filedrop", listener);
   },
   async listFind(id, prefix, start, mode = "start") {
     const { entries } = need(id);

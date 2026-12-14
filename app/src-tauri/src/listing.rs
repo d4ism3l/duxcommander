@@ -182,6 +182,33 @@ pub fn open(listings: &Listings, dir: &Path, opts: ListOptions) -> Result<Listin
     Ok(publish(listings, dir, entries, opts, None, 0))
 }
 
+/// Listado con solo las rutas `paths` que están en la carpeta de la primera (las demás se cuentan
+/// en `skipped`), para usarlas como origen de copiar o mover: ficheros soltados desde otra aplicación.
+/// Incluye los ocultos aunque el panel no los muestre.
+pub fn open_dropped(listings: &Listings, paths: &[PathBuf], opts: ListOptions) -> Result<DroppedInfo, String> {
+    let first = paths.iter().find(|p| p.is_absolute() && p.parent().is_some()).ok_or("nothing_selected")?;
+    let parent = first.parent().ok_or("nothing_selected")?.to_path_buf();
+    let names: std::collections::HashSet<&std::ffi::OsStr> = paths.iter().filter(|p| p.parent() == Some(parent.as_path())).filter_map(|p| p.file_name()).collect();
+    let skipped = paths.len() - names.len();
+    let vfs = LocalVfs;
+    let dir = vfs.resolve_dir(&parent).map_err(|e| e.code())?;
+    let entries: Vec<Entry> = vfs.list(&dir).map_err(|e| e.code())?.into_iter().filter(|e| names.contains(e.name.as_os_str())).collect();
+    if entries.is_empty() {
+        return Err("not_found".to_owned());
+    }
+    let opts = ListOptions { show_hidden: true, branch: false, ..opts };
+    let info = publish(listings, dir, entries, opts, None, 0);
+    let indices = (0..info.total as u32).collect();
+    Ok(DroppedInfo { info, indices, skipped })
+}
+
+#[derive(Debug, Serialize)]
+pub struct DroppedInfo {
+    pub info: ListingInfo,
+    pub indices: Vec<u32>,
+    pub skipped: usize,
+}
+
 /// Abre una carpeta de un servidor conectado (`sftp://usuario@host/ruta`).
 pub fn open_remote(listings: &Listings, remotes: &crate::remote::Remotes, path: &str, opts: ListOptions) -> Result<ListingInfo, String> {
     let (authority, inner) = crate::remote::split_remote(path).ok_or("not_found")?;
@@ -503,6 +530,25 @@ mod tests {
 
     const OPTS: ListOptions =
         ListOptions { sort: SortKeyDto::Name, descending: false, dirs_first: true, show_hidden: false, branch: false };
+
+    #[test]
+    fn los_ficheros_soltados_forman_un_listado_con_solo_ellos_y_los_ocultos_incluidos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        for n in ["a b#1.txt", ".oculto", "c.md", "queda.txt"] {
+            fs::write(tmp.path().join(n), b"x").unwrap();
+        }
+        fs::write(other.path().join("lejos.txt"), b"x").unwrap();
+        let listings = Listings::default();
+        let paths = [tmp.path().join("a b#1.txt"), tmp.path().join(".oculto"), other.path().join("lejos.txt"), tmp.path().join("no-existe")];
+        let dropped = open_dropped(&listings, &paths, OPTS).unwrap();
+        let listing = listings.get(dropped.info.id).unwrap();
+        let names: Vec<&str> = listing.entries.iter().map(|e| e.display.as_str()).collect();
+        assert_eq!(names, [".oculto", "a b#1.txt"]);
+        assert_eq!(dropped.indices, [0, 1]);
+        assert_eq!(dropped.skipped, 1);
+        assert_eq!(open_dropped(&listings, &[PathBuf::from("relativa.txt")], OPTS).unwrap_err(), "nothing_selected");
+    }
 
     #[test]
     fn guardar_y_cargar_la_seleccion_en_un_fichero() {

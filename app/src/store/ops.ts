@@ -29,6 +29,8 @@ export interface OpDialogState {
   dest: string;
   destId: number | null;
   permanent: boolean;
+  /** El origen son ficheros soltados desde otra aplicación: su listado es temporal y se cierra al acabar. */
+  dropped?: boolean;
 }
 
 interface OpsState {
@@ -39,6 +41,20 @@ interface OpsState {
 }
 
 export const useOps = create<OpsState>(() => ({ jobs: [], dialog: null, pending: [] }));
+
+/** Segundos que se mantiene el listado temporal de unos ficheros soltados tras cerrar su diálogo (el trabajo ya lo ha leído). */
+const DROPPED_GRACE_MS = 30_000;
+
+useOps.subscribe((s, prev) => {
+  const old = prev.dialog;
+  if (!old?.dropped || s.dialog?.listingId === old.listingId) return;
+  setTimeout(() => api.listClose(old.listingId).catch(() => undefined), DROPPED_GRACE_MS);
+});
+
+/** Cambia entre copiar y mover el diálogo abierto con ficheros soltados. */
+export function toggleDroppedKind(): void {
+  useOps.setState((s) => (s.dialog?.dropped ? { dialog: { ...s.dialog, kind: s.dialog.kind === "copy" ? "move" : "copy" } } : s));
+}
 
 const EMPTY: OpProgress = {
   phase: "scanning", files_total: 0, files_done: 0, bytes_total: 0, bytes_done: 0,

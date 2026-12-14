@@ -25,6 +25,7 @@ dux-tools = { workspace = true }
 dux-extras = { workspace = true }
 dux-ssh = { workspace = true }
 dux-ftp = { workspace = true }
+dux-platform = { workspace = true }
 zeroize = "1"
 base64 = "0.22"
 portable-pty = "0.9"

@@ -4,7 +4,7 @@ import { AlertTriangle, Copy, File, Folder, FolderInput, Package, PackageOpen, P
 import { errorText } from "../errors";
 import { baseName, formatDate, formatDuration, formatSize, safeName } from "../format";
 import type { ConflictPolicy } from "../ipc";
-import { answerConflict, closeOpDialog, controlJob, discardPending, dismissJob, resumePending, startJob, useOps, type JobView } from "../store/ops";
+import { answerConflict, closeOpDialog, controlJob, discardPending, dismissJob, resumePending, startJob, toggleDroppedKind, useOps, type JobView } from "../store/ops";
 import { activeTab, getEntry } from "../store/panels";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useDialog } from "./Chrome";
@@ -104,11 +104,12 @@ export function OpDialog() {
   const [queue, setQueue] = useState<QueueProbe | null>(null);
   const dialog = useDialog(d != null, closeOpDialog);
 
+  const opened = d ? `${d.listingId}:${d.dest}` : "";
   useEffect(() => {
-    if (!d) return;
-    setDest(d.dest);
+    if (!opened) return;
+    setDest(useOps.getState().dialog?.dest ?? "");
     setConflict(behavior.default_conflict);
-  }, [d, behavior.default_conflict]);
+  }, [opened, behavior.default_conflict]);
 
   useEffect(() => {
     setQueue(null);
@@ -178,6 +179,11 @@ export function OpDialog() {
         <p className="muted q-hint-line" aria-live="polite">{hint}{hintMedia}</p>
         <div className="dialog-actions" onKeyDown={onArrowKeys}>
           <button type="button" className="btn" onClick={closeOpDialog}>{t("common.cancel")}</button>
+          {d.dropped && (
+            <button type="button" className="btn" onClick={toggleDroppedKind}>
+              {t(d.kind === "copy" ? "drop.toMove" : "drop.toCopy")}
+            </button>
+          )}
           <button type="button" className="btn" onClick={toQueue} title={hint}>
             {t("queue.toQueue")} <kbd>F2</kbd>
           </button>

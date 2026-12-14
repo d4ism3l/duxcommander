@@ -668,6 +668,104 @@ export function reorderTab(side: Side, from: number, to: number): void {
   saveSession();
 }
 
+/**
+ * Pasa la entrada `from` (pestaña o grupo entero) del panel `side` al hueco `slot` del otro panel y la deja activa allí.
+ * Las terminales siguen vivas: su sesión va por la clave de la pestaña. Si el panel de origen se queda vacío, se abre en
+ * él una pestaña nueva en la misma carpeta.
+ */
+export function transferTab(side: Side, from: number, slot: number): void {
+  const to = other(side);
+  let fresh: Tab | null = null;
+  usePanels.setState((s) => {
+    const src = s.panels[side];
+    const dst = s.panels[to];
+    const blocks = tabEntries(src.tabs).map((e) => e.map((i) => src.tabs[i]));
+    if (from < 0 || from >= blocks.length) return s;
+    const activeKey = src.tabs[src.active]?.key;
+    const [moved] = blocks.splice(from, 1);
+    let rest = blocks.flat();
+    if (!rest.length) {
+      const base = moved.find((tb) => !tb.term) ?? moved[0];
+      fresh = newTab(base.term?.cwd ?? base.path);
+      rest = [fresh];
+    }
+    const restActive = Math.max(0, rest.findIndex((tb) => tb.key === activeKey));
+    const target = tabEntries(dst.tabs).map((e) => e.map((i) => dst.tabs[i]));
+    const at = Math.max(0, Math.min(slot, target.length));
+    const offset = target.slice(0, at).reduce((n, b) => n + b.length, 0);
+    target.splice(at, 0, moved);
+    const tabs = target.flat();
+    const focused = moved.findIndex((tb) => tb.key === activeKey);
+    return {
+      activeSide: to,
+      panels: {
+        ...s.panels,
+        [side]: { ...src, tabs: rest, active: restActive },
+        [to]: { ...dst, tabs, active: offset + Math.max(0, focused) },
+      },
+    };
+  });
+  const created = fresh as Tab | null;
+  if (created) void navigate(side, created.key, { path: created.path });
+  activateTab(to, usePanels.getState().panels[to].active);
+  applyMetrics(side);
+  syncWatch();
+}
+
+/**
+ * Copia de una pestaña con clave nueva: misma carpeta, orden, vista, columnas, rama e historial, sin marcas, filtro ni
+ * bloqueo. De una terminal sale una terminal nueva en su carpeta (local o SSH): la sesión no se duplica.
+ */
+function cloneTab(t: Tab, group: number | null): Tab {
+  const layout = { group, split: t.split, weight: t.weight };
+  if (t.term) return { ...newTab(t.term.cwd ?? t.path), ...layout, term: { ...t.term, state: "starting", cwd: null } };
+  return {
+    ...newTab(t.path), ...layout,
+    sort: t.sort, descending: t.descending, view: t.view, columnSet: t.columnSet, branch: t.branch,
+    history: [...t.history], historyPos: t.historyPos,
+  };
+}
+
+/**
+ * Copia la entrada `from` (pestaña o grupo entero) del panel `side` en el hueco `slot` del panel `to`, que puede ser
+ * el mismo, y la deja activa allí. La original no cambia.
+ */
+export function copyTab(side: Side, from: number, to: Side, slot: number): void {
+  const src = usePanels.getState().panels[side];
+  const entry = tabEntries(src.tabs)[from];
+  if (!entry) return;
+  const members = entry.map((i) => src.tabs[i]);
+  const group = members.length > 1 ? newGroupId() : null;
+  const copies = members.map((m) => cloneTab(m, group));
+  const focusedKey = src.tabs[src.active]?.key;
+  const focused = Math.max(0, members.findIndex((m) => m.key === focusedKey));
+  usePanels.setState((s) => {
+    const dst = s.panels[to];
+    const target = tabEntries(dst.tabs).map((e) => e.map((i) => dst.tabs[i]));
+    const at = Math.max(0, Math.min(slot, target.length));
+    const offset = target.slice(0, at).reduce((n, b) => n + b.length, 0);
+    target.splice(at, 0, copies);
+    return { activeSide: to, panels: { ...s.panels, [to]: { ...dst, tabs: target.flat(), active: offset + focused } } };
+  });
+  for (const c of copies) if (!c.term) void navigate(to, c.key, { path: c.path }, { history: "keep" });
+  activateTab(to, usePanels.getState().panels[to].active);
+  syncWatch();
+}
+
+/** Copia la pestaña o el grupo activo del panel `side` al final del otro panel. */
+export function copyActiveTab(side: Side): void {
+  const panel = usePanels.getState().panels[side];
+  const at = tabEntries(panel.tabs).findIndex((e) => e.includes(panel.active));
+  copyTab(side, at, other(side), tabEntries(usePanels.getState().panels[other(side)].tabs).length);
+}
+
+/** Pasa la pestaña o el grupo activo del panel `side` al final del otro panel. */
+export function transferActiveTab(side: Side): void {
+  const panel = usePanels.getState().panels[side];
+  const at = tabEntries(panel.tabs).findIndex((e) => e.includes(panel.active));
+  transferTab(side, at, tabEntries(usePanels.getState().panels[other(side)].tabs).length);
+}
+
 let nextGroup = 1;
 
 /** Número para un grupo nuevo de vistas divididas. */

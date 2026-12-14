@@ -339,6 +339,8 @@ pub struct Interface {
     pub status_line: bool,
     pub command_line: bool,
     pub fn_bar: bool,
+    /// Botones de los comandos más usados al final de la barra (0 los oculta).
+    pub toolbar_frequent: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -536,6 +538,7 @@ impl Default for Interface {
             status_line: true,
             command_line: true,
             fn_bar: true,
+            toolbar_frequent: 5,
         }
     }
 }
@@ -632,6 +635,7 @@ impl Settings {
         p.thumb_max_mb = p.thumb_max_mb.clamp(1, 1024);
 
         one_of(&mut self.interface.language, &["es", "en"], &d.interface.language);
+        self.interface.toolbar_frequent = self.interface.toolbar_frequent.min(8);
         one_of(&mut self.behavior.quick_search, &["typing", "ctrl_alt", "off"], &d.behavior.quick_search);
         one_of(&mut self.behavior.quick_match, &["start", "contains", "end"], &d.behavior.quick_match);
         one_of(&mut self.behavior.right_click, &["menu", "select"], &d.behavior.right_click);

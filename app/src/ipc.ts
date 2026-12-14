@@ -305,6 +305,7 @@ export interface Settings {
     status_line: boolean;
     command_line: boolean;
     fn_bar: boolean;
+    toolbar_frequent: number;
   };
   behavior: {
     confirm_delete: boolean;
@@ -772,8 +773,29 @@ export interface OpenTarget {
   password?: string;
 }
 
+/** Fin de un arrastre de ficheros hacia otra aplicación. */
+export interface DragEnd {
+  outcome: "copy" | "move" | "link" | "none";
+  error: string | null;
+}
+
+/** Ficheros soltados en la ventana, ya como listado con solo ellos. */
+export interface DroppedInfo {
+  info: ListingInfo;
+  indices: number[];
+  /** Rutas que no se incluyeron por estar en otra carpeta. */
+  skipped: number;
+}
+
+/** Ficheros arrastrados sobre la ventana desde fuera; posición en píxeles CSS. */
+export type FileDropEvent = { type: "over"; x: number; y: number } | { type: "drop"; paths: string[]; x: number; y: number } | { type: "leave" };
+
 export interface Backend {
   listOpen(target: OpenTarget, options: ListOptions): Promise<ListingInfo>;
+  dragStart(id: number, indices: number[]): Promise<void>;
+  onDragEnd(handler: (e: DragEnd) => void): Promise<() => void>;
+  dropSource(paths: string[], options: ListOptions): Promise<DroppedInfo>;
+  onFileDrop(handler: (e: FileDropEvent) => void): Promise<() => void>;
   listPage(id: number, offset: number, limit: number): Promise<EntryDto[]>;
   listClose(id: number): Promise<void>;
   listFind(id: number, prefix: string, start: number, mode?: MatchMode): Promise<number | null>;
@@ -877,6 +899,20 @@ const tauriBackend: Backend = {
     }),
   listPage: (id, offset, limit) => invoke("dux_list_page", { id, offset, limit }),
   listClose: (id) => invoke("dux_list_close", { id }),
+  dragStart: (id, indices) => invoke("dux_drag_start", { id, indices }),
+  onDragEnd: (handler) => listen<DragEnd>("dux://drag-end", (e) => handler(e.payload)),
+  dropSource: (paths, options) => invoke("dux_drop_source", { paths, options }),
+  onFileDrop: async (handler) => {
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    return getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      if (p.type === "leave") return handler({ type: "leave" });
+      const ratio = window.devicePixelRatio || 1;
+      const x = p.position.x / ratio;
+      const y = p.position.y / ratio;
+      handler(p.type === "drop" ? { type: "drop", paths: p.paths, x, y } : { type: "over", x, y });
+    });
+  },
   listFind: (id, prefix, start, mode) => invoke("dux_list_find", { id, prefix, start, mode }),
   listFilter: (base, text, mode, carry) => invoke("dux_list_filter", { base, text, mode, carry }),
   listIndexOf: (id, name) => invoke("dux_list_index_of", { id, name }),
@@ -1026,6 +1062,10 @@ export const api: Backend = {
   listOpen: (...a) => backend.listOpen(...a),
   listPage: (...a) => backend.listPage(...a),
   listClose: (...a) => backend.listClose(...a),
+  dragStart: (...a) => backend.dragStart(...a),
+  onDragEnd: (...a) => backend.onDragEnd(...a),
+  dropSource: (...a) => backend.dropSource(...a),
+  onFileDrop: (...a) => backend.onFileDrop(...a),
   listFind: (...a) => backend.listFind(...a),
   listFilter: (...a) => backend.listFilter(...a),
   listIndexOf: (...a) => backend.listIndexOf(...a),
