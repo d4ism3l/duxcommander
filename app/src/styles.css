@@ -496,6 +496,27 @@ button {
   min-width: 0;
 }
 
+.tab-bar .tab-scroll {
+  align-self: flex-end;
+  width: 20px;
+  height: 30px;
+  margin: 0;
+  border-radius: 4px 4px 0 0;
+}
+
+.tab-bar .tab-scroll:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tab-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 0 0 2px;
+}
+
 .tab-list {
   position: relative;
   flex: none;

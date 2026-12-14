@@ -1,5 +1,5 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, Folder, FolderArchive, GitBranch, Globe, HardDrive, Home, Lock, Plus, SquareTerminal, Terminal, Usb, X, List, Columns2, Rows2 } from "lucide-react";
+import { Fragment, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { ChevronLeft, ChevronRight, Folder, FolderArchive, GitBranch, Globe, HardDrive, Home, Lock, Plus, SquareTerminal, Terminal, Usb, X, List, Columns2, Rows2 } from "lucide-react";
 
 import { newLocalTerminal, newTerminal, TermPane } from "../features/term";
 
@@ -85,6 +85,7 @@ function TabListMenu({ side }: { side: Side }) {
                   close();
                   setActiveSide(side);
                   activateTab(side, i);
+                  revealActiveTab(side);
                 }}
               >
                 <TabIcon tab={tb} label={t("status.loading")} />
@@ -146,7 +147,9 @@ function useTabDrag(side: Side) {
     let lastX = e.clientX;
     let lastY = e.clientY;
     const contentX = (clientX: number) => clientX - box.getBoundingClientRect().left + box.scrollLeft;
+    const edge = edgeScroller(box, () => moving && place(lastX, lastY));
     const stop = () => {
+      edge.stop();
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
@@ -178,6 +181,7 @@ function useTabDrag(side: Side) {
       moving = true;
       copy = ev.ctrlKey;
       place(ev.clientX, ev.clientY);
+      edge.at(across ? Number.NaN : ev.clientX);
     };
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== id) return;
@@ -232,6 +236,121 @@ function tabMids(box: HTMLElement): number[] {
     const r = el.getBoundingClientRect();
     return r.left - left + r.width / 2;
   });
+}
+
+/** Paso de las flechas: tres cuartas partes de lo que se ve de la tira. */
+const SCROLL_STEP = 0.75;
+/** Distancia al borde de la tira a la que un arrastre la desplaza sola, y cuánto por fotograma. */
+const EDGE = 28;
+const EDGE_SPEED = 10;
+
+/**
+ * Desplazamiento de una tira de pestañas que no cabe: la rueda vertical la mueve en horizontal, las flechas avanzan
+ * (manteniéndolas pulsadas, sin parar) y la pestaña `active` (índice de entrada) se muestra entera cada vez que cambia.
+ */
+function useStripScroll(strip: RefObject<HTMLDivElement | null>, active: number, count: number, shown: boolean) {
+  const [edges, setEdges] = useState({ overflow: false, left: false, right: false });
+
+  useEffect(() => {
+    const box = strip.current;
+    if (!box) return;
+    const update = () => {
+      const max = box.scrollWidth - box.clientWidth;
+      const next = { overflow: max > 1, left: box.scrollLeft > 1, right: box.scrollLeft < max - 1 };
+      setEdges((e) => (e.overflow === next.overflow && e.left === next.left && e.right === next.right ? e : next));
+    };
+    const wheel = (e: WheelEvent) => {
+      if (box.scrollWidth <= box.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.ctrlKey) return;
+      e.preventDefault();
+      box.scrollLeft += e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * box.clientWidth : e.deltaY;
+    };
+    update();
+    box.addEventListener("scroll", update, { passive: true });
+    box.addEventListener("wheel", wheel, { passive: false });
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    ro?.observe(box);
+    return () => {
+      box.removeEventListener("scroll", update);
+      box.removeEventListener("wheel", wheel);
+      ro?.disconnect();
+    };
+  }, [strip, count, shown]);
+
+  useEffect(() => {
+    const box = strip.current;
+    const el = box?.querySelectorAll<HTMLElement>(":scope > .tab")[active];
+    if (!box || !el) return;
+    const frame = requestAnimationFrame(() => reveal(box, el));
+    return () => cancelAnimationFrame(frame);
+  }, [strip, active, count, shown]);
+
+  const timer = useRef<{ delay?: number; repeat?: number }>({});
+  const release = useCallback(() => {
+    window.clearTimeout(timer.current.delay);
+    window.clearInterval(timer.current.repeat);
+    timer.current = {};
+  }, []);
+  useEffect(() => release, [release]);
+
+  const press = useCallback(
+    (dir: -1 | 1) => (e: ReactPointerEvent<HTMLButtonElement>) => {
+      if (e.button !== 0) return;
+      const box = strip.current;
+      if (!box) return;
+      release();
+      const step = () => box.scrollBy({ left: dir * Math.max(80, box.clientWidth * SCROLL_STEP), behavior: "smooth" });
+      step();
+      timer.current.delay = window.setTimeout(() => {
+        timer.current.repeat = window.setInterval(step, 220);
+      }, 400);
+    },
+    [strip, release],
+  );
+
+  return { edges, press, release };
+}
+
+/** Desplaza la tira lo justo para que `el` se vea entero (con el relleno de la tira, al llegar a un extremo). */
+function reveal(box: HTMLElement, el: HTMLElement) {
+  const b = box.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  if (r.left < b.left) box.scrollBy({ left: r.left - b.left - 8, behavior: "smooth" });
+  else if (r.right > b.right) box.scrollBy({ left: r.right - b.right + 8, behavior: "smooth" });
+}
+
+/** Muestra entera la pestaña activa de un panel, también si ya lo era (al elegirla en el listado). */
+function revealActiveTab(side: Side) {
+  window.setTimeout(() => {
+    const box = document.querySelector<HTMLElement>(`.panel[data-side="${side}"] .tab-strip`);
+    const el = box?.querySelector<HTMLElement>(":scope > .tab[data-on]");
+    if (box && el) reveal(box, el);
+  }, 0);
+}
+
+/** Mientras se arrastra una pestaña cerca de un borde de su tira, la tira se desplaza sola hacia ese lado. */
+function edgeScroller(box: HTMLElement, onScroll: () => void) {
+  let dir = 0;
+  let frame = 0;
+  const tick = () => {
+    const before = box.scrollLeft;
+    box.scrollLeft += dir * EDGE_SPEED;
+    if (box.scrollLeft !== before) onScroll();
+    frame = dir ? requestAnimationFrame(tick) : 0;
+  };
+  return {
+    at(clientX: number) {
+      const r = box.getBoundingClientRect();
+      const next = clientX < r.left + EDGE && clientX >= r.left - EDGE ? -1 : clientX > r.right - EDGE && clientX <= r.right + EDGE ? 1 : 0;
+      if (next === dir) return;
+      dir = next;
+      if (dir && !frame) frame = requestAnimationFrame(tick);
+    },
+    stop() {
+      dir = 0;
+      cancelAnimationFrame(frame);
+      frame = 0;
+    },
+  };
 }
 
 function tabTitle(tab: Tab): string {
@@ -384,6 +503,8 @@ export function Panel({ side }: { side: Side }) {
   const tabDrag = useTabDrag(side);
   const fileDrop = useUi((s) => s.fileDrop === side);
   const entries = tabEntries(panel.tabs);
+  const activeEntry = entries.findIndex((m) => m.includes(panel.active));
+  const stripScroll = useStripScroll(tabDrag.strip, activeEntry, entries.length, !!ui.tab_bar);
 
   return (
     <section className="panel" data-active={active || undefined} data-side={side} data-file-drop={fileDrop || undefined} onMouseDown={() => setActiveSide(side)}>
@@ -411,7 +532,21 @@ export function Panel({ side }: { side: Side }) {
       )}
 
       {ui.tab_bar && (
-        <div className="tab-bar">
+        <div className="tab-bar" data-overflow={stripScroll.edges.overflow || undefined}>
+        {stripScroll.edges.overflow && (
+          <button
+            type="button"
+            className="tab-add tab-scroll"
+            aria-label={t("tabs.scrollLeft")}
+            title={t("tabs.scrollLeft")}
+            disabled={!stripScroll.edges.left}
+            onPointerDown={stripScroll.press(-1)}
+            onPointerUp={stripScroll.release}
+            onPointerLeave={stripScroll.release}
+          >
+            <ChevronLeft size={15} aria-hidden />
+          </button>
+        )}
         <div className="tab-strip" role="tablist" ref={tabDrag.strip} data-dragging={tabDrag.drag ? true : undefined} data-copying={tabDrag.copying || undefined}>
           {entries.map((members, i) => {
             const on = members.includes(panel.active);
@@ -457,6 +592,22 @@ export function Panel({ side }: { side: Side }) {
               </div>
             );
           })}
+        </div>
+        {stripScroll.edges.overflow && (
+          <button
+            type="button"
+            className="tab-add tab-scroll"
+            aria-label={t("tabs.scrollRight")}
+            title={t("tabs.scrollRight")}
+            disabled={!stripScroll.edges.right}
+            onPointerDown={stripScroll.press(1)}
+            onPointerUp={stripScroll.release}
+            onPointerLeave={stripScroll.release}
+          >
+            <ChevronRight size={15} aria-hidden />
+          </button>
+        )}
+        <div className="tab-tools">
           <button className="tab-add" aria-label={t("cmd.dux.tab.new")} title={t("cmd.dux.tab.new")} onClick={() => addTab(side)}>
             <Plus size={14} aria-hidden />
           </button>
