@@ -9,6 +9,7 @@ import type { TerminalSettings } from "../../ipc";
 import { closeTab, patchTerm, usePanels, type Side } from "../../store/panels";
 import { authorityOf, autoReconnects, cancelReconnect, reconnect, wasConnected } from "../../store/remote";
 import { currentT, useSettings } from "../../store/settings";
+import { toast } from "../../store/ui";
 import { fromBase64, termApi, type TermMsg } from "./api";
 import { termFont, termTheme } from "./themes";
 
@@ -247,6 +248,35 @@ async function recover(s: Session, manual: boolean): Promise<void> {
   openShell(s, s.cwd ?? s.path);
 }
 
+/** Copia lo marcado al portapapeles y lo avisa. `false` si no había nada marcado. */
+function copySelection(term: Terminal): boolean {
+  if (!term.hasSelection()) return false;
+  const text = term.getSelection();
+  const t = currentT();
+  if (!navigator.clipboard) {
+    toast(t("term.clipboardError"), "error");
+    return true;
+  }
+  navigator.clipboard.writeText(text).then(
+    () => toast(t("term.copied", { n: text.length })),
+    () => toast(t("term.clipboardError"), "error"),
+  );
+  return true;
+}
+
+/** Pega el portapapeles una sola vez: la acción propia del navegador ya se ha cancelado. */
+function pasteClipboard(term: Terminal): void {
+  const t = currentT();
+  if (!navigator.clipboard) {
+    toast(t("term.clipboardError"), "error");
+    return;
+  }
+  navigator.clipboard.readText().then(
+    (text) => text && term.paste(text),
+    () => toast(t("term.clipboardError"), "error"),
+  );
+}
+
 function create(key: number, path: string, cwd: string | null, host: HTMLElement): Session {
   const el = document.createElement("div");
   el.className = "term-view";
@@ -273,14 +303,23 @@ function create(key: number, path: string, cwd: string | null, host: HTMLElement
     if (!combo) return true;
     if (TERM_PASS.has(combo)) return false;
     if (combo === "Ctrl+Shift+C") {
-      if (ev.type === "keydown" && term.hasSelection()) void navigator.clipboard?.writeText(term.getSelection());
+      ev.preventDefault();
+      if (ev.type === "keydown") copySelection(term);
       return false;
     }
     if (combo === "Ctrl+Shift+V") {
-      if (ev.type === "keydown") void navigator.clipboard?.readText().then((text) => term.paste(text)).catch(() => {});
+      ev.preventDefault();
+      if (ev.type === "keydown") pasteClipboard(term);
       return false;
     }
     return true;
+  });
+
+  el.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    if (copySelection(term)) term.clearSelection();
+    else pasteClipboard(term);
+    term.focus();
   });
 
   term.onSelectionChange(() => {
