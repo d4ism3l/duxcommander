@@ -11,6 +11,7 @@ mod watch;
 mod roots;
 mod search;
 mod settings;
+mod slots;
 mod tools;
 mod tree;
 mod usage;
@@ -55,14 +56,16 @@ fn journal_dir(app: &AppHandle) -> Option<PathBuf> {
 
 /// Opciones de los trabajos según los ajustes guardados del usuario.
 fn job_options(app: &AppHandle) -> ops::JobOptions {
-    let behavior = settings_path(app).map(|p| settings::load(&p).behavior).unwrap_or_default();
+    let saved = settings_path(app).map(|p| settings::load(&p)).unwrap_or_default();
+    let (behavior, queue) = (saved.behavior, saved.queue);
     ops::JobOptions {
         journal_dir: journal_dir(app),
         verify: behavior.verify_copy,
         durable: behavior.durable_copy,
         rate_limit: u64::from(behavior.speed_limit_kb) * 1024,
-        max_jobs: behavior.max_jobs as usize,
+        max_jobs: slots::global_limit(behavior.max_jobs, &queue),
         copy_comments: behavior.copy_comments,
+        queue,
     }
 }
 

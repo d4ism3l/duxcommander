@@ -760,7 +760,12 @@ impl Queues {
     /// El hilo de un trabajo: espera turno y hace sus lotes en orden hasta que no quede ninguno.
     fn work(self: Arc<Self>, id: u64) {
         let cancelled = || self.lock().iter().find(|j| j.id == id).is_none_or(|j| j.cancelled);
-        let started = self.jobs.wait_turn(id, &cancelled, &mut || {});
+        let paths = self.lock().iter().find(|j| j.id == id).map(|j| {
+            let sources: Vec<PathBuf> = j.batches.iter().flat_map(|b| b.items.iter().map(|i| PathBuf::from(&i.path))).take(64).collect();
+            (sources, j.dest.clone())
+        });
+        let slots = paths.map(|(sources, dest)| crate::slots::of_paths(&sources, Some(&dest), &(self.options)().queue)).unwrap_or_default();
+        let started = self.jobs.wait_turn(id, &slots, &cancelled, &mut || {});
         if started {
             if let Some(job) = self.lock().iter_mut().find(|j| j.id == id) {
                 job.state = JobState::Running;
@@ -769,7 +774,7 @@ impl Queues {
             while let Some(batch) = self.next_batch(id) {
                 self.run_batch(id, batch);
             }
-            self.jobs.end_turn();
+            self.jobs.end_turn(id);
         }
         {
             let mut state = self.lock();
@@ -1173,7 +1178,7 @@ mod tests {
         let log = seen.clone();
         let jobs = Arc::new(Jobs::default());
         jobs.set_limit(1);
-        assert!(jobs.wait_turn(u64::MAX, &|| false, &mut || {}));
+        assert!(jobs.wait_turn(u64::MAX, &[], &|| false, &mut || {}));
         (Arc::new(Queues::new(jobs.clone(), JobOptions::default, move |e| log.lock().unwrap().push(e))), seen, jobs)
     }
 
@@ -1215,7 +1220,7 @@ mod tests {
         let recovered = tmp.path().join("estado/queue.recovered.duxqueue");
         let jobs = Arc::new(Jobs::default());
         jobs.set_limit(1);
-        assert!(jobs.wait_turn(u64::MAX, &|| false, &mut || {}));
+        assert!(jobs.wait_turn(u64::MAX, &[], &|| false, &mut || {}));
         let q = Arc::new(Queues::new(jobs.clone(), JobOptions::default, |_| {}).with_store(store.clone(), &recovered));
         let srcs = files(&tmp.path().join("a"), &["1.txt", "2.txt", "3.txt"]);
         let added = q.add(NewBatch { planned: Some(vec![ItemTotals { files: 1, bytes: 14 }; 3]), ..batch(srcs.clone(), &dest) }).unwrap();
@@ -1236,7 +1241,7 @@ mod tests {
         let full = wait_done(&next, added[0].job);
         assert_eq!(full.job.items_done, 2);
         assert!(dest.join("2.txt").exists() && dest.join("3.txt").exists());
-        jobs.end_turn();
+        jobs.end_turn(u64::MAX);
     }
 
     #[test]
@@ -1279,7 +1284,7 @@ mod tests {
         assert_eq!(q.probe(&dest).job, Some(first.job));
         q.move_items(first.job, second.batch, &[2], Place::Top).unwrap();
         q.remove_items(first.job, second.batch, &[1]).unwrap();
-        jobs.end_turn();
+        jobs.end_turn(u64::MAX);
         let full = wait_done(&q, first.job);
         assert_eq!(full.job.state, JobState::Done);
         assert_eq!(full.job.batches.len(), 2);
@@ -1307,7 +1312,7 @@ mod tests {
         let dest = tmp.path().join("destino");
         std::fs::create_dir_all(&dest).unwrap();
         let (q, _, jobs) = queues();
-        jobs.end_turn();
+        jobs.end_turn(u64::MAX);
         let mut sources = files(&tmp.path().join("a"), &["bien.txt"]);
         sources.push(tmp.path().join("a/fantasma.txt"));
         let added = q.add(batch(sources, &dest)).unwrap();
@@ -1324,7 +1329,7 @@ mod tests {
         assert_eq!(wait_done(&q, again[0].job).job.items_done, 1);
         assert!(dest.join("fantasma.txt").exists(), "reintentar copia lo que ahora sí existe");
 
-        assert!(jobs.wait_turn(u64::MAX - 1, &|| false, &mut || {}));
+        assert!(jobs.wait_turn(u64::MAX - 1, &[], &|| false, &mut || {}));
         let paused = q.add(batch(files(&tmp.path().join("b"), &["x.txt"]), &dest)).unwrap();
         let later = q.add(batch(files(&tmp.path().join("c"), &["y.txt"]), &dest)).unwrap();
         q.move_batch(paused.job, later.batch, Place::Top).unwrap();
@@ -1332,7 +1337,7 @@ mod tests {
         q.remove_batch(paused.job, paused.batch).unwrap();
         q.control(paused.job, JobAction::Cancel).unwrap();
         let full = wait_done(&q, paused.job);
-        jobs.end_turn();
+        jobs.end_turn(u64::MAX - 1);
         assert_eq!(full.job.state, JobState::Cancelled);
         assert!(full.items[0].items.iter().all(|i| i.state == ItemState::Cancelled));
         assert!(!dest.join("y.txt").exists());

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
 use crate::listing::Listing;
+use crate::slots::Slot;
 
 const EMIT_EVERY: Duration = Duration::from_millis(80);
 
@@ -32,11 +33,52 @@ pub struct Jobs {
 struct GateState {
     active: usize,
     limit: usize,
-    queue: VecDeque<u64>,
+    /// Los que esperan, por orden de llegada, con los discos que van a ocupar.
+    queue: VecDeque<(u64, Vec<Slot>)>,
     forced: HashSet<u64>,
+    /// Trabajos en marcha por disco.
+    busy: HashMap<String, usize>,
+    /// Discos que ocupa cada trabajo en marcha.
+    held: HashMap<u64, Vec<String>>,
 }
 
-/// Turnos de la cola de trabajos. `limit` 0 = sin límite.
+impl GateState {
+    fn fits(&self, slots: &[Slot], busy: &HashMap<String, usize>, active: usize) -> bool {
+        (self.limit == 0 || active < self.limit) && slots.iter().all(|s| busy.get(&s.key).copied().unwrap_or(0) < s.cap)
+    }
+
+    /// Si `id` puede empezar ya: por orden de llegada, cada uno de delante que también puede
+    /// empezar reserva su sitio; uno bloqueado por su disco no frena a los de otros discos.
+    fn can_start(&self, id: u64) -> bool {
+        let (mut busy, mut active) = (self.busy.clone(), self.active);
+        for (other, slots) in &self.queue {
+            let fits = self.fits(slots, &busy, active);
+            if *other == id {
+                return fits;
+            }
+            if fits {
+                active += 1;
+                for s in slots {
+                    *busy.entry(s.key.clone()).or_default() += 1;
+                }
+            }
+        }
+        false
+    }
+
+    fn start(&mut self, id: u64) {
+        let Some(pos) = self.queue.iter().position(|(q, _)| *q == id) else { return };
+        let (_, slots) = self.queue.remove(pos).unwrap_or_default();
+        for s in &slots {
+            *self.busy.entry(s.key.clone()).or_default() += 1;
+        }
+        self.held.insert(id, slots.into_iter().map(|s| s.key).collect());
+        self.active += 1;
+    }
+}
+
+/// Turnos de los trabajos en dos niveles: como mucho `limit` a la vez (0 = sin límite) y, por
+/// cada disco físico, como mucho lo que admite su medio.
 #[derive(Default)]
 struct Gate {
     state: Mutex<GateState>,
@@ -50,21 +92,18 @@ impl Gate {
     }
 
     /// Espera turno. Devuelve `false` si el trabajo se canceló mientras esperaba.
-    fn acquire(&self, id: u64, cancelled: &dyn Fn() -> bool, on_wait: &mut dyn FnMut()) -> bool {
+    fn acquire(&self, id: u64, slots: &[Slot], cancelled: &dyn Fn() -> bool, on_wait: &mut dyn FnMut()) -> bool {
         let mut st = self.state.lock().unwrap();
-        st.queue.push_back(id);
+        st.queue.push_back((id, slots.to_vec()));
         let mut announced = false;
         loop {
-            let pos = st.queue.iter().position(|&q| q == id).unwrap_or(0);
-            let free = if st.limit == 0 { usize::MAX } else { st.limit.saturating_sub(st.active) };
-            if st.forced.remove(&id) || pos < free {
-                st.queue.retain(|&q| q != id);
-                st.active += 1;
+            if st.forced.remove(&id) || st.can_start(id) {
+                st.start(id);
                 self.wake.notify_all();
                 return true;
             }
             if cancelled() {
-                st.queue.retain(|&q| q != id);
+                st.queue.retain(|(q, _)| *q != id);
                 self.wake.notify_all();
                 return false;
             }
@@ -79,9 +118,17 @@ impl Gate {
         }
     }
 
-    fn release(&self) {
+    fn release(&self, id: u64) {
         let mut st = self.state.lock().unwrap();
         st.active = st.active.saturating_sub(1);
+        for key in st.held.remove(&id).unwrap_or_default() {
+            if let Some(n) = st.busy.get_mut(&key) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    st.busy.remove(&key);
+                }
+            }
+        }
         self.wake.notify_all();
     }
 
@@ -92,7 +139,7 @@ impl Gate {
 
     fn force(&self, id: u64) -> bool {
         let mut st = self.state.lock().unwrap();
-        if !st.queue.contains(&id) {
+        if !st.queue.iter().any(|(q, _)| *q == id) {
             return false;
         }
         st.forced.insert(id);
@@ -115,6 +162,8 @@ pub struct JobOptions {
     pub max_jobs: usize,
     /// Trasladar los comentarios de `descript.ion` al terminar.
     pub copy_comments: bool,
+    /// Para saber cuántos trabajos admite cada disco.
+    pub queue: crate::settings::QueueSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -382,7 +431,11 @@ impl Jobs {
                 let _ = on_progress.send(dto);
             };
             let mut queued = queued;
-            if !jobs.gate.acquire(id, &|| control.is_cancelled(), &mut queued) {
+            let slots = match &work {
+                Work::Run(job) => crate::slots::of_job(job, &opts.queue),
+                Work::Resume(_) | Work::Undo(..) => Vec::new(),
+            };
+            if !jobs.gate.acquire(id, &slots, &|| control.is_cancelled(), &mut queued) {
                 jobs.running.lock().unwrap().remove(&id);
                 jobs.answers.lock().unwrap().remove(&id);
                 let mut end = ProgressDto::from(&Progress::default(), false);
@@ -439,7 +492,7 @@ impl Jobs {
                     (Ok(dux_ops::undo(&record, &control, &mut report)), Some(is_redo))
                 }
             };
-            jobs.gate.release();
+            jobs.gate.release(id);
             jobs.running.lock().unwrap().remove(&id);
             jobs.answers.lock().unwrap().remove(&id);
             let end = match outcome {
@@ -482,12 +535,12 @@ impl Jobs {
     }
 
     /// Espera turno en la misma cola que los demás trabajos. `false` si se canceló esperando.
-    pub fn wait_turn(&self, id: u64, cancelled: &dyn Fn() -> bool, on_wait: &mut dyn FnMut()) -> bool {
-        self.gate.acquire(id, cancelled, on_wait)
+    pub fn wait_turn(&self, id: u64, slots: &[Slot], cancelled: &dyn Fn() -> bool, on_wait: &mut dyn FnMut()) -> bool {
+        self.gate.acquire(id, slots, cancelled, on_wait)
     }
 
-    pub fn end_turn(&self) {
-        self.gate.release();
+    pub fn end_turn(&self, id: u64) {
+        self.gate.release(id);
     }
 
     /// Salta la cola con `id` si está esperando turno.
@@ -576,7 +629,7 @@ impl Jobs {
                 dto.phase = "queued";
                 let _ = on_progress.send(dto);
             };
-            if !jobs.gate.acquire(id, &|| cancel.load(Ordering::Relaxed), &mut queued) {
+            if !jobs.gate.acquire(id, &[], &|| cancel.load(Ordering::Relaxed), &mut queued) {
                 jobs.running.lock().unwrap().remove(&id);
                 let mut end = ProgressDto::from(&Progress::default(), false);
                 end.phase = "cancelled";
@@ -608,7 +661,7 @@ impl Jobs {
                 }
                 latest = Some(snapshot);
             });
-            jobs.gate.release();
+            jobs.gate.release(id);
             jobs.running.lock().unwrap().remove(&id);
             let mut end = latest.unwrap_or_else(|| dto(&dux_archive::Progress { entries_total: 0, entries_done: 0, bytes_total: 0, bytes_done: 0, current: String::new() }));
             end.current.clear();
@@ -652,7 +705,7 @@ impl Jobs {
                 dto.phase = "queued";
                 let _ = on_progress.send(dto);
             };
-            if !jobs.gate.acquire(id, &|| cancel.load(Ordering::Relaxed), &mut queued) {
+            if !jobs.gate.acquire(id, &[], &|| cancel.load(Ordering::Relaxed), &mut queued) {
                 jobs.running.lock().unwrap().remove(&id);
                 jobs.answers.lock().unwrap().remove(&id);
                 let mut end = ProgressDto::from(&Progress::default(), false);
@@ -687,7 +740,7 @@ impl Jobs {
                     answer
                 },
             );
-            jobs.gate.release();
+            jobs.gate.release(id);
             jobs.running.lock().unwrap().remove(&id);
             jobs.answers.lock().unwrap().remove(&id);
             let mut dto = latest.into_inner().unwrap_or_else(|| ProgressDto::from(&Progress::default(), false));
@@ -890,13 +943,13 @@ mod tests {
         let gate = Arc::new(Gate::default());
         gate.set_limit(1);
         let mut noop = || {};
-        assert!(gate.acquire(1, &|| false, &mut noop));
+        assert!(gate.acquire(1, &[], &|| false, &mut noop));
         let started = Arc::new(AtomicBool::new(false));
         let waited = Arc::new(AtomicBool::new(false));
         let (g, st, w) = (gate.clone(), started.clone(), waited.clone());
         let second = std::thread::spawn(move || {
             let mut on_wait = || w.store(true, Ordering::SeqCst);
-            assert!(g.acquire(2, &|| false, &mut on_wait));
+            assert!(g.acquire(2, &[], &|| false, &mut on_wait));
             st.store(true, Ordering::SeqCst);
         });
         std::thread::sleep(Duration::from_millis(100));
@@ -906,9 +959,44 @@ mod tests {
         second.join().unwrap();
         assert!(started.load(Ordering::SeqCst));
         assert_eq!(gate.active(), 2);
-        gate.release();
-        gate.release();
+        gate.release(1);
+        gate.release(2);
         assert_eq!(gate.active(), 0);
+    }
+
+    #[test]
+    fn el_mismo_disco_duro_espera_y_otro_disco_no_queda_frenado_detras() {
+        let gate = Arc::new(Gate::default());
+        gate.set_limit(3);
+        let hdd = |k: &str| Slot { key: k.into(), cap: 1 };
+        let ssd = Slot { key: "ssd:nvme0n1".into(), cap: 2 };
+        let mut noop = || {};
+        assert!(gate.acquire(1, &[hdd("hdd:sda"), ssd.clone()], &|| false, &mut noop));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (g, t) = (gate.clone(), tx.clone());
+        let blocked = std::thread::spawn(move || {
+            let mut noop = || {};
+            assert!(g.acquire(2, &[hdd("hdd:sda")], &|| false, &mut noop));
+            t.send(2).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        let (g, t) = (gate.clone(), tx);
+        let other = std::thread::spawn(move || {
+            let mut noop = || {};
+            assert!(g.acquire(3, &[hdd("hdd:sdb"), Slot { key: "ssd:nvme0n1".into(), cap: 2 }], &|| false, &mut noop));
+            t.send(3).unwrap();
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 3, "el de otro disco entra aunque llegó después");
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err(), "el mismo disco duro no recibe dos trabajos");
+        gate.release(1);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+        blocked.join().unwrap();
+        other.join().unwrap();
+        assert_eq!(gate.active(), 2);
+        gate.release(2);
+        gate.release(3);
+        let st = gate.state.lock().unwrap();
+        assert!(st.busy.is_empty() && st.held.is_empty());
     }
 
     #[test]
@@ -917,20 +1005,20 @@ mod tests {
         let gate = Arc::new(Gate::default());
         gate.set_limit(1);
         let mut noop = || {};
-        assert!(gate.acquire(1, &|| false, &mut noop));
+        assert!(gate.acquire(1, &[], &|| false, &mut noop));
         let cancel = Arc::new(AtomicBool::new(false));
         let (g, c) = (gate.clone(), cancel.clone());
         let waiting = std::thread::spawn(move || {
             let mut noop = || {};
-            g.acquire(2, &|| c.load(Ordering::SeqCst), &mut noop)
+            g.acquire(2, &[], &|| c.load(Ordering::SeqCst), &mut noop)
         });
         std::thread::sleep(Duration::from_millis(50));
         cancel.store(true, Ordering::SeqCst);
         assert!(!waiting.join().unwrap());
         assert_eq!(gate.active(), 1);
-        gate.release();
+        gate.release(1);
         let mut noop = || {};
-        assert!(gate.acquire(3, &|| false, &mut noop), "tras liberar, el siguiente entra");
+        assert!(gate.acquire(3, &[], &|| false, &mut noop), "tras liberar, el siguiente entra");
     }
 
     #[test]

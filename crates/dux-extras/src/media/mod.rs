@@ -29,6 +29,18 @@ pub enum MediaKind {
 }
 
 impl MediaKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MediaKind::Nvme => "nvme",
+            MediaKind::Ssd => "ssd",
+            MediaKind::Hdd => "hdd",
+            MediaKind::Usb => "usb",
+            MediaKind::Network => "network",
+            MediaKind::Memory => "memory",
+            MediaKind::Unknown => "unknown",
+        }
+    }
+
     pub const ALL: [MediaKind; 7] = [MediaKind::Nvme, MediaKind::Ssd, MediaKind::Hdd, MediaKind::Usb, MediaKind::Network, MediaKind::Memory, MediaKind::Unknown];
 }
 
