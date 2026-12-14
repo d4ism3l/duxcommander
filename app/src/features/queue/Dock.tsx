@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2, ChevronRight, Download, History, Trash2, Upl
 
 import { formatDate, formatSize, safeName } from "../../format";
 import { localeOf, useSettings, useT } from "../../store/settings";
+import { MediaIcon } from "./Media";
 import { promptExport, promptImport } from "./prompts";
 import { activeJobs, jobTone, openHistory, openPanel, removeHistory, toggleHistory, useQueue } from "./store";
 
@@ -142,6 +143,7 @@ export function QueueDock() {
               onClick={() => openPanel(job.id)}
             >
               <span className="q-dot" data-tone={tone} aria-hidden />
+              {job.media && job.media !== "unknown" && <MediaIcon kind={job.media} size={12} />}
               <span className="q-chip-label">{safeName(job.label)}</span>
               <span className="q-chip-bar" aria-hidden><span style={{ width: `${percent}%` }} /></span>
               <span className="q-chip-text">{tone === "pause" || job.ask ? state : `${percent} %`}</span>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { DatabaseZap, Info, Keyboard, LayoutPanelLeft, MousePointerClick, Paintbrush, PanelsTopLeft, PlugZap, RefreshCw, Search, SquareTerminal, X, type LucideIcon } from "lucide-react";
+import { DatabaseZap, Info, Keyboard, Layers, LayoutPanelLeft, MousePointerClick, Paintbrush, PanelsTopLeft, PlugZap, RefreshCw, Search, SquareTerminal, X, type LucideIcon } from "lucide-react";
 
 import { COMMANDS, buildKeymap, keysOf } from "../commands";
 import { DEFAULT_SETTINGS } from "../defaults";
@@ -8,19 +8,21 @@ import { comboFromEvent, formatDate, formatSize } from "../format";
 import { api, type IndexStatus, type Settings } from "../ipc";
 import { ACCENTS, PALETTES, contrast, resolveTokens } from "../palettes";
 import { TERM_THEMES, termFont, termTheme } from "../features/term/themes";
+import { QueueMediaView } from "../features/queue/Media";
 import { isDark, localeOf, resetSection, setSetting, updateSettings, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
 import { useDialog } from "./Chrome";
 
-type Section = "appearance" | "panels" | "interface" | "behavior" | "search" | "terminal" | "connections";
+type Section = "appearance" | "panels" | "interface" | "behavior" | "queue" | "search" | "terminal" | "connections";
 
 type Item =
   | { kind: "bool"; key: string }
   | { kind: "select"; key: string; options: string[] }
-  | { kind: "range"; key: string; min: number; max: number; unit: string; step?: number }
+  | { kind: "range"; key: string; min: number; max: number; unit: string; step?: number; manual?: boolean }
   | { kind: "text"; key: string; mono?: boolean }
   | { kind: "lines"; key: string; placeholder?: string }
   | { kind: "indexStatus"; key: string }
+  | { kind: "queueMedia"; key: string }
   | { kind: "termTheme"; key: string }
   | { kind: "program"; key: string }
   | { kind: "palette"; key: string }
@@ -111,6 +113,17 @@ const PAGES: Page[] = [
       { kind: "program", key: "editor" },
       { kind: "bool", key: "confirm_delete" },
       { kind: "bool", key: "confirm_overwrite" },
+    ],
+  },
+  {
+    id: "queue", icon: Layers,
+    items: [
+      { kind: "select", key: "mode", options: ["auto", "manual"] },
+      { kind: "range", key: "parallel_devices", min: 1, max: 8, unit: "", manual: true },
+      { kind: "range", key: "small_workers", min: 1, max: 32, unit: "", manual: true },
+      { kind: "bool", key: "batches_parallel" },
+      { kind: "range", key: "same_device", min: 1, max: 8, unit: "", manual: true },
+      { kind: "queueMedia", key: "media" },
     ],
   },
   {
@@ -299,10 +312,11 @@ function ItemRow({ page, item }: { page: Section; item: Item }) {
   const id = `set-${page}-${item.key}`;
   const set = (v: string | number | boolean | string[]) =>
     setSetting(page, item.key as keyof Settings[Section], v as never);
-  const stacked = item.kind === "palette" || item.kind === "accent" || item.kind === "termTheme" || item.kind === "lines" || item.kind === "indexStatus";
+  const stacked = item.kind === "palette" || item.kind === "accent" || item.kind === "termTheme" || item.kind === "lines" || item.kind === "indexStatus" || item.kind === "queueMedia";
+  const locked = item.kind === "range" && item.manual && section.mode !== "manual";
 
   return (
-    <div className="setting" data-stacked={stacked || undefined}>
+    <div className="setting" data-stacked={stacked || undefined} data-locked={locked || undefined}>
       <div className="setting-text">
         <label htmlFor={id}>{label}</label>
         {hint !== hintKey && <p className="muted">{hint}</p>}
@@ -320,7 +334,7 @@ function ItemRow({ page, item }: { page: Section; item: Item }) {
         )}
         {item.kind === "range" && (
           <>
-            <input id={id} type="range" min={item.min} max={item.max} step={item.step ?? 1} value={Number(value)} onChange={(e) => set(Number(e.target.value))} />
+            <input id={id} type="range" min={item.min} max={item.max} step={item.step ?? 1} value={Number(value)} disabled={locked} onChange={(e) => set(Number(e.target.value))} />
             <output htmlFor={id}>{String(value)} {item.unit}</output>
           </>
         )}
@@ -340,6 +354,7 @@ function ItemRow({ page, item }: { page: Section; item: Item }) {
         {item.kind === "termTheme" && <TermThemePicker value={String(value)} onPick={set} />}
         {item.kind === "lines" && <LinesInput id={id} value={value as string[]} placeholder={t(`set.${page}.${item.key}.placeholder`)} onSave={set} />}
         {item.kind === "indexStatus" && <IndexStatusView />}
+        {item.kind === "queueMedia" && <QueueMediaView />}
       </div>
     </div>
   );

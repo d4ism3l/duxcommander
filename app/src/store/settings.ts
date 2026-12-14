@@ -6,7 +6,7 @@ import { api, isTauri, type Settings } from "../ipc";
 import { makeT, type Translate } from "../i18n";
 import { KIND_COLORS, resolveTokens, tokensToCssVars } from "../palettes";
 
-type Section = "appearance" | "panels" | "interface" | "behavior" | "search" | "terminal" | "connections";
+type Section = "appearance" | "panels" | "interface" | "behavior" | "queue" | "search" | "terminal" | "connections";
 
 interface SettingsState {
   settings: Settings;

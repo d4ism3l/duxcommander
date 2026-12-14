@@ -326,6 +326,13 @@ export interface Settings {
     max_jobs: number;
     copy_comments: boolean;
   };
+  queue: {
+    mode: "auto" | "manual";
+    parallel_devices: number;
+    same_device: number;
+    small_workers: number;
+    batches_parallel: boolean;
+  };
   terminal: TerminalSettings;
   connections: ConnectionSettings;
   keys: Record<string, string>;

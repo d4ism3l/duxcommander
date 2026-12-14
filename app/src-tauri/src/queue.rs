@@ -102,6 +102,9 @@ pub struct JobDto {
     pub label: String,
     pub dest: String,
     pub device: String,
+    /// Medio del destino (NVMe, disco duro, USB, red…); los historiales antiguos no lo traen.
+    #[serde(default)]
+    pub media: dux_extras::media::MediaKind,
     pub state: JobState,
     pub paused: bool,
     pub bytes_total: u64,
@@ -159,6 +162,7 @@ pub struct Probe {
     pub job: Option<u64>,
     pub label: String,
     pub batches: usize,
+    pub media: dux_extras::media::MediaKind,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -275,6 +279,7 @@ struct QJob {
     label: String,
     dest: PathBuf,
     device: String,
+    media: dux_extras::media::MediaKind,
     state: JobState,
     paused: bool,
     cancelled: bool,
@@ -320,6 +325,7 @@ impl QJob {
             label: self.label.clone(),
             dest: self.dest.to_string_lossy().into_owned(),
             device: self.device.clone(),
+            media: self.media,
             state: self.state,
             paused: self.paused,
             bytes_total: batches.iter().map(|b| b.bytes_total).sum(),
@@ -619,10 +625,10 @@ impl Queues {
     /// A qué trabajo vivo se añadiría un lote hacia `dest`.
     pub fn probe(&self, dest: &Path) -> Probe {
         let (key, _) = dest_key(dest);
-        let state = self.lock();
-        match state.iter().find(|j| j.key == key && j.live()) {
-            Some(job) => Probe { job: Some(job.id), label: job.label.clone(), batches: job.batches.len() },
-            None => Probe { job: None, label: label_of(dest), batches: 0 },
+        let found = self.lock().iter().find(|j| j.key == key && j.live()).map(|j| (j.id, j.label.clone(), j.batches.len(), j.media));
+        match found {
+            Some((id, label, batches, media)) => Probe { job: Some(id), label, batches, media },
+            None => Probe { job: None, label: label_of(dest), batches: 0, media: dux_extras::media::detect(dest).kind },
         }
     }
 
@@ -635,6 +641,7 @@ impl Queues {
             return Err("not_a_directory".into());
         }
         let (key, device) = dest_key(&new.dest_dir);
+        let media = dux_extras::media::detect(&new.dest_dir).kind;
         let batch_id = self.next_batch.fetch_add(1, Ordering::Relaxed) + 1;
         let planned = new.planned.clone().filter(|p| p.len() == new.sources.len());
         let items: Vec<ItemDto> = new
@@ -685,6 +692,7 @@ impl Queues {
                         label: label_of(&new.dest_dir),
                         dest: new.dest_dir.clone(),
                         device,
+                        media,
                         state: JobState::Queued,
                         paused: false,
                         cancelled: false,
@@ -1146,6 +1154,18 @@ impl Queues {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_historial_sin_medio_carga_como_desconocido() {
+        let old = serde_json::json!({
+            "id": 1, "label": "USB", "dest": "/media/usb", "device": "/media/usb", "state": "done", "paused": false,
+            "bytes_total": 0, "bytes_done": 0, "files_total": 0, "files_done": 0, "items_total": 0, "items_done": 0,
+            "errors_total": 0, "skipped": 0, "current": "", "current_done": 0, "current_total": 0, "free": null,
+            "ask": null, "started_ms": 0, "finished_ms": null, "batches": []
+        });
+        let dto: JobDto = serde_json::from_value(old).unwrap();
+        assert_eq!(dto.media, dux_extras::media::MediaKind::Unknown);
+    }
 
     /// Una cola con el único turno ocupado: nada empieza hasta llamar a `end_turn`.
     fn queues() -> (Arc<Queues>, Arc<Mutex<Vec<QueueEvent>>>, Arc<Jobs>) {

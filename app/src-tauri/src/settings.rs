@@ -22,6 +22,7 @@ pub struct Settings {
     pub panels: Panels,
     pub interface: Interface,
     pub behavior: Behavior,
+    pub queue: QueueSettings,
     pub terminal: TerminalSettings,
     pub connections: Connections,
     pub keys: BTreeMap<String, String>,
@@ -369,6 +370,41 @@ pub struct Behavior {
     pub copy_comments: bool,
 }
 
+/// Paralelismo de la cola de copias. En «auto» manda la recomendación según el medio de origen y
+/// destino y el equipo; en «manual», los valores de aquí.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct QueueSettings {
+    pub mode: String,
+    /// Destinos distintos que copian a la vez.
+    pub parallel_devices: u32,
+    /// Lotes que pueden escribir a la vez en el mismo disco.
+    pub same_device: u32,
+    /// Hilos para los ficheros pequeños de un lote.
+    pub small_workers: u32,
+    /// Los lotes de un mismo trabajo pueden ir a la vez si el disco lo admite.
+    pub batches_parallel: bool,
+}
+
+/// Lo que se aplica a una copia concreta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct QueueLimits {
+    pub parallel_devices: u32,
+    pub same_device: u32,
+    pub small_workers: u32,
+}
+
+impl QueueSettings {
+    pub fn limits(&self, recommended: dux_extras::media::Recommendation, machine_devices: u32) -> QueueLimits {
+        let same_device = |n: u32| if self.batches_parallel { n } else { 1 };
+        if self.mode == "manual" {
+            QueueLimits { parallel_devices: self.parallel_devices, same_device: same_device(self.same_device), small_workers: self.small_workers }
+        } else {
+            QueueLimits { parallel_devices: machine_devices, same_device: same_device(recommended.same_device), small_workers: recommended.small_workers }
+        }
+    }
+}
+
 /// Aspecto de las terminales: fuente, tamaño, colores y cursor.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -424,6 +460,7 @@ impl Default for Settings {
             panels: Panels::default(),
             interface: Interface::default(),
             behavior: Behavior::default(),
+            queue: QueueSettings::default(),
             terminal: TerminalSettings::default(),
             connections: Connections::default(),
             keys: BTreeMap::new(),
@@ -528,6 +565,12 @@ impl Default for Behavior {
     }
 }
 
+impl Default for QueueSettings {
+    fn default() -> Self {
+        Self { mode: "auto".into(), parallel_devices: 2, same_device: 1, small_workers: 4, batches_parallel: false }
+    }
+}
+
 impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
@@ -595,6 +638,11 @@ impl Settings {
         one_of(&mut self.behavior.default_conflict, &["ask", "skip", "overwrite", "overwrite_older", "keep_both"], &d.behavior.default_conflict);
 
         self.behavior.max_jobs = self.behavior.max_jobs.min(16);
+        let q = &mut self.queue;
+        one_of(&mut q.mode, &["auto", "manual"], &d.queue.mode);
+        q.parallel_devices = q.parallel_devices.clamp(1, 8);
+        q.same_device = q.same_device.clamp(1, 8);
+        q.small_workers = q.small_workers.clamp(1, 32);
 
         let term = &mut self.terminal;
         clean_font(&mut term.font_family);
@@ -778,6 +826,25 @@ mod tests {
         save(&path, &s).unwrap();
         assert_eq!(load(&path), s);
         assert!(!path.with_extension("toml.tmp").exists());
+    }
+
+    #[test]
+    fn la_cola_en_auto_sigue_la_recomendacion_y_en_manual_los_ajustes() {
+        use dux_extras::media::Recommendation;
+        let rec = Recommendation { same_device: 2, small_workers: 16 };
+        let mut q = QueueSettings::default();
+        assert_eq!(q.limits(rec, 3), QueueLimits { parallel_devices: 3, same_device: 1, small_workers: 16 }, "lotes a la vez desactivado");
+        q.batches_parallel = true;
+        assert_eq!(q.limits(rec, 3).same_device, 2);
+        q.mode = "manual".into();
+        q.parallel_devices = 5;
+        q.small_workers = 7;
+        assert_eq!(q.limits(rec, 3), QueueLimits { parallel_devices: 5, same_device: 1, small_workers: 7 });
+
+        let mut s = Settings::default();
+        s.queue = QueueSettings { mode: "rapido".into(), parallel_devices: 0, same_device: 99, small_workers: 0, batches_parallel: false };
+        let s = s.normalized();
+        assert_eq!((s.queue.mode.as_str(), s.queue.parallel_devices, s.queue.same_device, s.queue.small_workers), ("auto", 1, 8, 1));
     }
 
     #[test]

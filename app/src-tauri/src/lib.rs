@@ -784,16 +784,17 @@ struct QueueProbe {
     job: Option<u64>,
     label: String,
     batches: usize,
+    media: dux_extras::media::MediaKind,
 }
 
 #[tauri::command]
 async fn dux_queue_probe(app: AppHandle, kind: queue::BatchKind, id: u64, dest_id: Option<u64>, dest_path: Option<String>) -> Result<QueueProbe, String> {
     blocking(move || {
         Ok(match queue_target(&app, kind, id, dest_id, dest_path.as_deref())? {
-            Err(reason) => QueueProbe { direct: Some(reason), job: None, label: String::new(), batches: 0 },
+            Err(reason) => QueueProbe { direct: Some(reason), job: None, label: String::new(), batches: 0, media: Default::default() },
             Ok((_, dest)) => {
                 let p = app.state::<Arc<queue::Queues>>().probe(&dest);
-                QueueProbe { direct: None, job: p.job, label: p.label, batches: p.batches }
+                QueueProbe { direct: None, job: p.job, label: p.label, batches: p.batches, media: p.media }
             }
         })
     })
@@ -865,6 +866,49 @@ fn dux_queue_items(queues: State<'_, Arc<queue::Queues>>, job: u64, batch: u64, 
         Some(place) => queues.move_items(job, batch, &indices, place),
         None => queues.remove_items(job, batch, &indices),
     }
+}
+
+#[derive(serde::Serialize)]
+struct MediaRow {
+    kind: dux_extras::media::MediaKind,
+    recommended: dux_extras::media::Recommendation,
+}
+
+#[derive(serde::Serialize)]
+struct MediaReport {
+    machine: dux_extras::media::Machine,
+    /// Medio de cada ruta pedida, en el mismo orden.
+    paths: Vec<dux_extras::media::MediaInfo>,
+    /// Recomendado al copiar dentro de cada tipo de medio en este equipo.
+    table: Vec<MediaRow>,
+    /// Con dos rutas, lo que se aplicaría copiando de la primera a la segunda con los ajustes de ahora.
+    limits: Option<settings::QueueLimits>,
+}
+
+/// Medio de las rutas y valores de la cola recomendados para este equipo.
+#[tauri::command]
+async fn dux_media_report(app: AppHandle, paths: Vec<String>) -> Result<MediaReport, String> {
+    use dux_extras::media::{self, MediaKind};
+    blocking(move || {
+        let machine = media::machine();
+        let found: Vec<media::MediaInfo> = paths.iter().take(8).map(|p| media::detect(Path::new(p))).collect();
+        let table = MediaKind::ALL
+            .iter()
+            .map(|&kind| {
+                let info = media::MediaInfo { kind, ..media::MediaInfo::unknown() };
+                MediaRow { kind, recommended: media::recommend(&info, &info, machine.cpus) }
+            })
+            .collect();
+        let limits = match found.as_slice() {
+            [src, dst, ..] => {
+                let queue = settings_path(&app).map(|p| settings::load(&p).queue).unwrap_or_default();
+                Some(queue.limits(media::recommend(src, dst, machine.cpus), machine.parallel_devices))
+            }
+            _ => None,
+        };
+        Ok(MediaReport { machine, paths: found, table, limits })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1445,6 +1489,7 @@ pub fn run() {
             dux_queue_history,
             dux_queue_history_entry,
             dux_queue_history_remove,
+            dux_media_report,
             dux_queue_retry,
             dux_queue_export,
             dux_queue_import,

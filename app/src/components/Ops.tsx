@@ -153,6 +153,7 @@ export function OpDialog() {
   };
 
   const hint = !queue ? "" : queue.direct ? t(`queue.direct.${queue.direct}`) : queue.job != null ? t("queue.willAppend", { label: queue.label, n: queue.batches + 1 }) : t("queue.willCreate", { label: queue.label });
+  const hintMedia = queue && !queue.direct && queue.media && queue.media !== "unknown" ? ` ${t("queue.toDest", { kind: t(`queue.media.kind.${queue.media}`) })}` : "";
 
   return (
     <dialog {...dialog} className="dialog prompt" aria-labelledby="op-title" onKeyDown={(e) => {
@@ -174,7 +175,7 @@ export function OpDialog() {
             {POLICIES.map((p) => <option key={p} value={p}>{t(`opt.${p}`)}</option>)}
           </select>
         </label>
-        <p className="muted q-hint-line" aria-live="polite">{hint}</p>
+        <p className="muted q-hint-line" aria-live="polite">{hint}{hintMedia}</p>
         <div className="dialog-actions" onKeyDown={onArrowKeys}>
           <button type="button" className="btn" onClick={closeOpDialog}>{t("common.cancel")}</button>
           <button type="button" className="btn" onClick={toQueue} title={hint}>

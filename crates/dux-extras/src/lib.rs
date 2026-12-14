@@ -11,6 +11,7 @@ mod error;
 mod store;
 
 pub mod git;
+pub mod media;
 pub mod organize;
 pub mod props;
 pub mod recent;

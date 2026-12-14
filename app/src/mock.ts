@@ -913,6 +913,7 @@ export const mockBackend: Backend = {
           panels: { ...base.panels, ...saved.panels },
           interface: { ...base.interface, ...saved.interface },
           behavior: { ...base.behavior, ...saved.behavior },
+          queue: { ...base.queue, ...saved.queue },
           terminal: { ...base.terminal, ...saved.terminal },
           connections: { ...base.connections, ...saved.connections },
           keys: saved.keys ?? {},

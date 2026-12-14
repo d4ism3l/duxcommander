@@ -8,6 +8,31 @@ export type ItemState = "wait" | "run" | "done" | "skipped" | "error" | "cancell
 export type BatchState = "planning" | "wait" | "run" | "done" | "cancelled";
 export type JobState = "queued" | "running" | "done" | "cancelled";
 export type QueueEdit = "remove" | "top" | "up" | "down" | "bottom" | "before";
+export type MediaKind = "nvme" | "ssd" | "hdd" | "usb" | "network" | "memory" | "unknown";
+export const MEDIA_KINDS: MediaKind[] = ["nvme", "ssd", "hdd", "usb", "network", "memory", "unknown"];
+
+export interface MediaInfo {
+  kind: MediaKind;
+  disk: string;
+  fs: string;
+  mount: string;
+}
+
+export interface Recommendation {
+  same_device: number;
+  small_workers: number;
+}
+
+export interface QueueLimits extends Recommendation {
+  parallel_devices: number;
+}
+
+export interface MediaReport {
+  machine: { cpus: number; memory: number | null; parallel_devices: number };
+  paths: MediaInfo[];
+  table: { kind: MediaKind; recommended: Recommendation }[];
+  limits: QueueLimits | null;
+}
 export type JobAction = "pause" | "resume" | "cancel" | "start_now" | "skip_batch";
 
 export interface QueueItem {
@@ -44,6 +69,8 @@ export interface QueueJob {
   label: string;
   dest: string;
   device: string;
+  /** Ausente en los historiales anteriores a la detección del medio. */
+  media?: MediaKind;
   state: JobState;
   paused: boolean;
   bytes_total: number;
@@ -97,6 +124,7 @@ export interface QueueProbe {
   job: number | null;
   label: string;
   batches: number;
+  media: MediaKind;
 }
 
 export interface QueueAdded {
@@ -147,6 +175,7 @@ export interface QueueBackend {
   importCommit(token: number, withWarnings: boolean): Promise<number>;
   importDiscard(token: number): Promise<void>;
   recovered(): Promise<ImportPreview | null>;
+  mediaReport(paths: string[]): Promise<MediaReport>;
   onEvent(handler: (e: QueueEvent) => void): Promise<() => void>;
 }
 
@@ -169,6 +198,7 @@ const tauriBackend: QueueBackend = {
   importCommit: (token, withWarnings) => invoke("dux_queue_import_commit", { token, withWarnings }),
   importDiscard: (token) => invoke("dux_queue_import_discard", { token }),
   recovered: () => invoke("dux_queue_recovered"),
+  mediaReport: (paths) => invoke("dux_media_report", { paths }),
   onEvent: (handler) => listen<QueueEvent>("dux://queue", (e) => handler(e.payload)),
 };
 
@@ -284,11 +314,26 @@ async function mockEntries(t: QueueTarget, indices: number[]) {
   return indices.map((i) => entries[i]).filter(Boolean);
 }
 
+/** Medio simulado: `/media` y `/run/media` son USB, `/mnt/nas` red, `/mnt` disco duro y el resto NVMe. */
+export function mockMedia(path: string): MediaInfo {
+  const kind: MediaKind = /^\/(run\/)?media\//.test(path) ? "usb" : path.startsWith("/mnt/nas") ? "network" : path.startsWith("/mnt") ? "hdd" : path.startsWith("/tmp") ? "memory" : "nvme";
+  const disk = { usb: "sdb", network: "nas.local", hdd: "sda", memory: "", nvme: "nvme0n1", ssd: "", unknown: "" }[kind];
+  return { kind, disk, fs: kind === "network" ? "nfs4" : kind === "usb" ? "vfat" : kind === "memory" ? "tmpfs" : "ext4", mount: path.split("/").slice(0, 3).join("/") || "/" };
+}
+
+const MOCK_BASE: Record<MediaKind, Recommendation> = {
+  nvme: { same_device: 2, small_workers: 16 }, memory: { same_device: 2, small_workers: 16 }, ssd: { same_device: 2, small_workers: 8 },
+  hdd: { same_device: 1, small_workers: 2 }, usb: { same_device: 1, small_workers: 3 }, network: { same_device: 1, small_workers: 16 }, unknown: { same_device: 1, small_workers: 4 },
+};
+
 const mockBackend: QueueBackend = {
   async probe(t) {
     const key = mockKey(mockDest(t));
     const live = [...mockJobs.values()].find((m) => mockKey(m.job.dest) === key && (m.job.state === "queued" || m.job.state === "running"));
-    return { direct: null, job: live?.job.id ?? null, label: live?.job.label ?? mockDest(t).split("/").pop() ?? "", batches: live?.job.batches.length ?? 0 };
+    return {
+      direct: null, job: live?.job.id ?? null, label: live?.job.label ?? mockDest(t).split("/").pop() ?? "", batches: live?.job.batches.length ?? 0,
+      media: live?.job.media ?? mockMedia(mockDest(t)).kind,
+    };
   },
   async add(t, indices, conflict) {
     const entries = await mockEntries(t, indices);
@@ -301,7 +346,7 @@ const mockBackend: QueueBackend = {
       const id = ++mockNext;
       m = {
         job: {
-          id, label: dest.split("/").pop() || dest, dest, device: `${key} · ext4`, state: "running", paused: false,
+          id, label: dest.split("/").pop() || dest, dest, device: `${key} · ext4`, media: mockMedia(dest).kind, state: "running", paused: false,
           bytes_total: 0, bytes_done: 0, files_total: 0, files_done: 0, items_total: 0, items_done: 0, errors_total: 0, skipped: 0,
           current: "", current_done: 0, current_total: 0, free: 812e9, ask: null, started_ms: Date.now(), finished_ms: null, batches: [],
         },
@@ -393,6 +438,32 @@ const mockBackend: QueueBackend = {
     if (!h) throw "history_gone";
     if (!h.summary.failed) throw "nothing_to_retry";
     return 1;
+  },
+  async mediaReport(paths) {
+    const cpus = navigator.hardwareConcurrency || 8;
+    const found = paths.slice(0, 8).map(mockMedia);
+    const workers = (r: Recommendation) => ({ ...r, small_workers: Math.max(1, Math.min(r.small_workers, cpus * 2, 32)) });
+    const parallel_devices = Math.min(4, Math.max(2, Math.floor(cpus / 4)));
+    const { useSettings } = await import("../../store/settings");
+    const q = useSettings.getState().settings.queue;
+    let limits: QueueLimits | null = null;
+    if (found.length >= 2) {
+      const [src, dst] = found;
+      const to = MOCK_BASE[dst.kind];
+      const reads = src.kind === "hdd" || src.kind === "usb" ? MOCK_BASE[src.kind].small_workers : Infinity;
+      const sameDisk = !!dst.disk && src.disk === dst.disk && (dst.kind === "hdd" || dst.kind === "usb");
+      const rec = workers({ same_device: sameDisk ? 1 : to.same_device, small_workers: Math.min(to.small_workers, reads) });
+      const one = (n: number) => (q.batches_parallel ? n : 1);
+      limits = q.mode === "manual"
+        ? { parallel_devices: q.parallel_devices, same_device: one(q.same_device), small_workers: q.small_workers }
+        : { parallel_devices, same_device: one(rec.same_device), small_workers: rec.small_workers };
+    }
+    return {
+      machine: { cpus, memory: 16 * 2 ** 30, parallel_devices },
+      paths: found,
+      table: MEDIA_KINDS.map((kind) => ({ kind, recommended: workers(MOCK_BASE[kind]) })),
+      limits,
+    };
   },
   async exportTo(_job, path) {
     if (!path.startsWith("/")) throw "path_not_absolute";

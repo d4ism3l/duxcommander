@@ -69,6 +69,7 @@ export const DEFAULT_SETTINGS: Settings = {
     max_jobs: 2,
     copy_comments: true,
   },
+  queue: { mode: "auto", parallel_devices: 2, same_device: 1, small_workers: 4, batches_parallel: false },
   terminal: {
     font_family: "",
     font_size: 13,
