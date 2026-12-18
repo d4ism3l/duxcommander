@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Columns2, Command as CommandIcon, Eye, EyeOff, FolderPlus,
+  ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ChevronRight, Columns2, Link, Package, Tag, Wrench, Command as CommandIcon, Eye, EyeOff, FolderPlus,
   Home, Moon, Palette, RefreshCw, Search, Settings as SettingsIcon, SquareTerminal, Sun, Terminal, type LucideIcon, LayoutGrid, List, Pin, RotateCcw, Sparkles,
 } from "lucide-react";
 import { safeName } from "../format";
 
-import { COMMANDS, CONTEXT_MENU, FN_BAR, MENUS, command, keysOf, runCommand } from "../commands";
+import { COMMANDS, FN_BAR, MENUS, command, contextMenuFor, runCommand, shownKey, type ContextItem, type ContextTarget } from "../commands";
 import { errorText } from "../errors";
-import { activeTab, goTo, usePanels } from "../store/panels";
+import { activeTab, entryIndexOfRow, getEntry, goTo, usePanels } from "../store/panels";
 import { isDark, updateSettings, useSettings, useT } from "../store/settings";
 import { hideFrequent, resetFrequent, topFrequent, useFrequent } from "../store/frequent";
 import { toast, useUi } from "../store/ui";
@@ -70,7 +70,7 @@ export function MenuBar() {
                   >
                     <MenuIcon id={id} />
                     <span className="menu-label">{t(`cmd.${id}`)}</span>
-                    <span className="menu-key">{pending ? t("phase.pending", { phase: c?.phase ?? "" }) : (keysOf(id, keys)[0] ?? "")}</span>
+                    <span className="menu-key">{pending ? t("phase.pending", { phase: c?.phase ?? "" }) : shownKey(id, keys)}</span>
                   </button>
                 );
               })}
@@ -83,21 +83,56 @@ export function MenuBar() {
   );
 }
 
+/** Qué hay bajo el cursor del panel activo, para decidir qué enseña el menú contextual. */
+function contextTarget(): ContextTarget {
+  const tab = activeTab(usePanels.getState().activeSide);
+  const listing = tab.listing;
+  const index = listing ? entryIndexOfRow(tab, tab.cursor) : -1;
+  const entry = listing && index >= 0 ? getEntry(listing.id, index) : undefined;
+  return {
+    entry: !!entry,
+    dir: !!entry?.dir,
+    archive: !!entry && !entry.dir && entry.cat === "archive",
+    inArchive: !!listing?.archive,
+    remote: !!listing?.remote,
+  };
+}
+
+/** Lleva el foco entre los botones de un menú con las flechas; Izquierda y Derecha abren y cierran submenús. */
+function menuArrows(e: React.KeyboardEvent<HTMLDivElement>, onLeft?: () => void): void {
+  if (e.key === "ArrowLeft" && onLeft) {
+    e.preventDefault();
+    e.stopPropagation();
+    onLeft();
+    return;
+  }
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  e.preventDefault();
+  e.stopPropagation();
+  const items = [...e.currentTarget.querySelectorAll<HTMLElement>(":scope > button, :scope > .menu-sub > button")];
+  const i = items.indexOf(document.activeElement as HTMLElement);
+  items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+}
+
 export function ContextMenu() {
   const t = useT();
   const at = useUi((s) => s.contextMenu);
   const keys = useSettings((s) => s.settings.keys);
   const ref = useRef<HTMLDivElement>(null);
+  const [openSub, setOpenSub] = useState<string | null>(null);
+  const [items, setItems] = useState<ContextItem[]>([]);
 
   useEffect(() => {
     if (!at) return;
+    setItems(contextMenuFor(contextTarget()));
+    setOpenSub(null);
     const close = (e: Event) => {
       if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) useUi.setState({ contextMenu: null });
     };
     window.addEventListener("mousedown", close, true);
     window.addEventListener("keydown", close, true);
     window.addEventListener("blur", close);
-    ref.current?.querySelector<HTMLElement>("button")?.focus();
+    requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>("button")?.focus());
     return () => {
       window.removeEventListener("mousedown", close, true);
       window.removeEventListener("keydown", close, true);
@@ -106,52 +141,87 @@ export function ContextMenu() {
   }, [at]);
 
   if (!at) return null;
+  const run = (id: string) => {
+    useUi.setState({ contextMenu: null });
+    runCommand(id);
+  };
+  const entry = (id: string) => {
+    const c = command(id);
+    return (
+      <button key={id} role="menuitem" className="menu-item" data-pending={!c?.run || undefined} onClick={() => run(id)}>
+        <MenuIcon id={id} />
+        <span className="menu-label">{t(`cmd.${id}`)}</span>
+        <span className="menu-key">{c?.run ? shownKey(id, keys) : t("phase.pending", { phase: c?.phase ?? "" })}</span>
+      </button>
+    );
+  };
+  const openAndFocus = (sub: string, el: HTMLElement | null) => {
+    setOpenSub(sub);
+    requestAnimationFrame(() => el?.parentElement?.querySelector<HTMLElement>(".menu-popup button")?.focus());
+  };
   const left = Math.min(at.x, window.innerWidth - 330);
-  const top = Math.min(at.y, window.innerHeight - 30 * CONTEXT_MENU.length);
+  const top = Math.min(at.y, window.innerHeight - 30 * items.length - 8);
+  const subLeft = left + 290 + 300 > window.innerWidth;
   return (
     <div
       ref={ref}
       className="menu-popup context-menu"
       role="menu"
       style={{ left: Math.max(4, left), top: Math.max(4, top) }}
-      onKeyDown={(e) => {
-        if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-        e.preventDefault();
-        e.stopPropagation();
-        const items = [...(ref.current?.querySelectorAll<HTMLElement>("button") ?? [])];
-        const i = items.indexOf(document.activeElement as HTMLElement);
-        items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
-      }}
+      onKeyDown={(e) => menuArrows(e)}
     >
-      {CONTEXT_MENU.map((id, i) => {
-        if (id == null) return <div key={`sep${i}`} className="menu-sep" role="separator" />;
-        const c = command(id);
+      {items.map((item, i) => {
+        if (item == null) return <div key={`sep${i}`} className="menu-sep" role="separator" />;
+        if (typeof item === "string") return entry(item);
+        const open = openSub === item.sub;
         return (
-          <button
-            key={id}
-            role="menuitem"
-            className="menu-item"
-            data-pending={!c?.run || undefined}
-            onClick={() => {
-              useUi.setState({ contextMenu: null });
-              runCommand(id);
-            }}
-          >
-            <MenuIcon id={id} />
-                    <span className="menu-label">{t(`cmd.${id}`)}</span>
-            <span className="menu-key">{c?.run ? (keysOf(id, keys)[0] ?? "") : t("phase.pending", { phase: c?.phase ?? "" })}</span>
-          </button>
+          <div key={item.sub} className="menu-sub" onMouseEnter={() => setOpenSub(item.sub)}>
+            <button
+              role="menuitem"
+              className="menu-item"
+              aria-haspopup="menu"
+              aria-expanded={open}
+              data-open={open || undefined}
+              onClick={(e) => openAndFocus(item.sub, e.currentTarget)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight" || e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openAndFocus(item.sub, e.currentTarget);
+                }
+              }}
+            >
+              <MenuIcon icon={SUB_ICONS[item.sub]} />
+              <span className="menu-label">{t(item.sub)}</span>
+              <ChevronRight className="menu-key" size={14} aria-hidden />
+            </button>
+            {open && (
+              <div
+                className="menu-popup menu-subpopup"
+                role="menu"
+                data-left={subLeft || undefined}
+                onKeyDown={(e) => menuArrows(e, () => {
+                  setOpenSub(null);
+                  (e.currentTarget.parentElement?.querySelector(":scope > button") as HTMLElement | null)?.focus();
+                })}
+              >
+                {item.items.map(entry)}
+              </div>
+            )}
+          </div>
         );
       })}
     </div>
   );
 }
 
+const SUB_ICONS: Record<string, LucideIcon> = { "ctx.archive": Package, "ctx.tools": Wrench, "ctx.links": Link, "ctx.tags": Tag };
+
 function ToolButton({ id, icon: Icon, on }: { id: string; icon: LucideIcon; on?: boolean }) {
   const t = useT();
   const keys = useSettings((s) => s.settings.keys);
   const c = command(id);
-  const key = keysOf(id, keys)[0];
+  const key = shownKey(id, keys);
   const title = `${t(`cmd.${id}`)}${key ? ` (${key})` : ""}${c?.run ? "" : ` · ${t("phase.pending", { phase: c?.phase ?? "" })}`}`;
   return (
     <button className="tool" title={title} aria-label={title} data-pending={!c?.run || undefined} data-on={on || undefined} onClick={() => runCommand(id)}>
@@ -527,7 +597,7 @@ export function CommandPalette() {
               >
                 <span>{title}</span>
                 <span className="palette-id">{c.id}</span>
-                <span className="menu-key">{c.run ? (keysOf(c.id, keys)[0] ?? "") : t("phase.pending", { phase: c.phase ?? "" })}</span>
+                <span className="menu-key">{c.run ? shownKey(c.id, keys) : t("phase.pending", { phase: c.phase ?? "" })}</span>
               </button>
             ))}
           </div>

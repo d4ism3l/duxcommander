@@ -62,6 +62,12 @@ export function isRemotePath(path: string): boolean {
   return /^(?:sftp|ftps?):\/\//.test(path);
 }
 
+/** La ruta tal como se copia: en un servidor, la ruta dentro de él; en local, la misma. */
+export function copyablePath(path: string): string {
+  const m = /^(?:sftp|ftps?):\/\/[^/]+/.exec(path);
+  return m ? path.slice(m[0].length) || "/" : path;
+}
+
 /** Trozos de una ruta para las migas: cada uno con su etiqueta y la ruta acumulada. */
 export function pathCrumbs(path: string): { label: string; path: string }[] {
   const remote = /^((?:sftp|ftps?):\/\/[^/]+)(\/.*)?$/.exec(path);

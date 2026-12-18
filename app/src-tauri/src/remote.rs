@@ -399,6 +399,8 @@ pub struct FtpDto {
     /// Huella del certificado fijada; vacía si no hay.
     #[serde(default)]
     pub pinned: String,
+    #[serde(default)]
+    pub group: String,
 }
 
 impl From<&dux_ftp::Profile> for FtpDto {
@@ -418,6 +420,7 @@ impl From<&dux_ftp::Profile> for FtpDto {
             passive: p.data_mode == dux_ftp::DataMode::Passive,
             initial_dir: p.initial_dir.clone(),
             pinned: p.pinned_fingerprint.clone().unwrap_or_default(),
+            group: p.group.clone(),
         }
     }
 }
@@ -467,6 +470,7 @@ impl FtpCatalog {
         p.allow_plaintext = tls == dux_ftp::TlsMode::None;
         p.data_mode = if dto.passive { dux_ftp::DataMode::Passive } else { dux_ftp::DataMode::Active };
         p.initial_dir = dto.initial_dir.trim().to_owned();
+        p.group = dto.group.trim().chars().take(64).collect();
         if moved || dto.pinned.is_empty() {
             p.pinned_fingerprint = None;
         }
@@ -947,7 +951,7 @@ mod tests {
     fn ftp_catalog_keeps_no_secrets_and_drops_the_pin_when_the_server_changes() {
         let tmp = tempfile::tempdir().unwrap();
         let catalog = FtpCatalog::load(Some(tmp.path().to_path_buf()));
-        let dto = FtpDto { id: String::new(), name: "Web".into(), host: "ftp.example".into(), port: 21, user: "ana".into(), tls: "explicit".into(), passive: true, initial_dir: String::new(), pinned: String::new() };
+        let dto = FtpDto { id: String::new(), name: "Web".into(), host: "ftp.example".into(), port: 21, user: "ana".into(), tls: "explicit".into(), passive: true, initial_dir: String::new(), pinned: String::new(), group: String::new() };
         let saved = catalog.upsert(dto).unwrap();
         let id = saved[0].id.clone();
         catalog.pin(&id, Some("ab".repeat(32))).unwrap();
@@ -970,7 +974,7 @@ mod tests {
     fn the_catalog_entry_is_found_from_the_authority_of_a_tab() {
         let tmp = tempfile::tempdir().unwrap();
         let ftp = FtpCatalog::load(Some(tmp.path().to_path_buf()));
-        let ftp_id = ftp.upsert(FtpDto { id: String::new(), name: "Web".into(), host: "ftp.example".into(), port: 2121, user: "ana".into(), tls: "none".into(), passive: true, initial_dir: String::new(), pinned: String::new() }).unwrap()[0].id.clone();
+        let ftp_id = ftp.upsert(FtpDto { id: String::new(), name: "Web".into(), host: "ftp.example".into(), port: 2121, user: "ana".into(), tls: "none".into(), passive: true, initial_dir: String::new(), pinned: String::new(), group: String::new() }).unwrap()[0].id.clone();
         let ssh = SshCatalog::load(Some(tmp.path().to_path_buf()));
         let ssh_list = ssh.upsert(ConnDto { id: String::new(), name: "Nas".into(), host: "nas".into(), port: 2222, user: "yo".into(), auth: "agent".into(), key_path: String::new(), initial_dir: String::new(), group: String::new(), forward_agent: Some(true) }).unwrap();
         let ssh_id = ssh_list[0].id.clone();

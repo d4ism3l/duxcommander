@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
-import { ChevronLeft, ChevronRight, Folder, FolderArchive, GitBranch, Globe, HardDrive, Home, Lock, Plus, SquareTerminal, Terminal, Usb, X, List, Columns2, Rows2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, Folder, FolderArchive, GitBranch, Globe, HardDrive, Home, Lock, Plus, SquareTerminal, Terminal, Usb, X, List, Columns2, Rows2 } from "lucide-react";
 
-import { newLocalTerminal, newTerminal, TermPane } from "../features/term";
+import { focusTerminal, newLocalTerminal, newTerminal, TermPane } from "../features/term";
+import { copyDirPath } from "../commands";
 
 import { errorText } from "../errors";
 import { formatSize, baseName, isRemotePath, pathCrumbs, safeName } from "../format";
@@ -567,8 +568,16 @@ export function Panel({ side }: { side: Side }) {
                 style={tabDrag.drag?.from === i && !tabDrag.drag.copy ? { transform: `translateX(${tabDrag.drag.dx}px)` } : undefined}
                 onPointerDown={(e) => tabDrag.start(e, i)}
                 onMouseDown={(e) => {
-                  if (e.button === 1) closeEntry(side, i);
-                  else activateEntry(side, i);
+                  if (e.button === 1) {
+                    closeEntry(side, i);
+                    return;
+                  }
+                  activateEntry(side, i);
+                  const now = activeTab(side);
+                  if (e.button === 0 && now.term) {
+                    e.preventDefault();
+                    requestAnimationFrame(() => focusTerminal(now.key));
+                  }
                 }}
               >
                 {grouped ? (
@@ -661,6 +670,20 @@ export function Panel({ side }: { side: Side }) {
             </button>
           </span>
         ))}
+        {!tab.term && (
+          <button
+            className="path-copy"
+            aria-label={t("cmd.dux.clip.copyDir")}
+            title={t("cmd.dux.clip.copyDir")}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={() => {
+              setActiveSide(side);
+              void copyDirPath(side);
+            }}
+          >
+            <Copy size={13} aria-hidden />
+          </button>
+        )}
       </div>
 
       <div className="panel-main">

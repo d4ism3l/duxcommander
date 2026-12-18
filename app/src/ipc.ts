@@ -215,6 +215,8 @@ export interface FtpConn {
   initial_dir: string;
   /** Huella SHA-256 del certificado fijada; vacía si no hay. */
   pinned: string;
+  /** Grupo en el gestor de conexiones; vacío = sin grupo. */
+  group: string;
 }
 
 export interface RemoteInfo {
@@ -281,6 +283,8 @@ export interface Settings {
     dirs_first: boolean;
     sort: SortKey;
     descending: boolean;
+    default_view: "full" | "brief" | "thumbs";
+    default_columns: string;
     show_ext: boolean;
     show_size: boolean;
     show_date: boolean;
@@ -306,6 +310,11 @@ export interface Settings {
     command_line: boolean;
     fn_bar: boolean;
     toolbar_frequent: number;
+    start_maximized: boolean;
+    autostart: boolean;
+    autostart_mode: "normal" | "maximized" | "minimized" | "tray";
+    close_to_tray: boolean;
+    side_bar: boolean;
   };
   behavior: {
     confirm_delete: boolean;
@@ -346,6 +355,7 @@ export interface Settings {
   rename_presets: RenamePreset[];
   searches: SavedSearch[];
   search: SearchSettings;
+  pinned_files: string[];
   session: {
     left: string[];
     right: string[];
@@ -730,6 +740,14 @@ export interface ViewInfo {
   encoding: string;
 }
 
+/** Texto de un fichero para editarlo en el visor. */
+export interface TextFile {
+  path: string;
+  text: string;
+  mtime_ms: number;
+  bom: boolean;
+}
+
 export interface ViewLines {
   lines: { n: number; text: string; truncated: boolean }[];
   line_count: number;
@@ -805,6 +823,10 @@ export interface Backend {
   listMatch(id: number, mask: string, includeDirs: boolean): Promise<number[]>;
   watchSet(paths: string[]): Promise<void>;
   clipboardCopy(id: number, indices: number[], full: boolean): Promise<number>;
+  clipboardRead(): Promise<string>;
+  appQuit(): Promise<void>;
+  clipboardFiles(): Promise<string[]>;
+  clipboardWrite(text: string): Promise<void>;
   selectionSave(id: number, indices: number[], path: string, overwrite: boolean): Promise<number>;
   commentSet(id: number, indices: number[], comment: string | null): Promise<number>;
   userRun(req: UserRunRequest): Promise<void>;
@@ -815,6 +837,10 @@ export interface Backend {
   indexRebuild(): Promise<void>;
   dupesStart(query: DupesQuery, onBatch: (b: DupBatch) => void): Promise<number>;
   viewOpen(id: number, index: number, encoding?: string): Promise<ViewInfo>;
+  viewOpenPath(path: string, encoding?: string): Promise<ViewInfo>;
+  textRead(id: number, index: number): Promise<TextFile>;
+  textReadPath(path: string): Promise<TextFile>;
+  textSave(path: string, text: string, mtimeMs: number, bom: boolean): Promise<number>;
   viewLines(id: number, first: number, count: number): Promise<ViewLines>;
   viewHex(id: number, offset: number, len: number): Promise<HexRow[]>;
   viewSearch(id: number, search: ViewSearch): Promise<ViewMatch | null>;
@@ -920,6 +946,10 @@ const tauriBackend: Backend = {
   listMatch: (id, mask, includeDirs) => invoke("dux_list_match", { id, mask, includeDirs }),
   watchSet: (paths) => invoke("dux_watch_set", { paths }),
   clipboardCopy: (id, indices, full) => invoke("dux_clipboard_copy", { id, indices, full }),
+  clipboardRead: () => invoke("dux_clipboard_read"),
+  appQuit: () => invoke("dux_app_quit"),
+  clipboardFiles: () => invoke("dux_clipboard_files"),
+  clipboardWrite: (text) => invoke("dux_clipboard_write", { text }),
   selectionSave: (id, indices, path, overwrite) => invoke("dux_selection_save", { id, indices, path, overwrite }),
   commentSet: (id, indices, comment) => invoke("dux_comment_set", { id, indices, comment }),
   userRun: (req) => invoke("dux_user_run", { ...req }),
@@ -938,6 +968,10 @@ const tauriBackend: Backend = {
     return invoke("dux_dupes_start", { query, onBatch: channel });
   },
   viewOpen: (id, index, encoding) => invoke("dux_view_open", { id, index, encoding: encoding ?? null }),
+  viewOpenPath: (path, encoding) => invoke("dux_view_open_path", { path, encoding: encoding ?? null }),
+  textRead: (id, index) => invoke("dux_text_read", { id, index }),
+  textReadPath: (path) => invoke("dux_text_read_path", { path }),
+  textSave: (path, text, mtimeMs, bom) => invoke("dux_text_save", { path, text, mtimeMs, bom }),
   viewLines: (id, first, count) => invoke("dux_view_lines", { id, first, count }),
   viewHex: (id, offset, len) => invoke("dux_view_hex", { id, offset, len }),
   viewSearch: (id, s) => invoke("dux_view_search", { id, ...s }),
@@ -1073,6 +1107,10 @@ export const api: Backend = {
   listMatch: (...a) => backend.listMatch(...a),
   watchSet: (...a) => backend.watchSet(...a),
   clipboardCopy: (...a) => backend.clipboardCopy(...a),
+  clipboardRead: () => backend.clipboardRead(),
+  appQuit: () => backend.appQuit(),
+  clipboardFiles: () => backend.clipboardFiles(),
+  clipboardWrite: (...a) => backend.clipboardWrite(...a),
   selectionSave: (...a) => backend.selectionSave(...a),
   commentSet: (...a) => backend.commentSet(...a),
   userRun: (...a) => backend.userRun(...a),
@@ -1083,6 +1121,10 @@ export const api: Backend = {
   indexRebuild: (...a) => backend.indexRebuild(...a),
   dupesStart: (...a) => backend.dupesStart(...a),
   viewOpen: (...a) => backend.viewOpen(...a),
+  viewOpenPath: (...a) => backend.viewOpenPath(...a),
+  textRead: (...a) => backend.textRead(...a),
+  textReadPath: (...a) => backend.textReadPath(...a),
+  textSave: (...a) => backend.textSave(...a),
   viewLines: (...a) => backend.viewLines(...a),
   viewHex: (...a) => backend.viewHex(...a),
   viewSearch: (...a) => backend.viewSearch(...a),

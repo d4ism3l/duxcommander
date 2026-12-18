@@ -32,10 +32,12 @@ portable-pty = "0.9"
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 notify = "8"
 tauri-plugin-clipboard-manager = "2"
+tauri-plugin-autostart = "2"
+arboard = { version = "3", default-features = false }
 age = { version = "0.13", features = ["ssh"] }
 sha2 = "0.10"
 md-5 = "0.10"

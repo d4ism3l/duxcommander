@@ -33,7 +33,7 @@ interface UiState {
   /** Diálogo de conexiones abierto en la pestaña indicada. */
   remoteOpen: false | "ssh" | "ftp";
   searchOpen: boolean;
-  viewer: { listingId: number; index: number } | null;
+  viewer: (import("./sidebar").ViewSource & { restore?: import("./sidebar").ViewRestore }) | null;
   pack: "pack" | "unpack" | null;
   attrs: boolean;
   props: boolean;

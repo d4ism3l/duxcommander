@@ -1,0 +1,89 @@
+import { create } from "zustand";
+
+import { baseName } from "../format";
+import { activeTab, navigate, setActiveSide, usePanels } from "./panels";
+import { currentT, updateSettings, useSettings } from "./settings";
+import { toast, useUi } from "./ui";
+
+/** De dónde abre el visor un fichero: un elemento de un listado o una ruta local. */
+export type ViewSource = { listingId: number; index: number } | { path: string };
+
+/** Texto editado en el visor que aún no se ha guardado. */
+export interface TextDraft {
+  path: string;
+  text: string;
+  mtime_ms: number;
+  bom: boolean;
+}
+
+/** Cómo estaba el visor al minimizarlo, para volver igual. */
+export interface ViewRestore {
+  mode: string;
+  line: number;
+  draft: TextDraft | null;
+}
+
+/** Un visor minimizado en la barra lateral. */
+export interface Minimized {
+  key: number;
+  name: string;
+  path: string;
+  source: ViewSource;
+  restore: ViewRestore;
+}
+
+interface SidebarState {
+  minimized: Minimized[];
+}
+
+export const useSidebar = create<SidebarState>(() => ({ minimized: [] }));
+
+let nextKey = 1;
+
+/** Guarda el visor abierto en la barra lateral y lo cierra. */
+export function minimizeViewer(item: Omit<Minimized, "key">): void {
+  useSidebar.setState((s) => ({ minimized: [...s.minimized.filter((m) => m.path !== item.path), { ...item, key: nextKey++ }] }));
+  useUi.setState({ viewer: null });
+}
+
+/** Vuelve a abrir en el visor un fichero minimizado, como estaba. */
+export function restoreMinimized(key: number): void {
+  const item = useSidebar.getState().minimized.find((m) => m.key === key);
+  if (!item) return;
+  useSidebar.setState((s) => ({ minimized: s.minimized.filter((m) => m.key !== key) }));
+  useUi.setState({ viewer: { ...item.source, restore: item.restore }, openMenu: null });
+}
+
+/** Quita de la barra un visor minimizado; si tenía cambios sin guardar, se pierden. */
+export function closeMinimized(key: number): void {
+  useSidebar.setState((s) => ({ minimized: s.minimized.filter((m) => m.key !== key) }));
+}
+
+export function isPinned(path: string): boolean {
+  return useSettings.getState().settings.pinned_files.includes(path);
+}
+
+/** Fija un fichero en la barra lateral (o lo quita si ya estaba). */
+export function togglePin(path: string): void {
+  const t = currentT();
+  const pinned = isPinned(path);
+  updateSettings((d) => {
+    d.pinned_files = pinned ? d.pinned_files.filter((p) => p !== path) : [...d.pinned_files, path];
+    d.interface.side_bar = true;
+  });
+  toast(t(pinned ? "side.unpinned" : "side.pinned", { name: baseName(path) }));
+}
+
+/** Abre en el visor un fichero fijado. */
+export function openPinned(path: string): void {
+  useUi.setState({ viewer: { path }, openMenu: null });
+}
+
+/** Lleva el panel activo a la carpeta del fichero con el cursor sobre él. */
+export function showInPanel(path: string): void {
+  const side = usePanels.getState().activeSide;
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const dir = cut <= 0 ? path.slice(0, cut + 1) || "/" : path.slice(0, cut);
+  setActiveSide(side);
+  void navigate(side, activeTab(side).key, { path: dir }, { focusName: baseName(path) });
+}

@@ -1,9 +1,9 @@
 import {
   AlignJustify, AppWindow, ArrowDownAZ, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Bookmark, BookmarkPlus, CalendarClock, CheckCheck,
-  ChevronLeft, ChevronRight, ClipboardCopy, ClipboardList, Clock, Columns2, Columns3, Combine, Command, Copy, Diff, Equal, Eye, EyeOff,
+  ChevronLeft, ChevronRight, ClipboardCopy, ClipboardList, ClipboardPaste, Clock, Columns2, Columns3, Combine, Command, Copy, Diff, Equal, Eye, EyeOff,
   FileCheck2, FileCode2, FileDown, FileInput, FileKey, FileOutput, FilePen, FileText, FileUp, FolderInput, FolderOpen, FolderPlus, FolderTree,
   GitCompare, Globe, HardDrive, Hash, Home, Info, KeyRound, Layers, LayoutGrid, Link, Link2, List, ListChecks, ListTree, Lock, LogOut,
-  MessageSquareText, Moon, MousePointerClick, MoveRight, Package, PackageOpen, Palette, PanelRight, Pencil, Plus, Redo2, RefreshCw, Replace, Ruler,
+  MessageSquareText, Moon, MousePointerClick, MoveRight, Package, PackageOpen, Palette, PanelRight, Pencil, Pin, Plus, Redo2, RefreshCw, Replace, Ruler,
   Scissors, Search, Send, Server, Settings, ShieldCheck, Sparkles, SquareSlash, SquareTerminal, Star, Tag, TerminalSquare, Trash, Trash2, Undo2,
   Upload, Wrench, X, XCircle, type LucideIcon,
 } from "lucide-react";
@@ -13,7 +13,7 @@ export const COMMAND_ICONS: Record<string, LucideIcon> = {
   "dux.app.about": Info, "dux.app.palette": Command, "dux.app.quit": LogOut, "dux.app.settings": Settings,
   "dux.archive.pack": Package, "dux.archive.unpack": PackageOpen,
   "dux.queue.toggle": Layers, "dux.queue.history": Clock, "dux.queue.export": FileDown, "dux.queue.import": FileUp, "dux.queue.clear": XCircle,
-  "dux.clip.copyNames": ClipboardCopy, "dux.clip.copyPaths": ClipboardList,
+  "dux.clip.copyNames": ClipboardCopy, "dux.clip.copyPaths": ClipboardList, "dux.clip.copyDir": FolderInput, "dux.clip.paste": ClipboardPaste, "dux.side.toggle": PanelRight, "dux.side.pin": Pin,
   "dux.entry.edit": FilePen, "dux.entry.open": FolderOpen, "dux.entry.openWith": AppWindow, "dux.entry.view": Eye, "dux.file.comment": MessageSquareText, "dux.file.properties": FileText,
   "dux.ftp.connect": Upload, "dux.link.send": Send,
   "dux.nav.addFavorite": BookmarkPlus, "dux.nav.back": ArrowLeft, "dux.nav.editPath": Pencil, "dux.nav.favorites": Star,

@@ -1,6 +1,9 @@
 mod archive;
 mod backup;
 mod bench;
+mod startup;
+mod clipfiles;
+mod textedit;
 mod attrs;
 mod dirs;
 mod dragout;
@@ -191,6 +194,59 @@ async fn dux_comment_set(app: AppHandle, id: u64, indices: Vec<u32>, comment: Op
     blocking(move || listing::set_comments(&*app.state::<Listings>().get(id)?, &indices, comment.as_deref())).await
 }
 
+/// Abre en el visor un fichero local por su ruta (visores minimizados y ficheros fijados).
+#[tauri::command]
+async fn dux_view_open_path(app: AppHandle, path: String, encoding: Option<String>) -> Result<view::ViewInfo, String> {
+    blocking(move || {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err("not_found".to_owned());
+        }
+        app.state::<view::Views>().open(&path, encoding.as_deref())
+    })
+    .await
+}
+
+/// Texto del elemento `index` de un listado local para editarlo en el visor.
+#[tauri::command]
+async fn dux_text_read(app: AppHandle, id: u64, index: usize) -> Result<textedit::TextFile, String> {
+    blocking(move || {
+        let listing = app.state::<Listings>().get(id)?;
+        listing.require_local()?;
+        let (path, is_dir) = listing::child_path(&listing, index)?;
+        if is_dir {
+            return Err("is_a_directory".to_owned());
+        }
+        textedit::read(&path)
+    })
+    .await
+}
+
+/// Texto de un fichero local por su ruta para editarlo en el visor.
+#[tauri::command]
+async fn dux_text_read_path(path: String) -> Result<textedit::TextFile, String> {
+    blocking(move || textedit::read(&PathBuf::from(path))).await
+}
+
+/// Guarda el texto editado en el visor; `changed_on_disk` si otro lo cambió mientras tanto.
+#[tauri::command]
+async fn dux_text_save(path: String, text: String, mtime_ms: i64, bom: bool) -> Result<i64, String> {
+    blocking(move || {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err("not_found".to_owned());
+        }
+        textedit::save(&path, &text, mtime_ms, bom)
+    })
+    .await
+}
+
+/// Sale de la aplicación aunque esté activo cerrar a la bandeja.
+#[tauri::command]
+fn dux_app_quit(app: AppHandle) {
+    app.exit(0);
+}
+
 /// Copia al portapapeles los nombres (`full = false`) o las rutas completas de las entradas, una por línea.
 #[tauri::command]
 async fn dux_clipboard_copy(app: AppHandle, id: u64, indices: Vec<u32>, full: bool) -> Result<usize, String> {
@@ -205,6 +261,32 @@ async fn dux_clipboard_copy(app: AppHandle, id: u64, indices: Vec<u32>, full: bo
     }
     app.clipboard().write_text(lines.join("\n")).map_err(|_| "clipboard_failed".to_owned())?;
     Ok(lines.len())
+}
+
+/// Texto del portapapeles del sistema, leído desde el backend porque el webview no deja leer lo copiado en otras aplicaciones; vacío si no hay texto.
+#[tauri::command]
+async fn dux_clipboard_read(app: AppHandle) -> Result<String, String> {
+    match app.clipboard().read_text() {
+        Ok(text) => Ok(text),
+        Err(e) if e.to_string() == arboard::Error::ContentNotAvailable.to_string() => Ok(String::new()),
+        Err(_) => Err("clipboard_failed".to_owned()),
+    }
+}
+
+/// Rutas de los ficheros copiados en otra aplicación; vacío si en el portapapeles no hay ficheros.
+#[tauri::command]
+async fn dux_clipboard_files(app: AppHandle) -> Result<Vec<String>, String> {
+    blocking(move || {
+        let paths = clipfiles::read(|| app.clipboard().read_text().ok());
+        Ok(paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+    })
+    .await
+}
+
+/// Escribe texto en el portapapeles del sistema.
+#[tauri::command]
+async fn dux_clipboard_write(app: AppHandle, text: String) -> Result<(), String> {
+    app.clipboard().write_text(text).map_err(|_| "clipboard_failed".to_owned())
 }
 
 #[tauri::command]
@@ -1351,6 +1433,7 @@ async fn dux_settings_save(app: AppHandle, settings: Settings) -> Result<Setting
         let clean = settings.normalized();
         settings::save(&path, &clean)?;
         app.state::<Arc<nameindex::Indexes>>().configure(&clean.search, &roots::home_dir());
+        startup::configure(&app, &clean.interface)?;
         Ok(clean)
     })
     .await
@@ -1427,6 +1510,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_autostart::Builder::new().args([startup::AUTOSTART_ARG]).build())
         .manage(Listings::default())
         .manage(Arc::new(ops::Jobs::default()))
         .manage(Arc::new(search::Searches::default()))
@@ -1470,6 +1554,10 @@ pub fn run() {
                 queues = queues.with_store(dir.join(QUEUE_FILE), &dir.join(RECOVERED_QUEUE)).with_history(dir.join(QUEUE_HISTORY));
             }
             app.manage(Arc::new(queues));
+            let ui = settings_path(app.handle()).map(|p| settings::load(&p).interface).unwrap_or_default();
+            let from_autostart = std::env::args().any(|a| a == startup::AUTOSTART_ARG);
+            startup::apply(app.handle(), &ui, from_autostart);
+            let _ = startup::configure(app.handle(), &ui);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1489,6 +1577,14 @@ pub fn run() {
             dux_list_match,
             dux_watch_set,
             dux_clipboard_copy,
+            dux_clipboard_read,
+            dux_clipboard_files,
+            dux_app_quit,
+            dux_view_open_path,
+            dux_text_read,
+            dux_text_read_path,
+            dux_text_save,
+            dux_clipboard_write,
             dux_entry_open,
             dux_make_dir,
             dux_ops_start,
@@ -1620,6 +1716,14 @@ pub fn run() {
         .expect("error while running tauri application")
         .run(|app, event| match event {
             tauri::RunEvent::Exit => app.state::<Arc<term::Terms>>().close_all(),
+            tauri::RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { api, .. }, .. } => {
+                if label == "main" && startup::close_to_tray(app) {
+                    api.prevent_close();
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.hide();
+                    }
+                }
+            }
             tauri::RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } => {
                 if label == "main" {
                     if let Some(w) = app.get_webview_window(QUICK_WINDOW) {

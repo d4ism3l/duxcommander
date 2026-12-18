@@ -21,6 +21,9 @@ const mockComments = new Map<string, Map<string, string>>([
 ]);
 const remotePath = (p: string) => /^(sftp|ftps?):\/\//.test(p);
 const mockSelFiles = new Map<string, string[]>();
+let mockClipboard = "";
+const mockTexts = new Map<string, string>();
+const mockMtimes = new Map<string, number>();
 const mockTags = new Map<string, number[]>();
 const mockUsageRoot = new Map<number, string>();
 const mockCounts = new Set<number>();
@@ -29,8 +32,8 @@ let mockSsh: import("./ipc").SshConn[] = [
   { id: "c-caido", name: "Servidor caído", host: "caido.example", port: 2222, user: "root", auth: "agent", key_path: "", initial_dir: "", group: "", forward_agent: null },
 ];
 let mockFtp: import("./ipc").FtpConn[] = [
-  { id: "ftp-demo", name: "Web corporativa", host: "ftp.demo.local", port: 21, user: "web", tls: "explicit", passive: true, initial_dir: "/public_html", pinned: "" },
-  { id: "ftp-anon", name: "Réplica pública", host: "mirror.demo.local", port: 21, user: "", tls: "none", passive: true, initial_dir: "/pub", pinned: "" },
+  { id: "ftp-demo", name: "Web corporativa", host: "ftp.demo.local", port: 21, user: "web", tls: "explicit", passive: true, initial_dir: "/public_html", pinned: "", group: "Clientes" },
+  { id: "ftp-anon", name: "Réplica pública", host: "mirror.demo.local", port: 21, user: "", tls: "none", passive: true, initial_dir: "/pub", pinned: "", group: "" },
 ];
 const mockKnownHosts = new Set<string>();
 const mockRemotes = new Map<string, string>();
@@ -412,6 +415,31 @@ export const mockBackend: Backend = {
     const sample = SAMPLES[fullName(e)];
     return { id: viewId, name: fullName(e), path: `/home/dux/${fullName(e)}`, size: sample?.length ?? 250_000 * 24, kind, mime: "text/plain", encoding: "UTF-8" };
   },
+  async viewOpenPath(path) {
+    const name = path.split("/").pop() ?? path;
+    const viewId = ++nextId;
+    mockViews.set(viewId, name);
+    const kind = /\.(png|jpe?g|gif|webp|svg)$/i.test(name) ? "image" : "text";
+    return { id: viewId, name, path, size: (mockTexts.get(path) ?? SAMPLES[name] ?? "").length, kind, mime: "text/plain", encoding: "UTF-8" };
+  },
+  async textRead(id, index) {
+    const e = need(id).entries[index];
+    if (!e || e.dir) throw "is_a_directory";
+    return this.textReadPath(`/home/dux/${fullName(e)}`);
+  },
+  async textReadPath(path) {
+    const name = path.split("/").pop() ?? path;
+    return { path, text: mockTexts.get(path) ?? SAMPLES[name] ?? "Texto de ejemplo\n", mtime_ms: mockMtimes.get(path) ?? 1, bom: false };
+  },
+  async textSave(path, text, mtimeMs) {
+    if ((mockMtimes.get(path) ?? 1) !== mtimeMs) throw "changed_on_disk";
+    mockTexts.set(path, text);
+    const next = mtimeMs + 1;
+    mockMtimes.set(path, next);
+    const name = path.split("/").pop() ?? path;
+    SAMPLES[name] = text;
+    return next;
+  },
   async viewText(id) {
     return { text: SAMPLES[mockViews.get(id) ?? ""] ?? "", truncated: false };
   },
@@ -500,6 +528,19 @@ export const mockBackend: Backend = {
   },
   async clipboardCopy(_id, indices) {
     return indices.length;
+  },
+  async appQuit() {},
+  async clipboardFiles() {
+    const text = navigator.clipboard ? await navigator.clipboard.readText().catch(() => mockClipboard) : mockClipboard;
+    const lines = text.split("\n").map((l) => l.trim()).filter((l) => l && l !== "copy" && l !== "cut");
+    return lines.length && lines.every((l) => l.startsWith("/")) ? lines : [];
+  },
+  async clipboardRead() {
+    return navigator.clipboard ? navigator.clipboard.readText() : mockClipboard;
+  },
+  async clipboardWrite(text) {
+    mockClipboard = text;
+    if (navigator.clipboard) await navigator.clipboard.writeText(text);
   },
   onChanged() {},
   async entryOpen() {},
@@ -952,6 +993,7 @@ export const mockBackend: Backend = {
           connections: { ...base.connections, ...saved.connections },
           keys: saved.keys ?? {},
           favorites: saved.favorites ?? [],
+          pinned_files: saved.pinned_files ?? [],
           syncs: saved.syncs ?? [],
           column_sets: saved.column_sets ?? [],
           view_modes: saved.view_modes ?? [],

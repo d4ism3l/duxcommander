@@ -72,7 +72,7 @@ export function RemoteBar({ side, tab }: { side: Side; tab: Tab }) {
   const doCancel = () => (tab.term ? stopReconnect(tab.key) : cancelReconnect(authority));
   const doCopy = () => {
     const path = tab.term ? (terminalDir(tab.key) ?? where) : where;
-    void navigator.clipboard?.writeText(path).then(() => toast(t("remote.bar.copied"), "info")).catch(() => {});
+    void api.clipboardWrite(path).then(() => toast(t("remote.bar.copied"), "info")).catch(() => toast(t("error.clipboard_failed"), "error"));
   };
   const doOther = () => {
     setActiveSide(side);

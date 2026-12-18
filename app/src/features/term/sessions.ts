@@ -5,7 +5,7 @@ import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 
 import { errorText } from "../../errors";
 import { baseName, comboFromEvent } from "../../format";
-import type { TerminalSettings } from "../../ipc";
+import { api, type TerminalSettings } from "../../ipc";
 import { closeTab, patchTerm, usePanels, type Side } from "../../store/panels";
 import { authorityOf, autoReconnects, cancelReconnect, reconnect, wasConnected } from "../../store/remote";
 import { currentT, useSettings } from "../../store/settings";
@@ -253,11 +253,7 @@ function copySelection(term: Terminal): boolean {
   if (!term.hasSelection()) return false;
   const text = term.getSelection();
   const t = currentT();
-  if (!navigator.clipboard) {
-    toast(t("term.clipboardError"), "error");
-    return true;
-  }
-  navigator.clipboard.writeText(text).then(
+  api.clipboardWrite(text).then(
     () => toast(t("term.copied", { n: text.length })),
     () => toast(t("term.clipboardError"), "error"),
   );
@@ -267,11 +263,7 @@ function copySelection(term: Terminal): boolean {
 /** Pega el portapapeles una sola vez: la acción propia del navegador ya se ha cancelado. */
 function pasteClipboard(term: Terminal): void {
   const t = currentT();
-  if (!navigator.clipboard) {
-    toast(t("term.clipboardError"), "error");
-    return;
-  }
-  navigator.clipboard.readText().then(
+  api.clipboardRead().then(
     (text) => text && term.paste(text),
     () => toast(t("term.clipboardError"), "error"),
   );
@@ -323,7 +315,7 @@ function create(key: number, path: string, cwd: string | null, host: HTMLElement
   });
 
   term.onSelectionChange(() => {
-    if (termSettings().copy_on_select && term.hasSelection()) void navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+    if (termSettings().copy_on_select && term.hasSelection()) void api.clipboardWrite(term.getSelection()).catch(() => {});
   });
 
   term.onData((data) => {

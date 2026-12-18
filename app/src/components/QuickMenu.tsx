@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
-import { Check, Filter, Replace, Search, X } from "lucide-react";
+import { Check, ClipboardPaste, Copy, Filter, Replace, Search, X } from "lucide-react";
+
+import { copyDirPath, pasteFiles } from "../commands";
 
 import type { MatchMode } from "../ipc";
 import { safeName } from "../format";
@@ -81,7 +83,7 @@ export function QuickMenu({ side, tab, at, onClose }: { side: Side; tab: Tab; at
       className="menu-popup context-menu quick-menu"
       role="menu"
       aria-label={t("quick.menu")}
-      style={{ left: Math.max(4, Math.min(at.x, window.innerWidth - 300)), top: Math.max(4, Math.min(at.y, window.innerHeight - 290)) }}
+      style={{ left: Math.max(4, Math.min(at.x, window.innerWidth - 300)), top: Math.max(4, Math.min(at.y, window.innerHeight - 370)) }}
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -91,6 +93,19 @@ export function QuickMenu({ side, tab, at, onClose }: { side: Side; tab: Tab; at
         items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
       }}
     >
+      {!tab.term && (
+        <>
+          <button role="menuitem" className="menu-item quick-item" onClick={() => { onClose(); void copyDirPath(side); }}>
+            <span className="quick-check"><Copy size={13} aria-hidden /></span>
+            <span className="quick-label">{t("cmd.dux.clip.copyDir")}</span>
+          </button>
+          <button role="menuitem" className="menu-item quick-item" disabled={!tab.listing || tab.listing.archive} onClick={() => { onClose(); void pasteFiles(side); }}>
+            <span className="quick-check"><ClipboardPaste size={13} aria-hidden /></span>
+            <span className="quick-label">{t("cmd.dux.clip.paste")}</span>
+          </button>
+          <div className="menu-sep" role="separator" />
+        </>
+      )}
       <div className="menu-heading">{t(tab.quickOpts ? "quick.menuTab" : "quick.menu")}</div>
       {MODES.map((m) => item(t(`quick.match.${m}`), opts.match === m, () => set({ match: m }), "menuitemradio"))}
       <div className="menu-sep" role="separator" />

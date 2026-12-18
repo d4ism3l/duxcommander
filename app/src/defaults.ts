@@ -24,6 +24,8 @@ export const DEFAULT_SETTINGS: Settings = {
     dirs_first: true,
     sort: "name",
     descending: false,
+    default_view: "full",
+    default_columns: "",
     show_ext: true,
     show_size: true,
     show_date: true,
@@ -49,6 +51,11 @@ export const DEFAULT_SETTINGS: Settings = {
     command_line: true,
     fn_bar: true,
     toolbar_frequent: 5,
+    start_maximized: true,
+    autostart: false,
+    autostart_mode: "tray",
+    close_to_tray: false,
+    side_bar: true,
   },
   behavior: {
     confirm_delete: true,
@@ -105,5 +112,6 @@ export const DEFAULT_SETTINGS: Settings = {
     index_excluded: [".git", ".hg", ".svn", "node_modules", "__pycache__", ".cache", ".cargo", ".rustup", ".gradle", ".m2", ".npm", ".pnpm-store", "Trash"],
     index_refresh_hours: 6,
   },
+  pinned_files: [],
   session: { left: [], right: [], left_active: 0, right_active: 0, left_groups: [], right_groups: [] },
 };

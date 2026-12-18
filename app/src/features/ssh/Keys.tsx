@@ -29,7 +29,7 @@ function emptyForm(name: string) {
 
 async function copy(text: string, done: string, failed: string): Promise<void> {
   try {
-    await navigator.clipboard.writeText(text);
+    await api.clipboardWrite(text);
     toast(done);
   } catch {
     toast(failed, "error");

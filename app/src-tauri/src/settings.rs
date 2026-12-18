@@ -42,6 +42,8 @@ pub struct Settings {
     /// Búsquedas guardadas del diálogo de búsqueda.
     pub searches: Vec<SavedSearch>,
     pub search: SearchSettings,
+    /// Ficheros fijados en la barra lateral, por ruta.
+    pub pinned_files: Vec<String>,
     pub session: Session,
 }
 
@@ -305,6 +307,10 @@ pub struct Panels {
     pub dirs_first: bool,
     pub sort: String,
     pub descending: bool,
+    /// Vista de una pestaña nueva: `full`, `brief` o `thumbs`.
+    pub default_view: String,
+    /// Juego de columnas de una pestaña nueva; vacío = el predeterminado.
+    pub default_columns: String,
     pub show_ext: bool,
     pub show_size: bool,
     pub show_date: bool,
@@ -339,6 +345,16 @@ pub struct Interface {
     pub status_line: bool,
     pub command_line: bool,
     pub fn_bar: bool,
+    /// La ventana abre maximizada cuando se abre a mano.
+    pub start_maximized: bool,
+    /// Abrir DuxCommander al iniciar sesión en el sistema.
+    pub autostart: bool,
+    /// Cómo abre al iniciar con el sistema: `normal`, `maximized`, `minimized` o `tray`.
+    pub autostart_mode: String,
+    /// Cerrar la ventana la deja en la bandeja del sistema en vez de salir.
+    pub close_to_tray: bool,
+    /// Barra lateral derecha con visores minimizados y ficheros fijados.
+    pub side_bar: bool,
     /// Botones de los comandos más usados al final de la barra (0 los oculta).
     pub toolbar_frequent: u32,
 }
@@ -475,6 +491,7 @@ impl Default for Settings {
             rename_presets: Vec::new(),
             searches: Vec::new(),
             search: SearchSettings::default(),
+            pinned_files: Vec::new(),
             session: Session::default(),
         }
     }
@@ -509,6 +526,8 @@ impl Default for Panels {
             dirs_first: true,
             sort: "name".into(),
             descending: false,
+            default_view: "full".into(),
+            default_columns: String::new(),
             show_ext: true,
             show_size: true,
             show_date: true,
@@ -539,6 +558,11 @@ impl Default for Interface {
             command_line: true,
             fn_bar: true,
             toolbar_frequent: 5,
+            start_maximized: true,
+            autostart: false,
+            autostart_mode: "tray".into(),
+            close_to_tray: false,
+            side_bar: true,
         }
     }
 }
@@ -634,7 +658,14 @@ impl Settings {
         p.thumb_size = p.thumb_size.clamp(64, 256);
         p.thumb_max_mb = p.thumb_max_mb.clamp(1, 1024);
 
+        one_of(&mut p.default_view, &["full", "brief", "thumbs"], &d.panels.default_view);
+        p.default_columns = p.default_columns.chars().take(64).collect();
+        self.pinned_files.retain(|f| !f.trim().is_empty() && f.len() <= 4096);
+        self.pinned_files.dedup();
+        self.pinned_files.truncate(64);
+
         one_of(&mut self.interface.language, &["es", "en"], &d.interface.language);
+        one_of(&mut self.interface.autostart_mode, &["normal", "maximized", "minimized", "tray"], &d.interface.autostart_mode);
         self.interface.toolbar_frequent = self.interface.toolbar_frequent.min(8);
         one_of(&mut self.behavior.quick_search, &["typing", "ctrl_alt", "off"], &d.behavior.quick_search);
         one_of(&mut self.behavior.quick_match, &["start", "contains", "end"], &d.behavior.quick_match);

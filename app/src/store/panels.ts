@@ -98,7 +98,7 @@ function newTab(path: string): Tab {
   return {
     key: nextTabKey++, path, listing: null, loading: false, busy: null, error: null, cursor: 0,
     selected: new Set(), summary: EMPTY_SUMMARY, sort: p.sort, descending: p.descending,
-    history: [], historyPos: -1, pagesVersion: 0, quick: "", base: null, quickOpts: null, columnSet: null, view: "full", locked: false, branch: false, term: null,
+    history: [], historyPos: -1, pagesVersion: 0, quick: "", base: null, quickOpts: null, columnSet: p.default_columns || null, view: p.default_view, locked: false, branch: false, term: null,
     group: null, split: "row", weight: 1,
   };
 }

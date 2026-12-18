@@ -76,6 +76,9 @@ pub struct Profile {
     /// no valide contra las raíces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_fingerprint: Option<String>,
+    /// Grupo en el que se muestra en el gestor de conexiones; vacío = sin grupo.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
 }
 
 impl Profile {
@@ -95,6 +98,7 @@ impl Profile {
             encoding: NameEncoding::Auto,
             fallback_encoding: NameEncoding::Utf8,
             pinned_fingerprint: None,
+            group: String::new(),
         }
     }
 
@@ -418,6 +422,18 @@ mod tests {
         assert_eq!(p.user, None);
         assert_eq!(p.encoding, NameEncoding::Auto);
         assert_eq!(p.fallback_encoding, NameEncoding::Utf8);
+    }
+
+    #[test]
+    fn un_perfil_guardado_sin_grupo_carga_sin_grupo_y_el_grupo_se_conserva() {
+        let text = "version = 1\n[[profile]]\nid = \"a\"\nname = \"A\"\nhost = \"example.org\"\nport = 21\n";
+        let mut store = ProfileStore::from_toml(text).unwrap();
+        assert_eq!(store.get("a").unwrap().group, "");
+        let mut p = store.get("a").unwrap().clone();
+        p.group = "Clientes".into();
+        store.upsert(p).unwrap();
+        let again = ProfileStore::from_toml(&store.to_toml().unwrap()).unwrap();
+        assert_eq!(again.get("a").unwrap().group, "Clientes");
     }
 
     #[test]

@@ -1,13 +1,13 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-
 import { errorText } from "./errors";
 import { api, isTauri } from "./ipc";
 import { openOpDialog, startJob, startUndo, targetsOf, useOps } from "./store/ops";
+import { dropFiles } from "./store/dnd";
+import { togglePin } from "./store/sidebar";
 import { PALETTES } from "./palettes";
 import {
   activateTab, activeTab, addTab, closeTab, entryIndexOfRow, getEntry, goHistory, goParent, goTo, makeDir, moveCursor, moveCursorColumn, moveCursorRow, setView, selectSameExt, saveSelection, restoreSelection, saveSelectionFile, loadSelectionFile, selectionFileDir, toggleTabLock, moveTab, transferActiveTab, copyActiveTab, toggleBranch, openRow, other,
   navigate, refresh, rowCount, selectAll, selectByMask, setActiveSide, setCursor, setSort, swapPanels, targetEqualsSource,
-  toggleSelectRow, usePanels,
+  toggleSelectRow, usePanels, type Side,
 } from "./store/panels";
 import { currentT, flushSettings, isDark, setSetting, updateSettings, useSettings } from "./store/settings";
 import { openSettings, toast, useUi } from "./store/ui";
@@ -16,7 +16,7 @@ import { loadDecor, useDecor } from "./store/decor";
 import { openColumnSets } from "./store/columnsUi";
 import { openQuickWindow } from "./store/quickWindow";
 import { recordUse } from "./store/frequent";
-import { safeName } from "./format";
+import { copyablePath, safeName } from "./format";
 
 export interface Command {
   id: string;
@@ -253,6 +253,50 @@ function promptLoadSelectionFile(): void {
   });
 }
 
+/** Copia la ruta de la carpeta del panel activo (en una consola, su carpeta). */
+export async function copyDirPath(s: Side = side()): Promise<void> {
+  const tab = activeTab(s);
+  const path = copyablePath(tab.term ? (tab.term.cwd ?? tab.path) : (tab.listing?.path ?? tab.path));
+  if (!path) return;
+  const t = currentT();
+  try {
+    await api.clipboardWrite(path);
+    toast(t("toast.pathCopied", { path }));
+  } catch {
+    toast(t("error.clipboard_failed"), "error");
+  }
+}
+
+/** Fija en la barra lateral el fichero bajo el cursor (o lo quita si ya estaba). */
+function pinCursor(): void {
+  const tab = activeTab(side());
+  const listing = tab.listing;
+  if (!listing || listing.remote || listing.archive) return;
+  const index = entryIndexOfRow(tab, tab.cursor);
+  const entry = index >= 0 ? getEntry(listing.id, index) : undefined;
+  if (!entry || entry.dir) return;
+  const sep = listing.path.includes("\\") && !listing.path.includes("/") ? "\\" : "/";
+  const name = entry.ext ? `${entry.name}.${entry.ext}` : entry.name;
+  togglePin(`${listing.path.replace(/[\\/]+$/, "")}${sep}${name}`);
+}
+
+/** Pega en la carpeta del panel activo los ficheros copiados en otra aplicación: abre el diálogo de copiar. */
+export async function pasteFiles(s: Side = side()): Promise<void> {
+  const t = currentT();
+  let paths: string[];
+  try {
+    paths = await api.clipboardFiles();
+  } catch {
+    toast(t("error.clipboard_failed"), "error");
+    return;
+  }
+  if (!paths.length) {
+    toast(t("toast.noFilesToPaste"));
+    return;
+  }
+  await dropFiles(s, paths);
+}
+
 async function copyToClipboard(full: boolean): Promise<void> {
   const targets = targetsOf(side());
   if (!targets) return;
@@ -467,6 +511,10 @@ export const COMMANDS: Command[] = [
   },
   { id: "dux.clip.copyNames", keys: ["Ctrl+Shift+C"], run: () => copyToClipboard(false) },
   { id: "dux.clip.copyPaths", keys: ["Ctrl+Alt+C"], run: () => copyToClipboard(true) },
+  { id: "dux.clip.copyDir", keys: ["Ctrl+Alt+Shift+C"], run: () => copyDirPath() },
+  { id: "dux.clip.paste", keys: ["Ctrl+V"], run: () => pasteFiles() },
+  { id: "dux.side.toggle", keys: ["Ctrl+Shift+L"], run: () => setSetting("interface", "side_bar", !useSettings.getState().settings.interface.side_bar) },
+  { id: "dux.side.pin", run: pinCursor },
   { id: "dux.nav.addFavorite", run: addFavorite },
   {
     id: "dux.entry.contextMenu", keys: ["Shift+F10", "ContextMenu"],
@@ -529,17 +577,17 @@ export const COMMANDS: Command[] = [
   {
     id: "dux.app.quit", keys: ["Alt+F4"],
     run: () => {
-      if (isTauri) void getCurrentWindow().close();
+      if (isTauri) void api.appQuit();
     },
   },
 
-  { id: "dux.search.files", keys: ["Alt+F7", "Ctrl+Shift+F"], run: () => useUi.setState({ searchOpen: true, openMenu: null }) },
+  { id: "dux.search.files", keys: ["Ctrl+Shift+F", "Alt+F7"], run: () => useUi.setState({ searchOpen: true, openMenu: null }) },
   { id: "dux.ops.attrs", run: () => useUi.setState({ attrs: true, openMenu: null }) },
   { id: "dux.entry.openWith", keys: ["Shift+Enter"], run: () => useUi.setState({ openWith: true, openMenu: null }) },
   { id: "dux.file.properties", keys: ["Alt+Enter"], run: () => useUi.setState({ props: true, openMenu: null }) },
   { id: "dux.ops.symlink", keys: ["Ctrl+Shift+F5"], run: () => promptLink(true) },
   { id: "dux.ops.hardlink", run: () => promptLink(false) },
-  { id: "dux.archive.pack", keys: ["Alt+F5", "Shift+F5"], run: () => useUi.setState({ pack: "pack", openMenu: null }) },
+  { id: "dux.archive.pack", keys: ["Shift+F5", "Alt+F5"], run: () => useUi.setState({ pack: "pack", openMenu: null }) },
   { id: "dux.archive.unpack", keys: ["Alt+F9"], run: () => useUi.setState({ pack: "unpack", openMenu: null }) },
   { id: "dux.link.send", phase: "F8" },
   { id: "dux.ftp.connect", keys: ["Ctrl+F"], run: () => useUi.setState({ remoteOpen: "ftp", openMenu: null }) },
@@ -571,6 +619,23 @@ export function commandTitle(id: string): string {
 }
 
 /** Atajos efectivos de un comando: el del usuario, si lo cambió, sustituye a los de fábrica. */
+/**
+ * Atajos que los escritorios de Linux (Cinnamon, GNOME, Xfce) se quedan antes de que lleguen a la
+ * ventana: no sirven como atajo principal de un comando.
+ */
+export const DESKTOP_KEYS: ReadonlySet<string> = new Set([
+  "Alt+F1", "Alt+F2", "Alt+F4", "Alt+F5", "Alt+F7", "Alt+F8", "Alt+F10", "Alt+Space", "Alt+Tab", "Alt+Shift+Tab",
+  "Ctrl+Alt+Tab", "Ctrl+Alt+Up", "Ctrl+Alt+Down", "Ctrl+Alt+Left", "Ctrl+Alt+Right",
+  "Ctrl+Alt+Shift+Up", "Ctrl+Alt+Shift+Down", "Ctrl+Alt+Shift+Left", "Ctrl+Alt+Shift+Right",
+  "Ctrl+Alt+Delete", "Ctrl+Alt+Escape", "Ctrl+Alt+L", "Ctrl+Alt+End", "Ctrl+Alt+T", "Ctrl+Alt+Shift+R",
+]);
+
+/** El atajo que se enseña en menús y botones: el primero que no se queda el escritorio. */
+export function shownKey(id: string, overrides: Record<string, string>): string {
+  const keys = keysOf(id, overrides);
+  return keys.find((k) => !DESKTOP_KEYS.has(k)) ?? keys[0] ?? "";
+}
+
 export function keysOf(id: string, overrides: Record<string, string>): string[] {
   if (id in overrides) return overrides[id] ? [overrides[id]] : [];
   return byId.get(id)?.keys ?? [];
@@ -620,10 +685,80 @@ export const MENUS: MenuDef[] = [
   { id: "help", title: "menu.help", items: ["dux.app.palette", "dux.app.about"] },
 ];
 
-export const CONTEXT_MENU: (string | null)[] = [
-  "dux.entry.open", "dux.entry.openWith", "dux.entry.view", "dux.entry.edit", null, "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.delete", null,
-  "dux.clip.copyNames", "dux.clip.copyPaths", null, "dux.ops.mkdir", "dux.nav.addFavorite", "dux.view.refresh", null, "dux.file.properties",
+/** Submenú del menú contextual: título y comandos. */
+export interface ContextSub {
+  sub: string;
+  items: string[];
+}
+
+export type ContextItem = string | null | ContextSub;
+
+export const CONTEXT_MENU: ContextItem[] = [
+  "dux.entry.open", "dux.entry.openWith", "dux.entry.view", "dux.entry.edit", null,
+  "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.delete", "dux.ops.deletePermanent", null,
+  "dux.clip.paste", "dux.clip.copyNames", "dux.clip.copyPaths", "dux.clip.copyDir", null,
+  { sub: "ctx.archive", items: ["dux.archive.pack", "dux.archive.unpack"] },
+  { sub: "ctx.tools", items: ["dux.tools.multiRename", "dux.tools.checksumCreate", "dux.tools.checksumVerify", "dux.tools.split", "dux.tools.join", "dux.tools.encode", "dux.tools.decode", "dux.tools.diff"] },
+  { sub: "ctx.links", items: ["dux.ops.symlink", "dux.ops.hardlink"] },
+  { sub: "ctx.tags", items: ["dux.tag.1", "dux.tag.2", "dux.tag.3", "dux.tag.4", "dux.tag.5", "dux.tag.6", "dux.tag.7"] },
+  null, "dux.ops.mkdir", "dux.nav.addFavorite", "dux.shelf.add", "dux.view.refresh", null,
+  "dux.side.pin", "dux.ops.attrs", "dux.file.comment", "dux.file.properties",
 ];
+
+/** Sobre qué se abre el menú contextual: el elemento bajo el cursor y dónde está. */
+export interface ContextTarget {
+  entry: boolean;
+  dir: boolean;
+  archive: boolean;
+  inArchive: boolean;
+  remote: boolean;
+}
+
+const NEEDS_ENTRY = new Set([
+  "dux.entry.open", "dux.entry.openWith", "dux.entry.view", "dux.entry.edit", "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.delete",
+  "dux.side.pin", "dux.ops.deletePermanent", "dux.clip.copyNames", "dux.clip.copyPaths", "dux.archive.unpack", "dux.tools.checksumCreate", "dux.tools.split",
+  "dux.tools.join", "dux.tools.encode", "dux.tools.decode", "dux.tools.diff", "dux.ops.symlink", "dux.ops.hardlink", "dux.shelf.add",
+  "dux.ops.attrs", "dux.file.comment", "dux.file.properties", "dux.tools.multiRename",
+]);
+const FILE_ONLY = new Set(["dux.side.pin", "dux.entry.view", "dux.entry.edit", "dux.entry.openWith", "dux.tools.split", "dux.tools.join", "dux.tools.encode", "dux.tools.decode", "dux.tools.checksumVerify"]);
+const WRITES = new Set([
+  "dux.ops.move", "dux.ops.rename", "dux.ops.delete", "dux.ops.deletePermanent", "dux.clip.paste", "dux.ops.mkdir", "dux.ops.attrs", "dux.file.comment",
+  "dux.ops.symlink", "dux.ops.hardlink", "dux.archive.pack", "dux.tools.multiRename", "dux.tools.split", "dux.tools.join", "dux.tools.encode",
+  "dux.tools.decode", "dux.tools.checksumCreate",
+]);
+const LOCAL_ONLY = new Set([
+  "dux.side.pin",
+  "dux.ops.symlink", "dux.ops.hardlink", "dux.ops.attrs", "dux.file.comment", "dux.entry.edit", "dux.entry.openWith", "dux.tools.split", "dux.tools.join",
+  "dux.tools.encode", "dux.tools.decode", "dux.tools.checksumCreate", "dux.tools.checksumVerify", "dux.archive.pack", "dux.archive.unpack",
+  ...[1, 2, 3, 4, 5, 6, 7].map((n) => `dux.tag.${n}`),
+]);
+
+/** Si un comando del menú contextual tiene sentido sobre `target`. */
+export function contextApplies(id: string, target: ContextTarget): boolean {
+  if (NEEDS_ENTRY.has(id) && !target.entry) return false;
+  if (FILE_ONLY.has(id) && target.dir) return false;
+  if (id === "dux.archive.unpack" && !target.archive) return false;
+  if (target.inArchive && (WRITES.has(id) || id.startsWith("dux.tag."))) return false;
+  if (target.remote && LOCAL_ONLY.has(id)) return false;
+  return true;
+}
+
+/** El menú contextual que se enseña sobre `target`: sin lo que no aplica, sin submenús vacíos ni separadores sobrantes. */
+export function contextMenuFor(target: ContextTarget): ContextItem[] {
+  const out: ContextItem[] = [];
+  for (const item of CONTEXT_MENU) {
+    if (item == null) {
+      if (out.length && out[out.length - 1] != null) out.push(null);
+    } else if (typeof item === "string") {
+      if (contextApplies(item, target)) out.push(item);
+    } else {
+      const items = item.items.filter((id) => contextApplies(id, target));
+      if (items.length) out.push({ sub: item.sub, items });
+    }
+  }
+  while (out.length && out[out.length - 1] == null) out.pop();
+  return out;
+}
 
 export const FN_BAR: { key: string; id: string }[] = [
   { key: "F3", id: "dux.entry.view" },

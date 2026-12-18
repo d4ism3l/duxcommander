@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { DatabaseZap, Info, Keyboard, Layers, LayoutPanelLeft, MousePointerClick, Paintbrush, PanelsTopLeft, PlugZap, RefreshCw, Search, SquareTerminal, X, type LucideIcon } from "lucide-react";
 
-import { COMMANDS, buildKeymap, keysOf } from "../commands";
+import { COMMANDS, DESKTOP_KEYS, buildKeymap, keysOf } from "../commands";
 import { DEFAULT_SETTINGS } from "../defaults";
 import { errorText } from "../errors";
-import { comboFromEvent, formatDate, formatSize } from "../format";
+import { comboFromEvent, formatDate, formatSize, safeName } from "../format";
 import { api, type IndexStatus, type Settings } from "../ipc";
 import { ACCENTS, PALETTES, contrast, resolveTokens } from "../palettes";
 import { TERM_THEMES, termFont, termTheme } from "../features/term/themes";
@@ -26,7 +26,8 @@ type Item =
   | { kind: "termTheme"; key: string }
   | { kind: "program"; key: string }
   | { kind: "palette"; key: string }
-  | { kind: "accent"; key: string };
+  | { kind: "accent"; key: string }
+  | { kind: "columnSet"; key: string };
 
 interface Page {
   id: Section;
@@ -63,6 +64,8 @@ const PAGES: Page[] = [
       { kind: "bool", key: "dirs_first" },
       { kind: "select", key: "sort", options: ["name", "ext", "size", "date"] },
       { kind: "bool", key: "descending" },
+      { kind: "select", key: "default_view", options: ["full", "brief", "thumbs"] },
+      { kind: "columnSet", key: "default_columns" },
       { kind: "bool", key: "show_parent_row" },
       { kind: "bool", key: "show_git" },
       { kind: "bool", key: "thumbnails" },
@@ -91,6 +94,11 @@ const PAGES: Page[] = [
       { kind: "bool", key: "status_line" },
       { kind: "bool", key: "command_line" },
       { kind: "bool", key: "fn_bar" },
+      { kind: "bool", key: "side_bar" },
+      { kind: "bool", key: "start_maximized" },
+      { kind: "bool", key: "autostart" },
+      { kind: "select", key: "autostart_mode", options: ["tray", "minimized", "maximized", "normal"] },
+      { kind: "bool", key: "close_to_tray" },
     ],
   },
   {
@@ -307,6 +315,7 @@ function ItemRow({ page, item }: { page: Section; item: Item }) {
   const t = useT();
   const section = useSettings((s) => s.settings[page]) as unknown as Record<string, string | number | boolean | string[]>;
   const value = section[item.key];
+  const columnSets = useSettings((s) => s.settings.column_sets);
   const label = t(`set.${page}.${item.key}`);
   const hintKey = `set.${page}.${item.key}.hint`;
   const hint = t(hintKey);
@@ -330,6 +339,14 @@ function ItemRow({ page, item }: { page: Section; item: Item }) {
           <select id={id} value={String(value)} onChange={(e) => set(e.target.value)}>
             {item.options.map((o) => (
               <option key={o} value={o}>{item.key === "language" ? LANGUAGE_NAMES[o] : t(`opt.${page === "terminal" ? "cursor." : ""}${o}`)}</option>
+            ))}
+          </select>
+        )}
+        {item.kind === "columnSet" && (
+          <select id={id} value={String(value)} onChange={(e) => set(e.target.value)}>
+            <option value="">{t("set.panels.default_columns.none")}</option>
+            {columnSets.map((c) => (
+              <option key={c.name} value={c.name}>{safeName(c.name)}</option>
             ))}
           </select>
         )}
@@ -404,7 +421,12 @@ function KeysPage({ query }: { query: string }) {
           const changed = c.id in keys;
           return (
             <div key={c.id} className="key-row">
-              <span className="key-title">{t(`cmd.${c.id}`)}<span className="palette-id">{c.id}</span></span>
+              <span className="key-title">
+                {t(`cmd.${c.id}`)}<span className="palette-id">{c.id}</span>
+                {current.some((k) => DESKTOP_KEYS.has(k)) && (
+                  <span className="key-desktop" title={t("keys.desktop.hint")}>{t("keys.desktop", { keys: current.filter((k) => DESKTOP_KEYS.has(k)).join(", ") })}</span>
+                )}
+              </span>
               <button type="button" className="key-combo" data-on={capturing === c.id || undefined} onClick={() => { setConflict(null); setCapturing(c.id); }}>
                 {capturing === c.id ? t("keys.press") : current.join("  ·  ") || t("keys.none")}
               </button>

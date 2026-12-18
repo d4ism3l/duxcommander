@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ChevronDown, ChevronUp, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Minus, Pin, PinOff, Save, X } from "lucide-react";
 
 import { errorText } from "../errors";
-import { formatSize, safeName } from "../format";
+import { formatSize, isRemotePath, safeName } from "../format";
 import { highlightLine, languageFor, sniffLanguage } from "../highlight";
 import { api, type HexRow, type ViewInfo } from "../ipc";
+import { isPinned, minimizeViewer, togglePin, type TextDraft, type ViewRestore, type ViewSource } from "../store/sidebar";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
 import { useDialog } from "./Chrome";
 import { ImageView } from "./ViewerImage";
 import { RICH, RichView } from "./ViewerRich";
 
-type Mode = "rich" | "text" | "hex" | "image";
+type Mode = "rich" | "text" | "hex" | "image" | "edit";
 
 const ROW_H = 20;
 const PAGE = 200;
@@ -21,22 +22,62 @@ const WINDOW_ROWS = 600_000;
 
 export function ViewerDialog() {
   const target = useUi((s) => s.viewer);
-  const close = () => useUi.setState({ viewer: null });
+  const [guard, setGuard] = useState<(() => boolean) | null>(null);
+  const close = () => {
+    if (guard && !guard()) return;
+    useUi.setState({ viewer: null });
+  };
   const dialog = useDialog(target != null, close);
+  const key = target ? ("path" in target ? `p:${target.path}` : `${target.listingId}:${target.index}`) : "";
   return (
     <dialog {...dialog} className="dialog viewer" aria-label="Visor">
-      {target && <Viewer key={`${target.listingId}:${target.index}`} listingId={target.listingId} index={target.index} close={close} />}
+      {target && (
+        <Viewer
+          key={key}
+          source={target}
+          restore={target.restore}
+          close={close}
+          onMinimize={(item) => minimizeViewer(item)}
+          onGuard={(g) => setGuard(() => g)}
+        />
+      )}
     </dialog>
   );
 }
 
-export function Viewer({ listingId, index, close }: { listingId: number; index: number; close: () => void }) {
+export function Viewer({
+  listingId,
+  index,
+  source,
+  restore,
+  close,
+  onMinimize,
+  onGuard,
+}: {
+  listingId?: number;
+  index?: number;
+  source?: ViewSource;
+  restore?: ViewRestore;
+  close: () => void;
+  onMinimize?: (item: { name: string; path: string; source: ViewSource; restore: ViewRestore }) => void;
+  onGuard?: (guard: (() => boolean) | null) => void;
+}) {
+  const from: ViewSource = source ?? { listingId: listingId ?? -1, index: index ?? -1 };
   const t = useT();
   const settings = useSettings((s) => s.settings);
   const locale = localeOf(settings);
   const [info, setInfo] = useState<ViewInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("text");
+  const [draft, setDraft] = useState<TextDraft | null>(restore?.draft ?? null);
+  const [saving, setSaving] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [reopen, setReopen] = useState(0);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const original = useRef<string | null>(null);
+  const afterReopen = useRef<Mode | null>(null);
+  const [stale, setStale] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const [lineCount, setLineCount] = useState(0);
   const [complete, setComplete] = useState(false);
   const [base, setBase] = useState(0);
@@ -58,8 +99,7 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
   useEffect(() => {
     let opened: number | null = null;
     let alive = true;
-    api
-      .viewOpen(listingId, index)
+    ("path" in from ? api.viewOpenPath(from.path) : api.viewOpen(from.listingId, from.index))
       .then((v) => {
         if (!alive) {
           void api.viewClose(v.id);
@@ -67,7 +107,10 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
         }
         opened = v.id;
         setInfo(v);
-        setMode(v.kind === "image" ? "image" : v.kind === "text" ? "text" : "hex");
+        const wanted = (afterReopen.current ?? restore?.mode) as Mode | undefined;
+        afterReopen.current = null;
+        setMode(restore?.draft ? "edit" : wanted && wanted !== "edit" ? wanted : v.kind === "image" ? "image" : v.kind === "text" ? "text" : "hex");
+        if (restore?.line) setBase(0);
         if (v.kind !== "text" && v.kind !== "image") setNotice(t("view.binaryHint"));
         if (v.kind !== "text") return;
         const byName = languageFor(v.name);
@@ -84,7 +127,7 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
       if (opened != null) void api.viewClose(opened);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listingId, index]);
+  }, ["path" in from ? from.path : `${from.listingId}:${from.index}`, reopen]);
 
   useEffect(() => {
     if (id == null || complete) return;
@@ -176,7 +219,95 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
     }
   };
 
-  const modes: Mode[] = info?.kind === "image" ? ["image", "hex"] : language && RICH.has(language) ? ["rich", "text", "hex"] : ["text", "hex"];
+  const editable = info?.kind === "text" && !isRemotePath(info.path);
+  const baseModes: Mode[] = info?.kind === "image" ? ["image", "hex"] : language && RICH.has(language) ? ["rich", "text", "hex"] : ["text", "hex"];
+  const modes: Mode[] = editable ? [...baseModes, "edit"] : baseModes;
+  const dirty = draft != null && (original.current === null || draft.text !== original.current);
+
+  const loadDraft = async () => {
+    const doc = "path" in from ? await api.textReadPath(from.path) : await api.textRead(from.listingId, from.index);
+    original.current = doc.text;
+    setDraft(doc);
+    setConflict(false);
+    return doc;
+  };
+
+  const enterEdit = async () => {
+    setNotice("");
+    try {
+      if (!draft) await loadDraft();
+      setMode("edit");
+      requestAnimationFrame(() => editor.current?.focus());
+    } catch (e) {
+      setNotice(errorText(t, e));
+    }
+  };
+
+  const switchMode = (m: Mode) => {
+    if (m === "edit") {
+      void enterEdit();
+      return;
+    }
+    setHit(null);
+    setNotice("");
+    if (stale) {
+      setStale(false);
+      pages.current.clear();
+      afterReopen.current = m;
+      setComplete(false);
+      setReopen((n) => n + 1);
+      return;
+    }
+    setMode(m);
+    setBase(0);
+  };
+
+  const save = async () => {
+    if (!draft || saving) return;
+    setSaving(true);
+    try {
+      const mtime = await api.textSave(draft.path, draft.text, draft.mtime_ms, draft.bom);
+      original.current = draft.text;
+      setDraft({ ...draft, mtime_ms: mtime });
+      setStale(true);
+      setConfirmLeave(false);
+      setNotice(t("view.edit.saved"));
+    } catch (e) {
+      setConflict(e === "changed_on_disk");
+      setNotice(errorText(t, e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reloadFromDisk = async () => {
+    try {
+      await loadDraft();
+      setNotice(t("view.edit.reloaded"));
+    } catch (e) {
+      setNotice(errorText(t, e));
+    }
+  };
+
+  useEffect(() => {
+    if (!onGuard) return;
+    onGuard(
+      dirty
+        ? () => {
+            if (confirmLeave) return true;
+            setConfirmLeave(true);
+            setNotice(t("view.edit.unsaved"));
+            return false;
+          }
+        : null,
+    );
+    return () => onGuard(null);
+  }, [dirty, confirmLeave, onGuard, t]);
+
+  const minimize = () => {
+    if (!info || !onMinimize) return;
+    onMinimize({ name: info.name, path: info.path, source: from, restore: { mode, line: 0, draft: dirty ? draft : null } });
+  };
   const renderText = (text: string) =>
     colorize && language
       ? highlightLine(text, language).map((tok, i) => (tok.kind === "plain" ? tok.text : <span key={i} className={`tok-${tok.kind}`}>{tok.text}</span>))
@@ -194,16 +325,39 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
         {info && <span className="muted">{formatSize(info.size, "short", locale)}{info.kind === "text" ? ` · ${info.encoding}` : ""}</span>}
         <div className="seg" role="tablist">
           {modes.map((m) => (
-            <button key={m} type="button" role="tab" aria-selected={mode === m} data-on={mode === m || undefined} onClick={() => { setMode(m); setHit(null); setBase(0); setNotice(""); }}>
+            <button key={m} type="button" role="tab" aria-selected={mode === m} data-on={mode === m || undefined} onClick={() => switchMode(m)}>
               {t(`view.mode.${m}`)}
             </button>
           ))}
         </div>
+        {mode === "edit" && (
+          <button type="button" className="btn primary" disabled={!dirty || saving} title={`${t("view.edit.save")} (Ctrl+S)`} onClick={() => void save()}>
+            <Save size={14} aria-hidden /> {t("view.edit.save")}
+          </button>
+        )}
+        {dirty && <span className="viewer-dirty" title={t("view.edit.dirty")}>● {t("view.edit.dirty")}</span>}
         <span className="tool-spacer" />
+        {info && !isRemotePath(info.path) && (
+          <button
+            type="button"
+            className="btn ghost"
+            title={t(isPinned(info.path) ? "side.unpin" : "side.pin")}
+            aria-label={t(isPinned(info.path) ? "side.unpin" : "side.pin")}
+            aria-pressed={isPinned(info.path)}
+            onClick={() => togglePin(info.path)}
+          >
+            {isPinned(info.path) ? <PinOff size={15} aria-hidden /> : <Pin size={15} aria-hidden />}
+          </button>
+        )}
+        {onMinimize && (
+          <button type="button" className="btn ghost" title={t("side.minimize")} aria-label={t("side.minimize")} onClick={minimize}>
+            <Minus size={16} aria-hidden />
+          </button>
+        )}
         <button type="button" className="btn ghost" aria-label={t("common.close")} onClick={close}><X size={16} aria-hidden /></button>
       </header>
 
-      {mode !== "image" && mode !== "rich" && (
+      {mode !== "image" && mode !== "rich" && mode !== "edit" && (
         <div className="viewer-tools">
           <input
             ref={findInput}
@@ -247,7 +401,35 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
         </div>
       )}
 
-      {mode === "image" && id != null ? (
+      {mode === "edit" && draft ? (
+        <textarea
+          ref={editor}
+          className="viewer-editor"
+          value={draft.text}
+          spellCheck={false}
+          aria-label={t("view.mode.edit")}
+          onChange={(e) => {
+            setDraft({ ...draft, text: e.target.value });
+            setConfirmLeave(false);
+          }}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "s" && e.ctrlKey) {
+              e.preventDefault();
+              void save();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              close();
+            } else if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+              e.preventDefault();
+              const el = e.currentTarget;
+              const { selectionStart: a, selectionEnd: b } = el;
+              setDraft({ ...draft, text: `${draft.text.slice(0, a)}\t${draft.text.slice(b)}` });
+              requestAnimationFrame(() => el.setSelectionRange(a + 1, a + 1));
+            }
+          }}
+        />
+      ) : mode === "image" && id != null ? (
         <ImageView viewId={id} name={info?.name ?? ""} />
       ) : mode === "rich" && id != null && language ? (
         <RichView viewId={id} language={language} onNotice={setNotice} />
@@ -286,6 +468,10 @@ export function Viewer({ listingId, index, close }: { listingId: number; index: 
 
       <footer className="viewer-foot muted" aria-live="polite">
         {notice && <span className="viewer-notice">{notice}</span>}
+        {conflict && mode === "edit" && (
+          <button type="button" className="btn ghost" onClick={() => void reloadFromDisk()}>{t("view.edit.reload")}</button>
+        )}
+        {mode === "edit" && draft && <span>{t("view.lines", { lines: new Intl.NumberFormat(locale).format(draft.text.split("\n").length) })}</span>}
         {mode === "text" && <span>{t(complete ? "view.lines" : "view.indexing", { lines: new Intl.NumberFormat(locale).format(lineCount) })}</span>}
         {(mode === "text" || mode === "hex") && totalRows > WINDOW_ROWS && <span>{t("view.window", { from: base + 1, to: base + rows })}</span>}
       </footer>

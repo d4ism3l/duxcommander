@@ -18,6 +18,7 @@ import { Panel } from "./components/Panel";
 import { SearchDialog } from "./components/Search";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ViewerDialog } from "./components/Viewer";
+import { SideBar } from "./components/SideBar";
 import { FeatureRoots, QueueDock, QueuePanel } from "./features";
 import { useQueue } from "./features/queue/store";
 import { TERM_PASS } from "./features/term/sessions";
@@ -26,6 +27,9 @@ import { clearQuick, quickBackspace, quickSearch, refreshAll, usePanels } from "
 import { useSettings } from "./store/settings";
 import { modalOpen, useUi } from "./store/ui";
 import { initDnd } from "./store/dnd";
+
+/** Atajos de edición de texto que en un campo o en la consola son del campo, no de la aplicación. */
+const TEXT_EDIT_KEYS = new Set(["Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+Y", "Shift+Insert"]);
 
 function isEditable(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
@@ -66,7 +70,7 @@ export function App() {
       const combo = comboFromEvent(e);
       if (!combo) return;
       const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
-      if (editable && (plain || combo === "Ctrl+A")) return;
+      if (editable && (plain || TEXT_EDIT_KEYS.has(combo))) return;
 
       const side = usePanels.getState().activeSide;
       if (combo === "Backspace" && quickBackspace(side)) {
@@ -94,16 +98,19 @@ export function App() {
     <div className="app" data-layout={settings.panels.layout}>
       {ui.menu_bar && <MenuBar />}
       {ui.toolbar && <Toolbar />}
-      <main className="panels">
-        {(["left", "right"] as const).map((side) => (
-          <Fragment key={side}>
-            <div className="panel-slot" hidden={queueSide === side}>
-              <Panel side={side} />
-            </div>
-            {queueSide === side && <QueuePanel />}
-          </Fragment>
-        ))}
-      </main>
+      <div className="workspace">
+        <main className="panels">
+          {(["left", "right"] as const).map((side) => (
+            <Fragment key={side}>
+              <div className="panel-slot" hidden={queueSide === side}>
+                <Panel side={side} />
+              </div>
+              {queueSide === side && <QueuePanel />}
+            </Fragment>
+          ))}
+        </main>
+        {ui.side_bar && <SideBar />}
+      </div>
       <QueueDock />
       <JobsPanel />
       {ui.command_line && <CommandLine />}
