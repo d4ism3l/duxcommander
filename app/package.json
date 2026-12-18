@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "audit": "pnpm audit --prod --audit-level high",
     "tauri": "tauri"
   },
   "dependencies": {

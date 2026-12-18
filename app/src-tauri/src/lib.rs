@@ -1640,6 +1640,7 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            dux_sandbox::require_isolation();
             if let Ok(exe) = std::env::current_exe() {
                 dux_sandbox::use_program(exe);
             }

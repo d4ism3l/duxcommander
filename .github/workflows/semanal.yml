@@ -1,0 +1,53 @@
+name: Semanal (fuzzing y Miri)
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzzing:
+    name: Fuzzing de dux-archive
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        objetivo: [abrir_y_extraer, rutas_internas]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install --locked cargo-fuzz
+      - name: Corpus de la semana anterior
+        uses: actions/cache@v4
+        with:
+          path: crates/dux-archive/fuzz/corpus/${{ matrix.objetivo }}
+          key: corpus-${{ matrix.objetivo }}-${{ github.run_id }}
+          restore-keys: corpus-${{ matrix.objetivo }}-
+      - name: Diez minutos de fuzzing
+        working-directory: crates/dux-archive/fuzz
+        run: cargo +nightly fuzz run ${{ matrix.objetivo }} -- -max_total_time=600 -rss_limit_mb=4096
+      - name: Fallos encontrados
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fallos-${{ matrix.objetivo }}
+          path: crates/dux-archive/fuzz/artifacts/
+
+  miri:
+    name: Miri sobre los decodificadores de RAR
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - name: Pruebas de RAR de dux-archive (ejercitan el unsafe de rarchive)
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation
+        run: cargo +nightly miri test -p dux-archive --lib -- rar

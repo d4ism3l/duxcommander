@@ -115,6 +115,12 @@ pub enum ArchiveError {
     /// El proceso auxiliar que leía el comprimido terminó sin responder.
     #[error("archive_crashed")]
     Crashed,
+    /// El proceso auxiliar tardó más de lo permitido y se detuvo.
+    #[error("archive_timeout")]
+    TimedOut,
+    /// No se pudo leer el comprimido aislado en el proceso auxiliar.
+    #[error("archive_isolation")]
+    Unisolated,
     #[error("io:{0}")]
     Io(String),
 }
@@ -150,6 +156,8 @@ impl ArchiveError {
             "is_a_directory" => ArchiveError::IsADirectory,
             "not_a_directory" => ArchiveError::NotADirectory,
             "archive_crashed" => ArchiveError::Crashed,
+            "archive_timeout" => ArchiveError::TimedOut,
+            "archive_isolation" => ArchiveError::Unisolated,
             other => match other.strip_prefix("bad_checksum") {
                 Some(_) => ArchiveError::BadChecksum(String::new()),
                 None => ArchiveError::Io(other.to_owned()),

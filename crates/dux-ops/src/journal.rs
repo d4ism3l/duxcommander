@@ -242,12 +242,20 @@ pub(crate) struct Writer {
 
 impl Writer {
     pub fn create(dir: &Path, job: &Job, sync: bool) -> Result<Self, String> {
-        fs::create_dir_all(dir).map_err(|e| crate::io_code(&e))?;
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir).map_err(|e| crate::io_code(&e))?;
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         for attempt in 0..64u32 {
             let id = format!("{nanos:x}-{:x}-{attempt:x}", std::process::id());
             let path = dir.join(format!("{id}.{JOURNAL_EXTENSION}"));
-            let file = match File::options().append(true).create_new(true).open(&path) {
+            let mut options = File::options();
+            options.append(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let file = match options.open(&path) {
                 Ok(file) => file,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(crate::io_code(&e)),

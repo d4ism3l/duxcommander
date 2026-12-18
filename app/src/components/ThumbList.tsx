@@ -48,7 +48,7 @@ function mockThumb(entry: EntryDto, size: number): string {
 /** URL `thumb://` de una entrada; la fecha y el tamaño van en la URL para que el navegador la guarde mientras no cambie. */
 function thumbUrl(listingId: number, index: number, entry: EntryDto, panels: Settings["panels"]): string {
   if (!isTauri) return mockThumb(entry, panels.thumb_size);
-  const query = `s=${panels.thumb_size}&x=${panels.thumb_external ? 1 : 0}&c=${panels.thumb_cache ? 1 : 0}&m=${panels.thumb_max_mb}&k=${entry.mtime ?? 0}-${entry.size}`;
+  const query = `s=${panels.thumb_size}&x=${panels.thumb_external ? 1 : 0}&c=${panels.thumb_cache ? 1 : 0}&p=${panels.thumb_cache_private ? 1 : 0}&m=${panels.thumb_max_mb}&k=${entry.mtime ?? 0}-${entry.size}`;
   return `${convertFileSrc(`${listingId}/${index}`, "thumb")}?${query}`;
 }
 

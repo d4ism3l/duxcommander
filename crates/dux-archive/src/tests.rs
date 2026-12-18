@@ -1312,6 +1312,8 @@ fn los_codigos_de_error_se_pueden_reconstruir() {
         ArchiveError::Cancelled,
         ArchiveError::Corrupt,
         ArchiveError::Crashed,
+        ArchiveError::TimedOut,
+        ArchiveError::Unisolated,
         ArchiveError::UnsupportedFeature,
         ArchiveError::Io("invalid_name".into()),
     ];

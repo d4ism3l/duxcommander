@@ -300,6 +300,7 @@ export interface Settings {
     thumb_size: number;
     thumb_external: boolean;
     thumb_cache: boolean;
+    thumb_cache_private: boolean;
     thumb_max_mb: number;
   };
   interface: {

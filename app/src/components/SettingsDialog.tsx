@@ -72,6 +72,7 @@ const PAGES: Page[] = [
       { kind: "range", key: "thumb_size", min: 64, max: 256, unit: "px", step: 32 },
       { kind: "bool", key: "thumb_external" },
       { kind: "bool", key: "thumb_cache" },
+      { kind: "bool", key: "thumb_cache_private" },
       { kind: "range", key: "thumb_max_mb", min: 1, max: 500, unit: "MB" },
       { kind: "bool", key: "show_ext" },
       { kind: "bool", key: "show_size" },

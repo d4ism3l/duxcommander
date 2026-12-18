@@ -36,6 +36,8 @@ pub struct Opts {
     pub px: u32,
     pub external: bool,
     pub cache: bool,
+    /// No guardar en la caché miniaturas de rutas cifradas o de red.
+    pub private: bool,
     pub max_bytes: u64,
 }
 
@@ -115,7 +117,7 @@ impl Thumbs {
         if self.failed.lock().unwrap().contains(&key) {
             return Err(404);
         }
-        let root = self.cache_root.as_deref().filter(|_| opts.cache);
+        let root = self.cache_root.as_deref().filter(|_| opts.cache && !(opts.private && is_private(path)));
         match thumbnail(path, meta.len(), mtime, opts, root) {
             Some(png) => Ok(png),
             None => {
@@ -161,8 +163,7 @@ fn thumbnail(path: &Path, size: u64, mtime: i64, opts: Opts, cache_root: Option<
     let ext = extension(path);
     let mut png = None;
     if NATIVE.contains(&ext.as_str()) && size <= opts.max_bytes {
-        let limits = dux_view::Limits { max_image_alloc: 256 * 1024 * 1024, ..dux_view::Limits::default() };
-        png = dux_view::thumbnail(path, px, &limits).ok();
+        png = decode(path, px);
     }
     if png.is_none() && opts.external {
         png = external(path, &uri, &ext, px);
@@ -177,22 +178,16 @@ fn thumbnail(path: &Path, size: u64, mtime: i64, opts: Opts, cache_root: Option<
 /// Guarda en la caché pasando por un temporal (ficheros 0600 y carpetas 0700, como pide la especificación).
 fn store(file: &Path, png: &[u8]) {
     let Some(dir) = file.parent() else { return };
-    if fs::create_dir_all(dir).is_err() {
+    if crate::dirs::create_private_dir(dir).is_err() {
         return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
     let tmp = dir.join(format!(".dux-{}-{}.png", std::process::id(), next_id()));
     let written = (|| {
-        let mut out = fs::File::create(&tmp)?;
+        let mut options = fs::File::options();
+        options.write(true).create_new(true);
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            out.set_permissions(fs::Permissions::from_mode(0o600))?;
-        }
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut out = options.open(&tmp)?;
         out.write_all(png)?;
         fs::rename(&tmp, file)
     })();
@@ -368,10 +363,45 @@ fn system() -> &'static System {
     })
 }
 
-/// Lanza `args` sin shell y lo mata si pasa de `EXTERNAL_TIMEOUT`.
+/// Variables de entorno que se pasan a los generadores externos; el resto no se hereda.
+const EXTERNAL_ENV: [&str; 8] = ["PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "XDG_DATA_DIRS", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"];
+
+/// CPU y tamaño de fichero máximos de un generador externo.
+#[cfg(unix)]
+const EXTERNAL_CPU_SECS: u64 = 30;
+#[cfg(unix)]
+const EXTERNAL_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Lanza `args` sin shell, con el entorno mínimo y topes de CPU, tamaño de fichero y volcados,
+/// y lo mata si pasa de `EXTERNAL_TIMEOUT`.
 fn run(args: &[String]) -> bool {
     let Some((program, rest)) = args.split_first() else { return false };
-    let Ok(mut child) = Command::new(program).args(rest).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+    let mut command = Command::new(program);
+    command.args(rest).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).env_clear();
+    for name in EXTERNAL_ENV {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: entre fork y exec solo se llama a setrlimit, que es seguro en ese punto
+        // (async-signal-safe) y no reserva memoria.
+        unsafe {
+            command.pre_exec(|| {
+                let set = |resource, value: u64| {
+                    let limit = libc::rlimit { rlim_cur: value as libc::rlim_t, rlim_max: value as libc::rlim_t };
+                    libc::setrlimit(resource, &limit);
+                };
+                set(libc::RLIMIT_CPU, EXTERNAL_CPU_SECS);
+                set(libc::RLIMIT_FSIZE, EXTERNAL_FILE_BYTES);
+                set(libc::RLIMIT_CORE, 0);
+                Ok(())
+            });
+        }
+    }
+    let Ok(mut child) = command.spawn() else {
         return false;
     };
     let start = Instant::now();
@@ -388,18 +418,20 @@ fn run(args: &[String]) -> bool {
     }
 }
 
-/// Lo que dejó un generador externo, pasado a PNG del tamaño pedido si hace falta.
+/// Miniatura PNG de `path` que cabe en `px`, decodificada en el proceso auxiliar aislado.
+fn decode(path: &Path, px: u32) -> Option<Vec<u8>> {
+    let work = tempfile::Builder::new().prefix("dux-thumb-").tempdir().ok()?;
+    let out = work.path().join("mini.png");
+    let request = dux_sandbox::Request::Image { path: path.to_path_buf(), max_px: px, purpose: dux_sandbox::ImagePurpose::Thumbnail, out: out.clone() };
+    dux_sandbox::call_code(&request, &std::sync::atomic::AtomicBool::new(false), &mut |_| {}).ok()?;
+    fs::read(&out).ok()
+}
+
+/// Lo que dejó un generador externo, decodificado otra vez y reducido en el proceso auxiliar.
 fn read_output(out: &Path, px: u32) -> Option<Vec<u8>> {
-    let bytes = fs::read(out).ok()?;
+    let png = decode(out, px);
     let _ = fs::remove_file(out);
-    let img = image::load_from_memory(&bytes).ok()?;
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && img.width() <= px && img.height() <= px {
-        return Some(bytes);
-    }
-    let img = if img.width() > px || img.height() > px { img.thumbnail(px, px) } else { img };
-    let mut png = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut png, image::ImageFormat::Png).ok()?;
-    Some(png.into_inner())
+    png
 }
 
 /// Miniatura con el generador del sistema para el MIME del fichero o, para vídeo, con `ffmpeg`.
@@ -437,15 +469,58 @@ fn external(path: &Path, uri: &str, ext: &str, px: u32) -> Option<Vec<u8>> {
     None
 }
 
+/// Sistemas de ficheros de red, FUSE (sshfs, gvfs, rclone y los cifrados gocryptfs, encfs,
+/// cryfs) y eCryptfs, por su número mágico de `statfs`.
+#[cfg(target_os = "linux")]
+const PRIVATE_FS: [i64; 10] = [
+    0x6969,            // NFS
+    0x517B,            // SMB
+    0xFF53_4D42,       // CIFS
+    0xFE53_4D42,       // SMB2
+    0x6573_5546,       // FUSE
+    0xF15F,            // eCryptfs
+    0x0102_1997,       // 9P
+    0x00C3_6400,       // Ceph
+    0x5346_414F,       // AFS
+    0x0BD0_0BD0,       // Lustre
+];
+
+/// Si `path` está en una carpeta cifrada (fscrypt, eCryptfs, FUSE) o de red, cuya miniatura no
+/// debe quedar en la caché del escritorio, que no está cifrada.
+#[cfg(target_os = "linux")]
+pub fn is_private(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return true };
+    // SAFETY: las estructuras son de salida y viven durante la llamada; la ruta acaba en NUL.
+    let (fs_type, encrypted) = unsafe {
+        let mut fs: libc::statfs = std::mem::zeroed();
+        if libc::statfs(c_path.as_ptr(), &mut fs) != 0 {
+            return true;
+        }
+        let mut st: libc::statx = std::mem::zeroed();
+        let encrypted = libc::statx(libc::AT_FDCWD, c_path.as_ptr(), 0, libc::STATX_BASIC_STATS, &mut st) == 0
+            && st.stx_attributes_mask & libc::STATX_ATTR_ENCRYPTED as u64 != 0
+            && st.stx_attributes & libc::STATX_ATTR_ENCRYPTED as u64 != 0;
+        (fs.f_type as i64, encrypted)
+    };
+    encrypted || PRIVATE_FS.contains(&fs_type)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn is_private(_path: &Path) -> bool {
+    false
+}
+
 /// Lee las opciones de la consulta de la URL (`s`, `x`, `c`, `m`).
 pub fn parse_opts(query: &str) -> Opts {
-    let mut opts = Opts { px: 128, external: false, cache: true, max_bytes: 50 * 1024 * 1024 };
+    let mut opts = Opts { px: 128, external: false, cache: true, private: true, max_bytes: 50 * 1024 * 1024 };
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         match key {
             "s" => opts.px = value.parse().unwrap_or(128).clamp(32, 256),
             "x" => opts.external = value == "1",
             "c" => opts.cache = value == "1",
+            "p" => opts.private = value == "1",
             "m" => opts.max_bytes = value.parse::<u64>().unwrap_or(50).clamp(1, 1024) * 1024 * 1024,
             _ => {}
         }
@@ -488,7 +563,7 @@ mod tests {
         let photo = tmp.path().join("foto grande.png");
         fs::write(&photo, png(600, 300)).unwrap();
         let cache = tmp.path().join("thumbnails");
-        let opts = Opts { px: 96, external: false, cache: true, max_bytes: 1 << 20 };
+        let opts = Opts { px: 96, external: false, cache: true, private: false, max_bytes: 1 << 20 };
         let first = thumbnail(&photo, 1, 42, opts, Some(&cache)).unwrap();
         let img = image::load_from_memory(&first).unwrap();
         assert_eq!((img.width(), img.height()), (128, 64));
@@ -510,7 +585,7 @@ mod tests {
         fs::write(&broken, b"roto").unwrap();
         let thumbs = Thumbs::new(None);
         let (tx, rx) = std::sync::mpsc::channel();
-        let opts = Opts { px: 64, external: false, cache: false, max_bytes: 1 << 20 };
+        let opts = Opts { px: 64, external: false, cache: false, private: false, max_bytes: 1 << 20 };
         for path in [photo.clone(), broken.clone(), tmp.path().join("no-existe.png"), broken.clone()] {
             let tx = tx.clone();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -532,7 +607,7 @@ mod tests {
         let video = tmp.path().join("clip prueba.mp4");
         let made = Command::new(ffmpeg).args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10", "-t", "4", "-pix_fmt", "yuv420p"]).arg(&video).status().unwrap();
         assert!(made.success());
-        let opts = Opts { px: 128, external: true, cache: false, max_bytes: 1 << 20 };
+        let opts = Opts { px: 128, external: true, cache: false, private: false, max_bytes: 1 << 20 };
         let png = thumbnail(&video, 1, 7, opts, None).expect("miniatura de vídeo");
         let img = image::load_from_memory(&png).unwrap();
         assert_eq!(img.width().max(img.height()), 128);
@@ -553,7 +628,14 @@ mod tests {
         assert_eq!(args, vec!["sh", "-s", "%s", "%u", "%o"]);
         assert_eq!(mimes, vec!["video/mp4", "video/webm"]);
         assert!(parse_thumbnailer("Exec=no-existe-este-programa %i\nMimeType=a/b;").is_none());
-        assert_eq!(parse_opts("s=256&x=1&c=0&m=10&k=5"), Opts { px: 256, external: true, cache: false, max_bytes: 10 << 20 });
-        assert_eq!(parse_opts("s=9999"), Opts { px: 256, external: false, cache: true, max_bytes: 50 << 20 });
+        assert_eq!(parse_opts("s=256&x=1&c=0&m=10&k=5"), Opts { px: 256, external: true, cache: false, private: true, max_bytes: 10 << 20 });
+        assert_eq!(parse_opts("s=9999&p=0"), Opts { px: 256, external: false, cache: true, private: false, max_bytes: 50 << 20 });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn las_rutas_de_red_o_cifradas_no_van_a_la_cache() {
+        assert!(is_private(Path::new("/no/existe/foto.png")), "sin poder comprobarlo se trata como privada");
+        assert!(!is_private(Path::new("/proc/self/status")), "procfs no es de red ni cifrado");
     }
 }

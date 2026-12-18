@@ -39,6 +39,7 @@ export const DEFAULT_SETTINGS: Settings = {
     thumb_size: 128,
     thumb_external: true,
     thumb_cache: true,
+    thumb_cache_private: true,
     thumb_max_mb: 50,
   },
   interface: {

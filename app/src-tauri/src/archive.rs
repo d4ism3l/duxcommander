@@ -249,7 +249,7 @@ impl Archives {
         std::hash::Hash::hash(&(&outer.file, modified, inner), &mut hasher);
         let key = std::hash::Hasher::finish(&hasher);
         let dir = self.nested_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| code(e.into()))?;
+        crate::dirs::create_private_dir(&dir).map_err(|e| code(e.into()))?;
         let target = dir.join(format!("{key:016x}-{}", entry.name));
         if target.is_file() {
             return Ok(target);

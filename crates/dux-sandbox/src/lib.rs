@@ -5,19 +5,21 @@
 //! Cada operación lanza un proceso nuevo: la aplicación vuelve a ejecutarse a sí misma con
 //! [`FLAG`], le escribe la petición en una línea JSON por la entrada estándar y lee por la
 //! salida estándar el progreso y el resultado, también en JSON. Una línea `cancel` (o cerrar la
-//! entrada) pide parar. El endurecimiento por sistema operativo (seccomp, landlock, token
-//! restringido) queda para más adelante; aquí solo se limitan la memoria y los volcados.
+//! entrada) pide parar. Antes de leer nada el proceso se encierra: en Linux
+//! con landlock y seccomp; limita además la memoria, los ficheros abiertos, la CPU al listar y
+//! los volcados. En Windows y macOS solo queda la separación en otro proceso.
 //!
 //! Sin programa configurado ([`use_program`]) las peticiones se atienden en el mismo proceso,
-//! como en las pruebas.
+//! como en las pruebas, salvo que se haya pedido lo contrario con [`require_isolation`].
 
 mod client;
+mod confine;
 mod limits;
 mod protocol;
 mod worker;
 
-pub use client::{call, call_with, use_program};
-pub use protocol::{Listing, Reply, Request};
+pub use client::{call, call_code, call_code_with, call_with, require_isolation, use_program};
+pub use protocol::{ImagePurpose, ImageReply, Listing, Reply, Request};
 pub use worker::{handle, serve};
 
 /// Primer argumento con el que la aplicación arranca como proceso auxiliar.

@@ -61,3 +61,19 @@ mod tests {
         assert_eq!(root_for(tmp.path()), None);
     }
 }
+
+/// Crea `dir` y las carpetas que falten solo para el usuario (0700 en Unix) y deja `dir` en
+/// 0700 aunque ya existiera.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}

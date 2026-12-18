@@ -113,3 +113,72 @@ fn walk(root: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+#[test]
+fn los_volumenes_de_7z_se_leen_en_el_proceso_encerrado() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("grande.bin"), (0..40_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+    let dest = tmp.path().join("a.7z");
+    let options = CreateOptions { volume_size: Some(50_000), ..CreateOptions::new(CreateFormat::SevenZ) };
+    dux_archive::create(&[src], &dest, &options, &idle(), &mut |_| {}).unwrap();
+    let first = tmp.path().join("a.7z.001");
+    let Reply::Index(listing) = run(&Request::Index { path: first.clone(), password: None }).unwrap() else { panic!() };
+    assert!(listing.parts >= 3);
+    let one = tmp.path().join("grande.bin");
+    assert_eq!(run(&Request::ExtractOne { path: first, password: None, inner: "src/grande.bin".into(), out: one.clone() }).unwrap(), Reply::Bytes(160_000));
+}
+
+#[test]
+fn una_extraccion_fallida_no_deja_el_fichero_de_salida() {
+    let tmp = tempfile::tempdir().unwrap();
+    let zip = sample_zip(tmp.path());
+    let out = tmp.path().join("nada.txt");
+    assert_eq!(run(&Request::ExtractOne { path: zip, password: None, inner: "no/existe".into(), out: out.clone() }), Err(dux_archive::ArchiveError::NotInArchive));
+    assert!(!out.exists());
+}
+
+fn sample_png(path: &Path, width: u32, height: u32) {
+    let img = image::RgbImage::from_fn(width, height, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 90]));
+    img.save(path).unwrap();
+}
+
+#[test]
+fn las_imagenes_se_reducen_en_el_proceso_auxiliar() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("foto.png");
+    sample_png(&src, 800, 400);
+    let out = tmp.path().join("copia.png");
+    let request = Request::Image { path: src.clone(), max_px: 200, purpose: dux_sandbox::ImagePurpose::View, out: out.clone() };
+    let Reply::Image(reply) = run(&request).unwrap() else { panic!() };
+    assert_eq!((reply.width, reply.height, reply.shown_width, reply.shown_height, reply.mime.as_str()), (800, 400, 200, 100, "image/png"));
+    let copy = image::open(&out).unwrap();
+    assert_eq!((copy.width(), copy.height()), (200, 100));
+
+    let thumb = tmp.path().join("mini.png");
+    let request = Request::Image { path: src, max_px: 64, purpose: dux_sandbox::ImagePurpose::Thumbnail, out: thumb.clone() };
+    assert!(matches!(run(&request).unwrap(), Reply::Image(_)));
+    assert_eq!(image::open(&thumb).unwrap().width(), 64);
+}
+
+#[test]
+fn una_imagen_danada_devuelve_su_codigo_y_no_deja_salida() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("rota.png");
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 1, 0, 0, 0, 1, 0, 8, 2, 0, 0, 0, 1, 2, 3, 4, 9, 9, 9]);
+    fs::write(&src, bytes).unwrap();
+    let out = tmp.path().join("copia.png");
+    let request = Request::Image { path: src, max_px: 100, purpose: dux_sandbox::ImagePurpose::View, out: out.clone() };
+    let code = dux_sandbox::call_code_with(Some(&program()), &request, &idle(), &mut |_| {}).unwrap_err();
+    assert!(code == "invalid_image" || code == "unsupported_image", "{code}");
+    assert!(!out.exists());
+}
+
+#[test]
+fn el_markdown_se_convierte_en_el_proceso_auxiliar() {
+    let Reply::Html(html) = run(&Request::Markdown { text: "# Hola\n\n<script>x</script>".into() }).unwrap() else { panic!() };
+    assert!(html.contains("<h1>Hola</h1>"), "{html}");
+    assert!(!html.contains("<script>"), "{html}");
+}

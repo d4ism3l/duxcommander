@@ -543,3 +543,16 @@ fn el_diario_guarda_sin_perdida_las_rutas_que_no_son_utf8() {
     let text = serde_json::to_string(&record).unwrap();
     assert_eq!(serde_json::from_str::<UndoRecord>(&text).unwrap(), record);
 }
+
+#[cfg(unix)]
+#[test]
+fn el_diario_solo_lo_puede_leer_el_usuario() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = scene();
+    let job = Job::Copy { sources: vec![s.a.join("f.txt")], dest_dir: s.b.clone(), conflict: Conflict::Skip };
+    let _writer = journal::Writer::create(&s.journal_dir, &job, false).unwrap();
+    assert_eq!(fs::metadata(&s.journal_dir).unwrap().permissions().mode() & 0o777, 0o700);
+    let files: Vec<_> = fs::read_dir(&s.journal_dir).unwrap().flatten().map(|e| e.path()).collect();
+    assert_eq!(files.len(), 1);
+    assert_eq!(fs::metadata(&files[0]).unwrap().permissions().mode() & 0o777, 0o600);
+}

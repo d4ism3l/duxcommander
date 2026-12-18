@@ -330,6 +330,8 @@ pub struct Panels {
     pub thumb_external: bool,
     /// Leer y guardar en la caché de miniaturas del escritorio (`~/.cache/thumbnails`).
     pub thumb_cache: bool,
+    /// No guardar en la caché las miniaturas de carpetas cifradas o de red (SEC-93).
+    pub thumb_cache_private: bool,
     /// Imágenes más grandes que esto (MB) no se decodifican dentro de la aplicación.
     pub thumb_max_mb: u32,
 }
@@ -541,6 +543,7 @@ impl Default for Panels {
             thumb_size: 128,
             thumb_external: true,
             thumb_cache: true,
+            thumb_cache_private: true,
             thumb_max_mb: 50,
         }
     }
