@@ -19,6 +19,7 @@ import { SearchDialog } from "./components/Search";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ViewerDialog } from "./components/Viewer";
 import { SideBar } from "./components/SideBar";
+import { sideCount, useSidebar } from "./store/sidebar";
 import { FeatureRoots, QueueDock, QueuePanel } from "./features";
 import { useQueue } from "./features/queue/store";
 import { TERM_PASS } from "./features/term/sessions";
@@ -38,6 +39,7 @@ function isEditable(target: EventTarget | null): boolean {
 
 export function App() {
   const settings = useSettings((s) => s.settings);
+  const minimized = useSidebar((s) => s.minimized);
   const queueSide = useQueue((s) => s.panel?.side ?? null);
   const keymap = useMemo(() => buildKeymap(settings.keys), [settings.keys]);
   const { show_hidden, dirs_first, show_parent_row } = settings.panels;
@@ -94,6 +96,7 @@ export function App() {
   }, [keymap, quickMode]);
 
   const ui = settings.interface;
+  const sideItems = sideCount(minimized, settings.pinned_files);
   return (
     <div className="app" data-layout={settings.panels.layout}>
       {ui.menu_bar && <MenuBar />}
@@ -109,7 +112,7 @@ export function App() {
             </Fragment>
           ))}
         </main>
-        {ui.side_bar && <SideBar />}
+        {ui.side_bar && sideItems > 0 && <SideBar />}
       </div>
       <QueueDock />
       <JobsPanel />

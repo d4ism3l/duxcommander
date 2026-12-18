@@ -34,9 +34,21 @@ export interface Minimized {
 
 interface SidebarState {
   minimized: Minimized[];
+  /** Ruta del fichero abierto ahora en el visor, para destacarlo si está fijado. */
+  viewing: string | null;
 }
 
-export const useSidebar = create<SidebarState>(() => ({ minimized: [] }));
+export const useSidebar = create<SidebarState>(() => ({ minimized: [], viewing: null }));
+
+/** Anota qué fichero enseña el visor; `null` al cerrarlo. */
+export function setViewing(path: string | null): void {
+  if (useSidebar.getState().viewing !== path) useSidebar.setState({ viewing: path });
+}
+
+/** Elementos distintos de la barra: los fijados más los minimizados que no están fijados. */
+export function sideCount(minimized: Minimized[], pinned: string[]): number {
+  return pinned.length + minimized.filter((m) => !pinned.includes(m.path)).length;
+}
 
 let nextKey = 1;
 
@@ -44,6 +56,7 @@ let nextKey = 1;
 export function minimizeViewer(item: Omit<Minimized, "key">): void {
   useSidebar.setState((s) => ({ minimized: [...s.minimized.filter((m) => m.path !== item.path), { ...item, key: nextKey++ }] }));
   useUi.setState({ viewer: null });
+  if (!useSettings.getState().settings.interface.side_bar) updateSettings((d) => { d.interface.side_bar = true; });
 }
 
 /** Vuelve a abrir en el visor un fichero minimizado, como estaba. */
@@ -74,8 +87,13 @@ export function togglePin(path: string): void {
   toast(t(pinned ? "side.unpinned" : "side.pinned", { name: baseName(path) }));
 }
 
-/** Abre en el visor un fichero fijado. */
+/** Abre en el visor un fichero fijado; si estaba minimizado, lo devuelve como estaba. */
 export function openPinned(path: string): void {
+  const min = useSidebar.getState().minimized.find((m) => m.path === path);
+  if (min) {
+    restoreMinimized(min.key);
+    return;
+  }
   useUi.setState({ viewer: { path }, openMenu: null });
 }
 

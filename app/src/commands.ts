@@ -2,7 +2,7 @@ import { errorText } from "./errors";
 import { api, isTauri } from "./ipc";
 import { openOpDialog, startJob, startUndo, targetsOf, useOps } from "./store/ops";
 import { dropFiles } from "./store/dnd";
-import { togglePin } from "./store/sidebar";
+import { sideCount, togglePin, useSidebar } from "./store/sidebar";
 import { PALETTES } from "./palettes";
 import {
   activateTab, activeTab, addTab, closeTab, entryIndexOfRow, getEntry, goHistory, goParent, goTo, makeDir, moveCursor, moveCursorColumn, moveCursorRow, setView, selectSameExt, saveSelection, restoreSelection, saveSelectionFile, loadSelectionFile, selectionFileDir, toggleTabLock, moveTab, transferActiveTab, copyActiveTab, toggleBranch, openRow, other,
@@ -267,6 +267,18 @@ export async function copyDirPath(s: Side = side()): Promise<void> {
   }
 }
 
+/** Muestra u oculta la barra lateral; vacía no se muestra, así que lo avisa. */
+function toggleSideBar(): void {
+  const settings = useSettings.getState().settings;
+  const empty = sideCount(useSidebar.getState().minimized, settings.pinned_files) === 0;
+  if (empty) {
+    setSetting("interface", "side_bar", true);
+    toast(currentT()("side.empty"));
+    return;
+  }
+  setSetting("interface", "side_bar", !settings.interface.side_bar);
+}
+
 /** Fija en la barra lateral el fichero bajo el cursor (o lo quita si ya estaba). */
 function pinCursor(): void {
   const tab = activeTab(side());
@@ -513,7 +525,7 @@ export const COMMANDS: Command[] = [
   { id: "dux.clip.copyPaths", keys: ["Ctrl+Alt+C"], run: () => copyToClipboard(true) },
   { id: "dux.clip.copyDir", keys: ["Ctrl+Alt+Shift+C"], run: () => copyDirPath() },
   { id: "dux.clip.paste", keys: ["Ctrl+V"], run: () => pasteFiles() },
-  { id: "dux.side.toggle", keys: ["Ctrl+Shift+L"], run: () => setSetting("interface", "side_bar", !useSettings.getState().settings.interface.side_bar) },
+  { id: "dux.side.toggle", keys: ["Ctrl+Shift+L"], run: toggleSideBar },
   { id: "dux.side.pin", run: pinCursor },
   { id: "dux.nav.addFavorite", run: addFavorite },
   {

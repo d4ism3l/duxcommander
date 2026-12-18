@@ -11,8 +11,10 @@ import { closeMinimized, openPinned, restoreMinimized, showInPanel, togglePin, u
  */
 export function SideBar() {
   const t = useT();
-  const minimized = useSidebar((s) => s.minimized);
+  const allMinimized = useSidebar((s) => s.minimized);
+  const viewing = useSidebar((s) => s.viewing);
   const pinned = useSettings((s) => s.settings.pinned_files);
+  const minimized = allMinimized.filter((m) => !pinned.includes(m.path));
   const [menu, setMenu] = useState<{ path: string; x: number; y: number } | null>(null);
 
   return (
@@ -36,27 +38,39 @@ export function SideBar() {
         );
       })}
       {pinned.length > 0 && <div className="side-title">{t("side.pinnedTitle")}</div>}
-      {pinned.map((path) => (
-        <div key={path} className="side-item">
-          <button
-            type="button"
-            className="side-open"
-            title={safeName(path)}
-            aria-label={`${t("side.restore")} ${safeName(baseName(path))}`}
-            onClick={() => openPinned(path)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setMenu({ path, x: e.clientX, y: e.clientY });
-            }}
-          >
-            <Pin size={18} aria-hidden />
-            <span className="side-name">{safeName(baseName(path))}</span>
-          </button>
-          <button type="button" className="side-close" title={t("side.unpin")} aria-label={`${t("side.unpin")} ${safeName(baseName(path))}`} onClick={() => togglePin(path)}>
-            <X size={11} aria-hidden />
-          </button>
-        </div>
-      ))}
+      {pinned.map((path) => {
+        const min = allMinimized.find((m) => m.path === path);
+        const open = !!min || viewing === path;
+        const state = min ? t(min.restore.draft ? "side.state.minimizedDirty" : "side.state.minimized") : viewing === path ? t("side.state.viewing") : "";
+        return (
+          <div key={path} className="side-item" data-pinned data-open={open || undefined} data-dirty={min?.restore.draft ? true : undefined}>
+            <button
+              type="button"
+              className="side-open"
+              title={`${safeName(path)}${state ? `\n${state}` : ""}`}
+              aria-label={`${t("side.restore")} ${safeName(baseName(path))}${state ? ` (${state})` : ""}`}
+              aria-current={open || undefined}
+              onClick={() => openPinned(path)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMenu({ path, x: e.clientX, y: e.clientY });
+              }}
+            >
+              <Pin size={18} aria-hidden />
+              <span className="side-name">{safeName(baseName(path))}</span>
+            </button>
+            {min ? (
+              <button type="button" className="side-close" title={t("side.closeItem")} aria-label={`${t("side.closeItem")} ${safeName(baseName(path))}`} onClick={() => closeMinimized(min.key)}>
+                <X size={11} aria-hidden />
+              </button>
+            ) : (
+              <button type="button" className="side-close" title={t("side.unpin")} aria-label={`${t("side.unpin")} ${safeName(baseName(path))}`} onClick={() => togglePin(path)}>
+                <X size={11} aria-hidden />
+              </button>
+            )}
+          </div>
+        );
+      })}
       {!minimized.length && !pinned.length && <p className="side-empty">{t("side.empty")}</p>}
       {menu && (
         <div

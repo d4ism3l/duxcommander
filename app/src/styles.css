@@ -3844,6 +3844,14 @@ html[data-theme="dark"] .organize-row[data-conflict] .organize-rule { color: #f0
 }
 .side-open:hover, .side-open:focus-visible { background: var(--dux-hover); color: var(--dux-text); }
 .side-item[data-dirty] .side-open svg { color: var(--dux-accent); }
+.side-item[data-open] .side-open {
+  background: color-mix(in srgb, var(--dux-accent) 16%, transparent);
+  color: var(--dux-text);
+  box-shadow: inset 3px 0 0 var(--dux-accent);
+}
+.side-item[data-open] .side-open svg { color: var(--dux-accent); fill: color-mix(in srgb, var(--dux-accent) 35%, transparent); }
+.side-item[data-open] .side-name { font-weight: 600; }
+.side-item[data-open][data-dirty] .side-name::after { content: " ●"; color: var(--dux-accent); }
 .side-name {
   max-width: 100%;
   overflow: hidden;
@@ -3885,3 +3893,20 @@ html[data-theme="dark"] .organize-row[data-conflict] .organize-rule { color: #f0
   white-space: pre;
 }
 .viewer-dirty { color: var(--dux-accent); font-size: 0.85em; white-space: nowrap; }
+
+.tool-badged { position: relative; }
+.tool-badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--dux-accent);
+  color: var(--dux-accent-text);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}

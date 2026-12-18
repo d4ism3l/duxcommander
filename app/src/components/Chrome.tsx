@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ChevronRight, Columns2, Link, Package, Tag, Wrench, Command as CommandIcon, Eye, EyeOff, FolderPlus,
-  Home, Moon, Palette, RefreshCw, Search, Settings as SettingsIcon, SquareTerminal, Sun, Terminal, type LucideIcon, LayoutGrid, List, Pin, RotateCcw, Sparkles,
+  Home, Moon, Palette, RefreshCw, Search, PanelRight, Settings as SettingsIcon, SquareTerminal, Sun, Terminal, type LucideIcon, LayoutGrid, List, Pin, RotateCcw, Sparkles,
 } from "lucide-react";
 import { safeName } from "../format";
 
@@ -11,6 +11,7 @@ import { activeTab, entryIndexOfRow, getEntry, goTo, usePanels } from "../store/
 import { isDark, updateSettings, useSettings, useT } from "../store/settings";
 import { hideFrequent, resetFrequent, topFrequent, useFrequent } from "../store/frequent";
 import { toast, useUi } from "../store/ui";
+import { sideCount, useSidebar } from "../store/sidebar";
 import { focusTerminal, sendToTerminal } from "../features/term/sessions";
 import { RemoteMenu } from "./Remote";
 import { UserButtons, UserMenu } from "../features/user/Bar";
@@ -234,8 +235,24 @@ function ToolButton({ id, icon: Icon, on }: { id: string; icon: LucideIcon; on?:
 const FIXED_TOOLS = new Set([
   "dux.nav.back", "dux.nav.forward", "dux.nav.parent", "dux.nav.home", "dux.view.refresh", "dux.ops.mkdir", "dux.view.toggleHidden",
   "dux.view.thumbs", "dux.view.swapPanels", "dux.view.toggleLayout", "dux.search.files", "dux.term.new", "dux.term.newLocal",
-  "dux.app.palette", "dux.theme.nextPalette", "dux.theme.toggle", "dux.app.settings",
+  "dux.app.palette", "dux.theme.nextPalette", "dux.theme.toggle", "dux.app.settings", "dux.side.toggle",
 ]);
+
+/** Botón de la barra lateral: la muestra u oculta y enseña cuántos visores y ficheros guarda. */
+function SideBarButton() {
+  const t = useT();
+  const keys = useSettings((s) => s.settings.keys);
+  const shown = useSettings((s) => s.settings.interface.side_bar);
+  const count = sideCount(useSidebar((s) => s.minimized), useSettings((s) => s.settings.pinned_files));
+  const key = shownKey("dux.side.toggle", keys);
+  const title = `${t("cmd.dux.side.toggle")}${key ? ` (${key})` : ""}${count ? "" : ` · ${t("side.empty")}`}`;
+  return (
+    <button className="tool tool-badged" title={title} aria-label={title} aria-pressed={shown && count > 0} data-on={(shown && count > 0) || undefined} onClick={() => runCommand("dux.side.toggle")}>
+      <PanelRight size={17} strokeWidth={1.75} aria-hidden />
+      {count > 0 && <span className="tool-badge">{count}</span>}
+    </button>
+  );
+}
 
 /** Botones de los comandos más usados que no están ya en la barra; clic derecho para fijarlos u ocultarlos. */
 function FrequentButtons() {
@@ -352,6 +369,7 @@ export function Toolbar() {
       <ToolButton id="dux.app.palette" icon={CommandIcon} />
       <ToolButton id="dux.theme.nextPalette" icon={Palette} />
       <ToolButton id="dux.theme.toggle" icon={dark ? Sun : Moon} />
+      <SideBarButton />
       <ToolButton id="dux.app.settings" icon={SettingsIcon} />
     </div>
   );

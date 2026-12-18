@@ -6,7 +6,7 @@ import { errorText } from "../errors";
 import { formatSize, isRemotePath, safeName } from "../format";
 import { highlightLine, languageFor, sniffLanguage } from "../highlight";
 import { api, type HexRow, type ViewInfo } from "../ipc";
-import { isPinned, minimizeViewer, togglePin, type TextDraft, type ViewRestore, type ViewSource } from "../store/sidebar";
+import { isPinned, minimizeViewer, setViewing, togglePin, type TextDraft, type ViewRestore, type ViewSource } from "../store/sidebar";
 import { localeOf, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
 import { useDialog } from "./Chrome";
@@ -303,6 +303,12 @@ export function Viewer({
     );
     return () => onGuard(null);
   }, [dirty, confirmLeave, onGuard, t]);
+
+  useEffect(() => {
+    if (!onMinimize || !info) return;
+    setViewing(info.path);
+    return () => setViewing(null);
+  }, [info, onMinimize]);
 
   const minimize = () => {
     if (!info || !onMinimize) return;
