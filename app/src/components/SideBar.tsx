@@ -2,8 +2,8 @@ import { useState } from "react";
 import { FileText, FolderOpen, PanelRightClose, Pin, PinOff, X } from "lucide-react";
 
 import { baseName, safeName } from "../format";
-import { setSetting, useSettings, useT } from "../store/settings";
-import { closeMinimized, openPinned, restoreMinimized, showInPanel, togglePin, useSidebar } from "../store/sidebar";
+import { useSettings, useT } from "../store/settings";
+import { closeMinimized, openPinned, toggleSideBar, restoreMinimized, showInPanel, togglePin, useSidebar } from "../store/sidebar";
 
 /**
  * Barra estrecha a la derecha de los paneles, de su misma altura: arriba los visores minimizados
@@ -19,7 +19,7 @@ export function SideBar() {
 
   return (
     <aside className="side-bar" aria-label={t("side.title")} onMouseDown={(e) => e.stopPropagation()}>
-      <button type="button" className="side-hide" title={t("cmd.dux.side.toggle")} aria-label={t("cmd.dux.side.toggle")} onClick={() => setSetting("interface", "side_bar", false)}>
+      <button type="button" className="side-hide" title={t("cmd.dux.side.toggle")} aria-label={t("cmd.dux.side.toggle")} onClick={toggleSideBar}>
         <PanelRightClose size={15} aria-hidden />
       </button>
       {minimized.length > 0 && <div className="side-title">{t("side.open")}</div>}

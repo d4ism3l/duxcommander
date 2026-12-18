@@ -34,15 +34,32 @@ export interface Minimized {
 
 interface SidebarState {
   minimized: Minimized[];
+  /** La barra se abrió a mano estando vacía: se ve aunque no tenga nada hasta que se oculte. */
+  forced: boolean;
   /** Ruta del fichero abierto ahora en el visor, para destacarlo si está fijado. */
   viewing: string | null;
 }
 
-export const useSidebar = create<SidebarState>(() => ({ minimized: [], viewing: null }));
+export const useSidebar = create<SidebarState>(() => ({ minimized: [], viewing: null, forced: false }));
 
 /** Anota qué fichero enseña el visor; `null` al cerrarlo. */
 export function setViewing(path: string | null): void {
   if (useSidebar.getState().viewing !== path) useSidebar.setState({ viewing: path });
+}
+
+/** Si la barra se ve: activada y con algo dentro, o abierta a mano. */
+export function sideVisible(enabled: boolean, count: number, forced: boolean): boolean {
+  return enabled && (count > 0 || forced);
+}
+
+/** Muestra u oculta la barra lateral; vacía también se puede abrir y enseña cómo llenarla. */
+export function toggleSideBar(): void {
+  const settings = useSettings.getState().settings;
+  const { minimized, forced } = useSidebar.getState();
+  const count = sideCount(minimized, settings.pinned_files);
+  const visible = sideVisible(settings.interface.side_bar, count, forced);
+  useSidebar.setState({ forced: !visible && count === 0 });
+  if (settings.interface.side_bar !== !visible) updateSettings((d) => { d.interface.side_bar = !visible; });
 }
 
 /** Elementos distintos de la barra: los fijados más los minimizados que no están fijados. */
@@ -54,7 +71,7 @@ let nextKey = 1;
 
 /** Guarda el visor abierto en la barra lateral y lo cierra. */
 export function minimizeViewer(item: Omit<Minimized, "key">): void {
-  useSidebar.setState((s) => ({ minimized: [...s.minimized.filter((m) => m.path !== item.path), { ...item, key: nextKey++ }] }));
+  useSidebar.setState((s) => ({ minimized: [...s.minimized.filter((m) => m.path !== item.path), { ...item, key: nextKey++ }], forced: false }));
   useUi.setState({ viewer: null });
   if (!useSettings.getState().settings.interface.side_bar) updateSettings((d) => { d.interface.side_bar = true; });
 }
@@ -80,6 +97,7 @@ export function isPinned(path: string): boolean {
 export function togglePin(path: string): void {
   const t = currentT();
   const pinned = isPinned(path);
+  useSidebar.setState({ forced: false });
   updateSettings((d) => {
     d.pinned_files = pinned ? d.pinned_files.filter((p) => p !== path) : [...d.pinned_files, path];
     d.interface.side_bar = true;

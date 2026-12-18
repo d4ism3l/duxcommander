@@ -11,7 +11,7 @@ import { activeTab, entryIndexOfRow, getEntry, goTo, usePanels } from "../store/
 import { isDark, updateSettings, useSettings, useT } from "../store/settings";
 import { hideFrequent, resetFrequent, topFrequent, useFrequent } from "../store/frequent";
 import { toast, useUi } from "../store/ui";
-import { sideCount, useSidebar } from "../store/sidebar";
+import { sideCount, sideVisible, useSidebar } from "../store/sidebar";
 import { focusTerminal, sendToTerminal } from "../features/term/sessions";
 import { RemoteMenu } from "./Remote";
 import { UserButtons, UserMenu } from "../features/user/Bar";
@@ -242,12 +242,13 @@ const FIXED_TOOLS = new Set([
 function SideBarButton() {
   const t = useT();
   const keys = useSettings((s) => s.settings.keys);
-  const shown = useSettings((s) => s.settings.interface.side_bar);
+  const enabled = useSettings((s) => s.settings.interface.side_bar);
   const count = sideCount(useSidebar((s) => s.minimized), useSettings((s) => s.settings.pinned_files));
+  const shown = sideVisible(enabled, count, useSidebar((s) => s.forced));
   const key = shownKey("dux.side.toggle", keys);
   const title = `${t("cmd.dux.side.toggle")}${key ? ` (${key})` : ""}${count ? "" : ` · ${t("side.empty")}`}`;
   return (
-    <button className="tool tool-badged" title={title} aria-label={title} aria-pressed={shown && count > 0} data-on={(shown && count > 0) || undefined} onClick={() => runCommand("dux.side.toggle")}>
+    <button className="tool tool-badged" title={title} aria-label={title} aria-pressed={shown} data-on={shown || undefined} onClick={() => runCommand("dux.side.toggle")}>
       <PanelRight size={17} strokeWidth={1.75} aria-hidden />
       {count > 0 && <span className="tool-badge">{count}</span>}
     </button>
