@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { create } from "zustand";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
@@ -26,7 +27,7 @@ export function isDark(s: SettingsState): boolean {
 
 export function useT(): Translate {
   const language = useSettings((s) => s.settings.interface.language);
-  return makeT(language);
+  return useMemo(() => makeT(language), [language]);
 }
 
 export function currentT(): Translate {

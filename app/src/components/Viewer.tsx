@@ -23,6 +23,7 @@ const WINDOW_ROWS = 600_000;
 export function ViewerDialog() {
   const target = useUi((s) => s.viewer);
   const [guard, setGuard] = useState<(() => boolean) | null>(null);
+  const onGuard = useCallback((g: (() => boolean) | null) => setGuard(() => g), []);
   const close = () => {
     if (guard && !guard()) return;
     useUi.setState({ viewer: null });
@@ -37,8 +38,8 @@ export function ViewerDialog() {
           source={target}
           restore={target.restore}
           close={close}
-          onMinimize={(item) => minimizeViewer(item)}
-          onGuard={(g) => setGuard(() => g)}
+          onMinimize={minimizeViewer}
+          onGuard={onGuard}
         />
       )}
     </dialog>
