@@ -517,7 +517,7 @@ export function SettingsDialog() {
                   <img className="about-logo" src="/logo-128.png" width={72} height={72} alt="" />
                   <h4>DuxCommander</h4>
                   <p>{t("about.text")}</p>
-                  <p className="muted">{t("about.version", { version: "0.1.0" })}</p>
+                  <p className="muted">{t("about.version", { version: __APP_VERSION__ })}</p>
                   <p className="muted">{t("about.credits")}</p>
                 </div>
               )}

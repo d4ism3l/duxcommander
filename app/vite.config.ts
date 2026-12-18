@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import tauriConf from "./src-tauri/tauri.conf.json";
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -8,6 +9,7 @@ const CSP =
 
 export default defineConfig(() => ({
   plugins: [react()],
+  define: { __APP_VERSION__: JSON.stringify(tauriConf.version) },
   clearScreen: false,
   server: {
     port: 1420,
