@@ -14,7 +14,7 @@ use crate::{ArchiveError, Outcome, Progress, io_code};
 
 const EMIT_EVERY: u64 = 256 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CreateFormat {
     Zip,
     SevenZ,
@@ -25,7 +25,7 @@ pub enum CreateFormat {
     TarZst,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CreateOptions {
     pub format: CreateFormat,
     /// De 0 (sin comprimir o lo más rápido) a 9; `None` deja el valor habitual del formato.
@@ -34,11 +34,14 @@ pub struct CreateOptions {
     pub password: Option<String>,
     /// Sustituir el destino si ya existe.
     pub overwrite: bool,
+    /// Partir el resultado en volúmenes `.001`, `.002`… de este tamaño en bytes.
+    #[serde(default)]
+    pub volume_size: Option<u64>,
 }
 
 impl CreateOptions {
     pub fn new(format: CreateFormat) -> Self {
-        Self { format, level: None, password: None, overwrite: false }
+        Self { format, level: None, password: None, overwrite: false, volume_size: None }
     }
 }
 
@@ -417,7 +420,8 @@ pub fn create(sources: &[PathBuf], dest: &Path, options: &CreateOptions, cancel:
         return Err(ArchiveError::UnsupportedFeature);
     }
     let tmp = temp_path(dest).ok_or(ArchiveError::NotFound)?;
-    if !options.overwrite && fs::symlink_metadata(dest).is_ok() {
+    let volume_size = options.volume_size.filter(|size| *size > 0);
+    if !options.overwrite && (fs::symlink_metadata(dest).is_ok() || volume_size.is_some() && fs::symlink_metadata(crate::volumes::part_path(dest, 1)).is_ok()) {
         return Err(ArchiveError::AlreadyExists);
     }
     let exclude: Vec<PathBuf> = [dest, tmp.as_path()].iter().filter_map(|p| std::path::absolute(p).ok()).collect();
@@ -432,7 +436,12 @@ pub fn create(sources: &[PathBuf], dest: &Path, options: &CreateOptions, cancel:
         Ok(fs::rename(&tmp, dest)?)
     });
     match written {
-        Ok(()) => Ok(outcome),
+        Ok(()) => {
+            if let Some(size) = volume_size {
+                crate::volumes::split_into_volumes(dest, size, options.overwrite)?;
+            }
+            Ok(outcome)
+        }
         Err(e) => {
             let _ = fs::remove_file(&tmp);
             Err(e)

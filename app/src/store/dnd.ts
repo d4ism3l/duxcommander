@@ -60,7 +60,7 @@ export async function dropFiles(side: Side, paths: string[]): Promise<void> {
     toast(t("drop.notHere"));
     return;
   }
-  if (tab.listing.archive) {
+  if (tab.listing.archive && !tab.listing.archive_writable) {
     toast(errorText(t, "read_only_archive"), "error");
     return;
   }

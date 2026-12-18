@@ -13,6 +13,7 @@ dux-core = { path = "crates/dux-core" }
 dux-vfs = { path = "crates/dux-vfs" }
 dux-ops = { path = "crates/dux-ops" }
 dux-archive = { path = "crates/dux-archive" }
+dux-sandbox = { path = "crates/dux-sandbox" }
 dux-search = { path = "crates/dux-search" }
 dux-tools = { path = "crates/dux-tools" }
 dux-extras = { path = "crates/dux-extras" }

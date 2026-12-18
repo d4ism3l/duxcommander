@@ -49,6 +49,7 @@ impl Listing {
 
 #[derive(Clone)]
 pub struct ArchiveDir {
+    /// Fichero real del comprimido (la copia en caché si está dentro de otro).
     pub file: PathBuf,
     pub inner: String,
     pub archive: crate::archive::Shared,
@@ -121,6 +122,8 @@ pub struct ListingInfo {
     pub selected: Vec<u32>,
     pub cursor: Option<u32>,
     pub archive: bool,
+    /// Dentro de un comprimido que se puede editar (ZIP, 7z o TAR que no está dentro de otro).
+    pub archive_writable: bool,
     /// Entradas del comprimido descartadas por peligrosas (rutas que escapan, etc.).
     pub rejected: u64,
     pub branch: bool,
@@ -264,14 +267,13 @@ fn branch_entries(vfs: &LocalVfs, root: &Path, show_hidden: bool) -> Result<Vec<
 }
 
 /// Abre una carpeta de dentro de un comprimido como si fuera una carpeta del disco.
-pub fn open_archive(listings: &Listings, archives: &crate::archive::Archives, path: &Path, opts: ListOptions) -> Result<ListingInfo, String> {
-    let (file, inner) = crate::archive::split_virtual(path).ok_or("not_found")?;
-    let shared = archives.open(&file)?;
-    let (entries, rejected) = {
-        let archive = shared.lock().unwrap();
-        (crate::archive::list(&archive, &inner)?, archive.rejected().1)
-    };
-    let virtual_dir = inner.split('/').filter(|c| !c.is_empty()).fold(file.clone(), |p, c| p.join(c));
+/// `password` se usa con el primer comprimido del camino que la pida.
+pub fn open_archive(listings: &Listings, archives: &crate::archive::Archives, path: &Path, opts: ListOptions, password: Option<&str>) -> Result<ListingInfo, String> {
+    let (shared, inner) = archives.resolve(path, password)?;
+    let entries = shared.list(&inner)?;
+    let rejected = shared.rejected();
+    let virtual_dir = inner.split('/').filter(|c| !c.is_empty()).fold(shared.shown.clone(), |p, c| p.join(c));
+    let file = shared.file.clone();
     Ok(publish(listings, virtual_dir, entries, ListOptions { branch: false, ..opts }, Some(ArchiveDir { file, inner, archive: shared }), rejected))
 }
 
@@ -298,6 +300,7 @@ fn publish_with(listings: &Listings, dir: PathBuf, mut entries: Vec<Entry>, opts
         selected: Vec::new(),
         cursor: None,
         archive: archive.is_some(),
+        archive_writable: archive.as_ref().is_some_and(|a| a.archive.writable()),
         rejected,
         branch: opts.branch,
         remote: remote.is_some(),

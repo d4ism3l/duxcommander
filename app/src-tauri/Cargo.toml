@@ -20,6 +20,7 @@ dux-vfs = { workspace = true }
 dux-ops = { workspace = true }
 dux-search = { workspace = true }
 dux-archive = { workspace = true }
+dux-sandbox = { workspace = true }
 dux-view = { workspace = true }
 dux-tools = { workspace = true }
 dux-extras = { workspace = true }

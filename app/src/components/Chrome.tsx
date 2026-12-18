@@ -95,6 +95,7 @@ function contextTarget(): ContextTarget {
     dir: !!entry?.dir,
     archive: !!entry && !entry.dir && entry.cat === "archive",
     inArchive: !!listing?.archive,
+    archiveWritable: !!listing?.archive_writable,
     remote: !!listing?.remote,
   };
 }

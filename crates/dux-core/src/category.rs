@@ -47,7 +47,7 @@ pub fn category_for_ext(ext: &str) -> Category {
             Category::Audio
         }
         "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "cab" | "iso" | "img"
-        | "deb" | "rpm" | "jar" | "lz4" => Category::Archive,
+        | "deb" | "rpm" | "jar" | "lz4" | "001" => Category::Archive,
         "rs" | "c" | "h" | "cpp" | "hpp" | "cs" | "js" | "jsx" | "ts" | "tsx" | "py" | "go" | "java"
         | "kt" | "swift" | "rb" | "php" | "html" | "htm" | "css" | "scss" | "json" | "toml"
         | "yaml" | "yml" | "xml" | "sh" | "bash" | "zsh" | "ps1" | "bat" | "cmd" | "lua" | "sql"
@@ -71,6 +71,7 @@ mod tests {
     fn extensiones_conocidas_y_desconocidas() {
         assert_eq!(category_for_ext("rs"), Category::Code);
         assert_eq!(category_for_ext("7z"), Category::Archive);
+        assert_eq!(category_for_ext("001"), Category::Archive);
         assert_eq!(category_for_ext("pdf"), Category::Pdf);
         assert_eq!(category_for_ext("zzz"), Category::Other);
         assert_eq!(category_for_ext(""), Category::Other);

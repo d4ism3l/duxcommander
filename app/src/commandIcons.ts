@@ -11,7 +11,7 @@ import {
 /** Icono de cada comando en los menús, el menú contextual y la paleta. */
 export const COMMAND_ICONS: Record<string, LucideIcon> = {
   "dux.app.about": Info, "dux.app.palette": Command, "dux.app.quit": LogOut, "dux.app.settings": Settings,
-  "dux.archive.pack": Package, "dux.archive.unpack": PackageOpen,
+  "dux.archive.pack": Package, "dux.archive.unpack": PackageOpen, "dux.archive.test": FileCheck2,
   "dux.queue.toggle": Layers, "dux.queue.history": Clock, "dux.queue.export": FileDown, "dux.queue.import": FileUp, "dux.queue.clear": XCircle,
   "dux.clip.copyNames": ClipboardCopy, "dux.clip.copyPaths": ClipboardList, "dux.clip.copyDir": FolderInput, "dux.clip.paste": ClipboardPaste, "dux.side.toggle": PanelRight, "dux.side.pin": Pin,
   "dux.entry.edit": FilePen, "dux.entry.open": FolderOpen, "dux.entry.openWith": AppWindow, "dux.entry.view": Eye, "dux.file.comment": MessageSquareText, "dux.file.properties": FileText,

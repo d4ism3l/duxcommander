@@ -1,6 +1,6 @@
 import { errorText } from "./errors";
 import { api, isTauri } from "./ipc";
-import { openOpDialog, startJob, startUndo, targetsOf, useOps } from "./store/ops";
+import { openOpDialog, startArchiveTest, startJob, startUndo, targetsOf, useOps } from "./store/ops";
 import { dropFiles } from "./store/dnd";
 import { togglePin, toggleSideBar } from "./store/sidebar";
 import { PALETTES } from "./palettes";
@@ -192,6 +192,19 @@ function promptSaveSelectionFile(): void {
 }
 
 /** Editar el comentario (`descript.ion`) del fichero del cursor o el mismo para todos los marcados. */
+/** Comprueba la integridad del comprimido bajo el cursor sin extraer nada. */
+function testArchive(): void {
+  const t = currentT();
+  const s = side();
+  const targets = targetsOf(s);
+  const entry = targets && targets.indices.length === 1 ? getEntry(targets.listingId, targets.indices[0]) : undefined;
+  if (!targets || !entry || entry.dir || entry.cat !== "archive") {
+    toast(t("archive.test.pick"), "error");
+    return;
+  }
+  startArchiveTest({ id: targets.listingId, index: targets.indices[0] }, targets.single);
+}
+
 function promptComment(): void {
   const t = currentT();
   const s = side();
@@ -589,6 +602,7 @@ export const COMMANDS: Command[] = [
   { id: "dux.ops.hardlink", run: () => promptLink(false) },
   { id: "dux.archive.pack", keys: ["Shift+F5", "Alt+F5"], run: () => useUi.setState({ pack: "pack", openMenu: null }) },
   { id: "dux.archive.unpack", keys: ["Alt+F9"], run: () => useUi.setState({ pack: "unpack", openMenu: null }) },
+  { id: "dux.archive.test", keys: ["Alt+Shift+F9"], run: () => testArchive() },
   { id: "dux.link.send", phase: "F8" },
   { id: "dux.ftp.connect", keys: ["Ctrl+F"], run: () => useUi.setState({ remoteOpen: "ftp", openMenu: null }) },
   { id: "dux.remote.menu", keys: ["Ctrl+N"], run: () => useUi.setState({ openMenu: "remote" }) },
@@ -669,7 +683,7 @@ export interface MenuDef {
 export const MENUS: MenuDef[] = [
   {
     id: "files", title: "menu.files",
-    items: ["dux.entry.open", "dux.entry.openWith", "dux.entry.view", "dux.entry.edit", null, "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.mkdir", "dux.ops.delete", "dux.ops.deletePermanent", null, "dux.file.properties", "dux.ops.attrs", "dux.file.comment", "dux.ops.symlink", "dux.ops.hardlink", null, "dux.ops.undo", "dux.ops.redo", null, "dux.archive.pack", "dux.archive.unpack", null, "dux.app.quit"],
+    items: ["dux.entry.open", "dux.entry.openWith", "dux.entry.view", "dux.entry.edit", null, "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.mkdir", "dux.ops.delete", "dux.ops.deletePermanent", null, "dux.file.properties", "dux.ops.attrs", "dux.file.comment", "dux.ops.symlink", "dux.ops.hardlink", null, "dux.ops.undo", "dux.ops.redo", null, "dux.archive.pack", "dux.archive.unpack", "dux.archive.test", null, "dux.app.quit"],
   },
   { id: "mark", title: "menu.mark", items: ["dux.select.toggle", "dux.select.mask", "dux.select.unmask", "dux.select.all", "dux.select.none", "dux.select.invert", "dux.select.sameExt", "dux.select.unsameExt", null, "dux.select.save", "dux.select.restore", "dux.select.saveFile", "dux.select.loadFile", null, "dux.shelf.add", "dux.tag.1", "dux.tag.2", "dux.tag.3", "dux.tag.4", "dux.tag.5", "dux.tag.6", "dux.tag.7", null, "dux.clip.copyNames", "dux.clip.copyPaths", null, "dux.tools.compareDirs"] },
   {
@@ -697,7 +711,7 @@ export const CONTEXT_MENU: ContextItem[] = [
   "dux.entry.open", "dux.entry.openWith", "dux.entry.view", "dux.entry.edit", null,
   "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.delete", "dux.ops.deletePermanent", null,
   "dux.clip.paste", "dux.clip.copyNames", "dux.clip.copyPaths", "dux.clip.copyDir", null,
-  { sub: "ctx.archive", items: ["dux.archive.pack", "dux.archive.unpack"] },
+  { sub: "ctx.archive", items: ["dux.archive.pack", "dux.archive.unpack", "dux.archive.test"] },
   { sub: "ctx.tools", items: ["dux.tools.multiRename", "dux.tools.checksumCreate", "dux.tools.checksumVerify", "dux.tools.split", "dux.tools.join", "dux.tools.encode", "dux.tools.decode", "dux.tools.diff"] },
   { sub: "ctx.links", items: ["dux.ops.symlink", "dux.ops.hardlink"] },
   { sub: "ctx.tags", items: ["dux.tag.1", "dux.tag.2", "dux.tag.3", "dux.tag.4", "dux.tag.5", "dux.tag.6", "dux.tag.7"] },
@@ -711,6 +725,8 @@ export interface ContextTarget {
   dir: boolean;
   archive: boolean;
   inArchive: boolean;
+  /** Dentro de un comprimido que se puede editar: se permiten copiar, mover, renombrar, borrar y crear carpetas. */
+  archiveWritable?: boolean;
   remote: boolean;
 }
 
@@ -718,8 +734,10 @@ const NEEDS_ENTRY = new Set([
   "dux.entry.open", "dux.entry.openWith", "dux.entry.view", "dux.entry.edit", "dux.ops.copy", "dux.ops.move", "dux.ops.rename", "dux.ops.delete",
   "dux.side.pin", "dux.ops.deletePermanent", "dux.clip.copyNames", "dux.clip.copyPaths", "dux.archive.unpack", "dux.tools.checksumCreate", "dux.tools.split",
   "dux.tools.join", "dux.tools.encode", "dux.tools.decode", "dux.tools.diff", "dux.ops.symlink", "dux.ops.hardlink", "dux.shelf.add",
-  "dux.ops.attrs", "dux.file.comment", "dux.file.properties", "dux.tools.multiRename",
+  "dux.ops.attrs", "dux.file.comment", "dux.file.properties", "dux.tools.multiRename", "dux.archive.test",
 ]);
+/** Escrituras que un comprimido editable admite. */
+const ARCHIVE_WRITES = new Set(["dux.ops.move", "dux.ops.rename", "dux.ops.delete", "dux.ops.deletePermanent", "dux.clip.paste", "dux.ops.mkdir"]);
 const FILE_ONLY = new Set(["dux.side.pin", "dux.entry.view", "dux.entry.edit", "dux.entry.openWith", "dux.tools.split", "dux.tools.join", "dux.tools.encode", "dux.tools.decode", "dux.tools.checksumVerify"]);
 const WRITES = new Set([
   "dux.ops.move", "dux.ops.rename", "dux.ops.delete", "dux.ops.deletePermanent", "dux.clip.paste", "dux.ops.mkdir", "dux.ops.attrs", "dux.file.comment",
@@ -737,8 +755,9 @@ const LOCAL_ONLY = new Set([
 export function contextApplies(id: string, target: ContextTarget): boolean {
   if (NEEDS_ENTRY.has(id) && !target.entry) return false;
   if (FILE_ONLY.has(id) && target.dir) return false;
-  if (id === "dux.archive.unpack" && !target.archive) return false;
-  if (target.inArchive && (WRITES.has(id) || id.startsWith("dux.tag."))) return false;
+  if ((id === "dux.archive.unpack" || id === "dux.archive.test") && !target.archive) return false;
+  if (id === "dux.archive.unpack" && target.inArchive) return false;
+  if (target.inArchive && (WRITES.has(id) || id.startsWith("dux.tag.")) && !(target.archiveWritable && ARCHIVE_WRITES.has(id))) return false;
   if (target.remote && LOCAL_ONLY.has(id)) return false;
   return true;
 }

@@ -9,8 +9,10 @@ use crate::ArchiveError;
 use crate::index::{Kind, RawEntry};
 use crate::time::{dos_to_ms, system_to_ms};
 
-pub(crate) fn open(path: &Path, password: Option<&str>) -> Result<Archive, ArchiveError> {
-    Archive::open_with_password(path, password).map_err(map_error)
+pub(crate) fn open(path: &Path, password: Option<&str>, memory_budget: u64) -> Result<Archive, ArchiveError> {
+    let mut archive = Archive::open_with_password(path, password).map_err(map_error)?;
+    archive.set_memory_budget(memory_budget);
+    Ok(archive)
 }
 
 pub(crate) fn raw_entries(archive: &Archive) -> Vec<RawEntry> {

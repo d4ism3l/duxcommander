@@ -12,6 +12,7 @@ lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "x
 rarchive = "=0.1.1"
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "aes256"] }
 tar = { version = "0.4", default-features = false }
+serde = { workspace = true }
 thiserror.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "aes-crypto"] }
 zstd = "0.14"

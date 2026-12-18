@@ -45,8 +45,10 @@ export interface ListingInfo {
   bytes: number;
   selected: number[];
   cursor: number | null;
-  /** El listado es una carpeta de dentro de un comprimido (solo lectura). */
+  /** El listado es una carpeta de dentro de un comprimido. */
   archive: boolean;
+  /** El comprimido se puede editar (ZIP, 7z o TAR de un volumen que no está dentro de otro). */
+  archive_writable: boolean;
   rejected: number;
   branch: boolean;
   /** Carpeta de un servidor conectado (`sftp://…`). */
@@ -448,7 +450,7 @@ export interface ViewModeRule {
   set: string;
 }
 
-export type OpKind = "copy" | "move" | "delete" | "pack" | "unpack" | "undo" | "redo" | "resume";
+export type OpKind = "copy" | "move" | "delete" | "pack" | "unpack" | "test" | "undo" | "redo" | "resume";
 export type PackFormat = "zip" | "7z" | "tar.gz" | "tar.xz" | "tar.zst" | "tar.bz2" | "tar";
 
 export interface AttrChange {
@@ -529,6 +531,14 @@ export interface PackRequest {
   format: PackFormat;
   password?: string;
   level?: number;
+  /** Partir en volúmenes `.001`, `.002`… de este tamaño en MiB. */
+  volumeMib?: number;
+}
+
+export interface ArchiveTestRequest {
+  id: number;
+  index: number;
+  password?: string;
 }
 
 export interface UnpackRequest {
@@ -871,6 +881,7 @@ export interface Backend {
   opsDiscard(journal: string): Promise<number>;
   archiveCreate(request: PackRequest, onProgress: (p: OpProgress) => void): Promise<number>;
   archiveExtractAll(request: UnpackRequest, onProgress: (p: OpProgress) => void): Promise<number>;
+  archiveTest(request: ArchiveTestRequest, onProgress: (p: OpProgress) => void): Promise<number>;
   roots(): Promise<Roots>;
   treeChildren(path: string, showHidden: boolean): Promise<TreeNode[]>;
   decor(path: string, git: boolean): Promise<Decor>;
@@ -1026,7 +1037,7 @@ const tauriBackend: Backend = {
     channel.onmessage = onProgress;
     return invoke("dux_archive_create", {
       id: r.id, indices: r.indices, destId: r.destId, name: r.name, format: r.format,
-      password: r.password ?? null, level: r.level ?? null, onProgress: channel,
+      password: r.password ?? null, level: r.level ?? null, volumeMib: r.volumeMib ?? null, onProgress: channel,
     });
   },
   archiveExtractAll: (r, onProgress) => {
@@ -1036,6 +1047,11 @@ const tauriBackend: Backend = {
       id: r.id, index: r.index, destId: r.destId, subfolder: r.subfolder ?? null, conflict: r.conflict,
       password: r.password ?? null, onProgress: channel,
     });
+  },
+  archiveTest: (r, onProgress) => {
+    const channel = new Channel<OpProgress>();
+    channel.onmessage = onProgress;
+    return invoke("dux_archive_test", { id: r.id, index: r.index, password: r.password ?? null, onProgress: channel });
   },
   roots: () => invoke("dux_roots"),
   treeChildren: (path, showHidden) => invoke("dux_tree_children", { path, showHidden }),
@@ -1155,6 +1171,7 @@ export const api: Backend = {
   opsDiscard: (...a) => backend.opsDiscard(...a),
   archiveCreate: (...a) => backend.archiveCreate(...a),
   archiveExtractAll: (...a) => backend.archiveExtractAll(...a),
+  archiveTest: (...a) => backend.archiveTest(...a),
   roots: () => backend.roots(),
   treeChildren: (...a) => backend.treeChildren(...a),
   decor: (...a) => backend.decor(...a),

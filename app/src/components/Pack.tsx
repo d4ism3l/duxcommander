@@ -47,6 +47,7 @@ export function PackDialog() {
   const [format, setFormat] = useState<PackFormat>("zip");
   const [password, setPassword] = useState("");
   const [level, setLevel] = useState(6);
+  const [volumes, setVolumes] = useState("");
   const [conflict, setConflict] = useState<ConflictPolicy>("skip");
   const [error, setError] = useState<string | null>(null);
   const close = () => useUi.setState({ pack: null });
@@ -62,6 +63,7 @@ export function PackDialog() {
     if (!mode) return;
     setName(base);
     setPassword("");
+    setVolumes("");
     setError(null);
     setConflict(behavior.default_conflict);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -75,7 +77,7 @@ export function PackDialog() {
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (source.listing?.archive || dest.listing?.archive) {
-      setError("read_only_archive");
+      setError("archive_local_only");
       return;
     }
     if (source.listing?.remote || dest.listing?.remote) {
@@ -85,7 +87,12 @@ export function PackDialog() {
     if (mode === "pack") {
       const file = `${name.trim()}.${format}`;
       if (!name.trim()) return;
-      startPack({ id: targets.listingId, indices: targets.indices, destId, name: file, format, password: isTar ? undefined : password || undefined, level }, targets.indices.length, dest.path);
+      const volumeMib = volumes.trim() ? Math.floor(Number(volumes)) : undefined;
+      if (volumeMib !== undefined && !(volumeMib > 0)) {
+        setError("invalid_number");
+        return;
+      }
+      startPack({ id: targets.listingId, indices: targets.indices, destId, name: file, format, password: isTar ? undefined : password || undefined, level, volumeMib }, targets.indices.length, dest.path);
     } else {
       startUnpack({ id: targets.listingId, index: targets.indices[0], destId, subfolder: name.trim() || undefined, conflict, password: password || undefined }, targets.single, dest.path);
     }
@@ -111,6 +118,10 @@ export function PackDialog() {
             <label className="field">
               <span>{t("pack.level")}: {level}</span>
               <input type="range" min={0} max={9} value={level} onChange={(e) => setLevel(Number(e.target.value))} />
+            </label>
+            <label className="field">
+              <span>{t("pack.volumes")}</span>
+              <input type="number" min={1} step={1} inputMode="numeric" value={volumes} placeholder="700" onChange={(e) => setVolumes(e.target.value)} />
             </label>
           </>
         ) : (

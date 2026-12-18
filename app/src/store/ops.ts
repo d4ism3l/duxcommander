@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-import { api, type ConflictDecision, type ConflictPolicy, type OpKind, type OpProgress, type PackRequest, type PendingJob, type UnpackRequest } from "../ipc";
+import { api, type ConflictDecision, type ConflictPolicy, type OpKind, type OpProgress, type PackRequest, type PendingJob, type UnpackRequest, type ArchiveTestRequest } from "../ipc";
 import { activeTab, entryIndexOfRow, getEntry, other, refresh, usePanels, type Side } from "./panels";
 
 export interface JobView {
@@ -185,6 +185,10 @@ export function startPack(request: PackRequest, count: number, dest: string): vo
 
 export function startUnpack(request: UnpackRequest, name: string, dest: string): void {
   track("unpack", name, 1, dest, (cb) => api.archiveExtractAll(request, cb));
+}
+
+export function startArchiveTest(request: ArchiveTestRequest, name: string): void {
+  track("test", name, 1, "", (cb) => api.archiveTest(request, cb));
 }
 
 export function controlJob(key: number, action: "pause" | "resume" | "cancel" | "start_now"): void {

@@ -204,6 +204,7 @@ export const mockBackend: Backend = {
       selected: target.carry?.selected ?? [],
       cursor: target.carry?.cursor ?? null,
       archive: /\.(zip|7z|rar|tar|gz)(\/|$)/i.test(path),
+      archive_writable: /\.(zip|7z|tar|gz)(\/|$)/i.test(path),
       rejected: 0,
       branch: !!options.branch,
       remote: !!remote,
@@ -243,7 +244,7 @@ export const mockBackend: Backend = {
     return {
       info: {
         id, path: parent, parent: parent === "/" ? null : dirOf(parent), total: entries.length, dirs, files: entries.length - dirs,
-        bytes: entries.reduce((n, e) => n + e.size, 0), selected: [], cursor: null, archive: false, rejected: 0, branch: false, remote: false,
+        bytes: entries.reduce((n, e) => n + e.size, 0), selected: [], cursor: null, archive: false, archive_writable: false, rejected: 0, branch: false, remote: false,
       },
       indices: entries.map((_, i) => i),
       skipped: paths.length - names.size,
@@ -714,6 +715,9 @@ export const mockBackend: Backend = {
   },
   async archiveExtractAll(r, onProgress) {
     return mockBackend.opsStart({ kind: "copy", id: r.id, indices: [r.index], conflict: r.conflict, toTrash: false }, onProgress);
+  },
+  async archiveTest(r, onProgress) {
+    return mockBackend.opsStart({ kind: "copy", id: r.id, indices: [r.index], conflict: "skip", toTrash: false }, onProgress);
   },
   async opsControl(id, action) {
     const job = mockJobs.get(id);

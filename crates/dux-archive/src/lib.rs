@@ -13,26 +13,34 @@
 //!   terminar; si algo falla o se cancela, el temporal se borra.
 //!
 //! ZIP, 7z y RAR se leen con la crate `rarchive`; TAR (solo o con gzip, bzip2, xz, zstd) con
-//! `tar`. Se crean ZIP (Deflate, AES-256 opcional), 7z (LZMA2, AES-256 opcional) y TAR.
+//! `tar`. Se crean ZIP (Deflate, AES-256 opcional), 7z (LZMA2, AES-256 opcional) y TAR, y se
+//! pueden partir en volúmenes `.001`, `.002`… que luego se leen como un solo comprimido.
+//! ZIP, 7z y TAR se editan reconstruyéndolos (ver [`edit`]).
 
 mod backend;
 mod create;
 mod detect;
+mod edit;
 mod extract;
 mod index;
 mod sanitize;
 mod time;
+mod volumes;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 pub use create::{CreateFormat, CreateOptions, create};
 pub use detect::detect_format;
-pub use sanitize::sanitize_component;
+pub use edit::{Change, edit};
+pub use sanitize::{is_safe_inner, sanitize_component};
+pub use volumes::{numbered_parts, split_into_volumes};
+
+use serde::{Deserialize, Serialize};
 
 use index::Index;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Format {
     Zip,
     SevenZ,
@@ -48,6 +56,20 @@ pub enum Format {
 impl Format {
     pub(crate) fn is_tar(self) -> bool {
         matches!(self, Format::Tar | Format::TarGz | Format::TarBz2 | Format::TarXz | Format::TarZst)
+    }
+
+    /// Formato con el que se reconstruye al editar; RAR no se sabe escribir.
+    pub fn writable_as(self) -> Option<CreateFormat> {
+        Some(match self {
+            Format::Zip => CreateFormat::Zip,
+            Format::SevenZ => CreateFormat::SevenZ,
+            Format::Tar => CreateFormat::Tar,
+            Format::TarGz => CreateFormat::TarGz,
+            Format::TarBz2 => CreateFormat::TarBz2,
+            Format::TarXz => CreateFormat::TarXz,
+            Format::TarZst => CreateFormat::TarZst,
+            Format::Rar4 | Format::Rar5 => return None,
+        })
     }
 }
 
@@ -90,6 +112,9 @@ pub enum ArchiveError {
     IsADirectory,
     #[error("not_a_directory")]
     NotADirectory,
+    /// El proceso auxiliar que leía el comprimido terminó sin responder.
+    #[error("archive_crashed")]
+    Crashed,
     #[error("io:{0}")]
     Io(String),
 }
@@ -98,6 +123,38 @@ impl ArchiveError {
     /// Código estable para la interfaz; el texto lo traduce el frontend.
     pub fn code(&self) -> String {
         self.to_string()
+    }
+
+    /// Lo contrario de [`ArchiveError::code`], para errores que llegan de otro proceso.
+    pub fn from_code(code: &str) -> ArchiveError {
+        const LIMITS: [&str; 5] = ["entries", "entry_size", "metadata", "ratio", "total_size"];
+        if let Some(name) = code.strip_prefix("limit_exceeded:") {
+            return ArchiveError::LimitExceeded(LIMITS.iter().find(|l| **l == name).copied().unwrap_or("total_size"));
+        }
+        if let Some(rest) = code.strip_prefix("io:") {
+            return ArchiveError::Io(rest.to_owned());
+        }
+        match code {
+            "not_found" => ArchiveError::NotFound,
+            "permission_denied" => ArchiveError::PermissionDenied,
+            "already_exists" => ArchiveError::AlreadyExists,
+            "storage_full" => ArchiveError::StorageFull,
+            "unsupported_format" => ArchiveError::UnsupportedFormat,
+            "unsupported_feature" => ArchiveError::UnsupportedFeature,
+            "corrupt" => ArchiveError::Corrupt,
+            "need_password" => ArchiveError::NeedPassword,
+            "bad_password" => ArchiveError::BadPassword,
+            "cancelled" => ArchiveError::Cancelled,
+            "not_in_archive" => ArchiveError::NotInArchive,
+            "archive_changed" => ArchiveError::Changed,
+            "is_a_directory" => ArchiveError::IsADirectory,
+            "not_a_directory" => ArchiveError::NotADirectory,
+            "archive_crashed" => ArchiveError::Crashed,
+            other => match other.strip_prefix("bad_checksum") {
+                Some(_) => ArchiveError::BadChecksum(String::new()),
+                None => ArchiveError::Io(other.to_owned()),
+            },
+        }
     }
 }
 
@@ -121,7 +178,8 @@ pub(crate) fn io_code(e: &std::io::Error) -> String {
 }
 
 /// Topes contra comprimidos hechos para agotar disco, memoria o tiempo.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Limits {
     /// Bytes descomprimidos que una operación puede escribir en total.
     pub max_total_bytes: u64,
@@ -137,6 +195,8 @@ pub struct Limits {
     pub ratio_floor_bytes: u64,
     /// Niveles de carpeta de una ruta interna.
     pub max_depth: usize,
+    /// Memoria que el descompresor de ZIP, 7z y RAR puede usar para sus diccionarios.
+    pub max_memory_bytes: u64,
 }
 
 impl Default for Limits {
@@ -148,12 +208,13 @@ impl Default for Limits {
             max_ratio: 1000,
             ratio_floor_bytes: 64 * 1024 * 1024,
             max_depth: 64,
+            max_memory_bytes: 1024 * 1024 * 1024,
         }
     }
 }
 
 /// Una entrada del comprimido, real o sintetizada.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     /// Ruta interna normalizada, con `/` y sin barra inicial ni final.
     pub path: String,
@@ -175,13 +236,13 @@ pub struct Entry {
 /// Entrada que no se admitió en el índice, con el motivo (`absolute_path`, `parent_dir`,
 /// `drive_prefix`, `nul_byte`, `dot_name`, `name_too_long`, `too_deep`, `duplicate`,
 /// `conflicting_path`, `unsupported_entry`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rejected {
     pub raw_name: String,
     pub code: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Conflict {
     Skip,
     Overwrite,
@@ -195,7 +256,7 @@ pub struct OpenOptions {
     pub limits: Limits,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractOptions {
     pub conflict: Conflict,
     /// Si es `None` se usa la contraseña con la que se abrió.
@@ -214,7 +275,7 @@ impl Default for ExtractOptions {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemError {
     pub path: String,
     pub code: String,
@@ -222,7 +283,7 @@ pub struct ItemError {
 
 pub const MAX_ERRORS: usize = 200;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
     pub entries_total: u64,
     pub entries_done: u64,
@@ -233,7 +294,7 @@ pub struct Progress {
 
 /// Resultado de extraer o crear. Los fallos de un elemento van a `errors` y el trabajo sigue;
 /// lo que impide seguir (límite, contraseña, datos dañados, cancelación) es un `Err`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
     pub files: u64,
     pub dirs: u64,
@@ -256,7 +317,7 @@ impl Outcome {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestReport {
     pub files: u64,
     pub bytes: u64,
@@ -265,6 +326,10 @@ pub struct TestReport {
 /// Un comprimido abierto: su índice completo en memoria, listo para navegar.
 pub struct Archive {
     path: PathBuf,
+    /// Los volúmenes `.001`, `.002`… cuando el comprimido viene partido; si no, solo `path`.
+    parts: Vec<PathBuf>,
+    /// Copia unida de los volúmenes de un 7z o RAR partido, que se borra al cerrar.
+    joined: Option<volumes::Joined>,
     format: Format,
     file_size: u64,
     limits: Limits,
@@ -284,19 +349,41 @@ impl Archive {
     /// descomprimirlo todo una vez, por eso se puede cancelar.
     pub fn open(path: &Path, options: &OpenOptions, cancel: &AtomicBool) -> Result<Archive, ArchiveError> {
         let format = detect_format(path)?;
-        let file_size = std::fs::metadata(path)?.len();
+        let parts = numbered_parts(path).unwrap_or_else(|| vec![path.to_path_buf()]);
+        let file_size = volumes::total_size(&parts)?;
         let password = options.password.clone().filter(|p| !p.is_empty());
+        let joined = if parts.len() > 1 && matches!(format, Format::SevenZ | Format::Rar4 | Format::Rar5) {
+            Some(volumes::Joined::create(&parts, cancel)?)
+        } else {
+            None
+        };
         let (raw, handle) = if format.is_tar() {
             let mut raw = Vec::new();
             let job = backend::tarc::Walk { cancel, max_entries: options.limits.max_entries, drain_tail: false, describe: Some(&mut raw), visitor: None };
-            backend::tarc::walk(path, format, job)?;
+            backend::tarc::walk(&parts, format, job)?;
             (raw, None)
         } else {
-            let handle = backend::rarc::open(path, password.as_deref())?;
+            let source = joined.as_ref().map_or(path, |j| j.path());
+            let handle = backend::rarc::open(source, password.as_deref(), options.limits.max_memory_bytes)?;
             (backend::rarc::raw_entries(&handle), Some(handle))
         };
         let index = Index::build(&raw, &options.limits)?;
-        Ok(Archive { path: path.to_path_buf(), format, file_size, limits: options.limits.clone(), password, index, handle })
+        Ok(Archive { path: path.to_path_buf(), parts, joined, format, file_size, limits: options.limits.clone(), password, index, handle })
+    }
+
+    /// Si se puede editar: ZIP, 7z o TAR de un solo fichero.
+    pub fn is_writable(&self) -> bool {
+        self.format.writable_as().is_some() && self.parts.len() == 1 && !self.handle.as_ref().is_some_and(|h| h.is_volume())
+    }
+
+    /// Volúmenes del comprimido (uno si no está partido).
+    pub fn parts(&self) -> &[PathBuf] {
+        &self.parts
+    }
+
+    /// Contraseña con la que se abrió.
+    pub fn password(&self) -> Option<&str> {
+        self.password.as_deref()
     }
 
     pub fn path(&self) -> &Path {
@@ -373,18 +460,19 @@ impl Archive {
     /// Recorre el comprimido entregando los datos al visitante. Las posiciones del índice
     /// solo valen para el fichero que se abrió: si cambió de tamaño hay que volver a abrirlo.
     pub(crate) fn walk(&self, password: Option<&str>, cancel: &AtomicBool, drain_tail: bool, visitor: &mut dyn backend::Visitor) -> Result<(), ArchiveError> {
-        if std::fs::metadata(&self.path)?.len() != self.file_size {
+        if volumes::total_size(&self.parts)? != self.file_size {
             return Err(ArchiveError::Changed);
         }
         let Some(handle) = &self.handle else {
             let job = backend::tarc::Walk { cancel, max_entries: u64::MAX, drain_tail, describe: None, visitor: Some(visitor) };
-            return backend::tarc::walk(&self.path, self.format, job);
+            return backend::tarc::walk(&self.parts, self.format, job);
         };
         let password = password.filter(|p| !p.is_empty());
         if password.is_none() || password == self.password.as_deref() {
             return backend::rarc::walk(handle, visitor);
         }
-        let other = backend::rarc::open(&self.path, password)?;
+        let source = self.joined.as_ref().map_or(self.path.as_path(), |j| j.path());
+        let other = backend::rarc::open(source, password, self.limits.max_memory_bytes)?;
         if other.entries().len() != handle.entries().len() {
             return Err(ArchiveError::Corrupt);
         }

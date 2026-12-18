@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -60,7 +60,7 @@ impl<R: Seek> Seek for Guarded<'_, R> {
     }
 }
 
-pub(crate) fn decoder<'a>(file: File, format: Format) -> std::io::Result<Box<dyn Read + 'a>> {
+pub(crate) fn decoder<'a>(file: impl Read + 'a, format: Format) -> std::io::Result<Box<dyn Read + 'a>> {
     let reader = BufReader::with_capacity(CHUNK, file);
     Ok(match format {
         Format::TarGz => Box::new(flate2::bufread::MultiGzDecoder::new(reader)),
@@ -80,11 +80,21 @@ pub(crate) struct Walk<'a> {
     pub visitor: Option<&'a mut dyn Visitor>,
 }
 
-pub(crate) fn walk(path: &Path, format: Format, mut job: Walk<'_>) -> Result<(), ArchiveError> {
+/// `parts` son los volúmenes en orden; casi siempre uno solo.
+pub(crate) fn walk(parts: &[PathBuf], format: Format, mut job: Walk<'_>) -> Result<(), ArchiveError> {
     let shared = Rc::new(Shared { budget: Cell::new(METADATA_BUDGET), trip: Cell::new(None) });
-    let file = File::open(path)?;
     let cancel = job.cancel;
-    let result = if format == Format::Tar {
+    let result = if parts.len() > 1 {
+        let joined = crate::volumes::Concat::open(parts)?;
+        let guarded = Guarded { inner: decoder(joined, format)?, shared: shared.clone(), cancel };
+        let mut archive = tar::Archive::new(guarded);
+        let done = match archive.entries() {
+            Ok(entries) => run(entries, false, &shared, &mut job),
+            Err(e) => Err(Failure::Io(e)),
+        };
+        finish(done, archive, &shared, &job)
+    } else if format == Format::Tar {
+        let file = File::open(&parts[0])?;
         let guarded = Guarded { inner: BufReader::with_capacity(CHUNK, file), shared: shared.clone(), cancel };
         let mut archive = tar::Archive::new(guarded);
         let done = match archive.entries_with_seek() {
@@ -93,6 +103,7 @@ pub(crate) fn walk(path: &Path, format: Format, mut job: Walk<'_>) -> Result<(),
         };
         finish(done, archive, &shared, &job)
     } else {
+        let file = File::open(&parts[0])?;
         let guarded = Guarded { inner: decoder(file, format)?, shared: shared.clone(), cancel };
         let mut archive = tar::Archive::new(guarded);
         let done = match archive.entries() {

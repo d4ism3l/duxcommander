@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Copy, File, Folder, FolderInput, Package, PackageOpen, Pause, Play, Redo2, Trash2, Undo2, X, FastForward } from "lucide-react";
+import { AlertTriangle, Copy, FileCheck2, File, Folder, FolderInput, Package, PackageOpen, Pause, Play, Redo2, Trash2, Undo2, X, FastForward } from "lucide-react";
 
 import { errorText } from "../errors";
 import { baseName, formatDate, formatDuration, formatSize, safeName } from "../format";
@@ -12,7 +12,7 @@ import type { QueueProbe } from "../features/queue/api";
 import { dialogTarget, enqueue, probe } from "../features/queue/store";
 
 const POLICIES: ConflictPolicy[] = ["ask", "skip", "overwrite", "overwrite_older", "keep_both"];
-const ICONS = { copy: Copy, move: FolderInput, delete: Trash2, pack: Package, unpack: PackageOpen, undo: Undo2, redo: Redo2, resume: Play };
+const ICONS = { copy: Copy, move: FolderInput, delete: Trash2, pack: Package, unpack: PackageOpen, test: FileCheck2, undo: Undo2, redo: Redo2, resume: Play };
 
 /** Botón al que pasa el foco con las flechas izquierda y derecha, dando la vuelta. */
 export function arrowTarget(count: number, current: number, key: string): number | null {
@@ -281,7 +281,7 @@ function JobRow({ job }: { job: JobView }) {
             <FastForward size={15} aria-hidden />
           </button>
         )}
-        {!finished && job.backendId != null && job.kind !== "pack" && job.kind !== "unpack" && !p.ask && p.phase !== "queued" && (
+        {!finished && job.backendId != null && job.kind !== "pack" && job.kind !== "unpack" && job.kind !== "test" && !p.ask && p.phase !== "queued" && (
           <button className="btn ghost" aria-label={t(job.paused ? "ops.resume" : "ops.pause")} title={t(job.paused ? "ops.resume" : "ops.pause")} onClick={() => controlJob(job.key, job.paused ? "resume" : "pause")}>
             {job.paused ? <Play size={15} aria-hidden /> : <Pause size={15} aria-hidden />}
           </button>

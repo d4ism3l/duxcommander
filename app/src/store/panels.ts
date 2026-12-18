@@ -468,7 +468,7 @@ export async function openRow(side: Side, row: number): Promise<OpenResult> {
     await navigate(side, tab.key, { fromId: tab.listing.id, fromIndex: index });
     return "navigated";
   }
-  if (tab.listing.archive || tab.listing.remote) return "view";
+  if (tab.listing.remote || (tab.listing.archive && entry.cat !== "archive")) return "view";
   if (entry.cat === "archive") {
     try {
       if (await navigate(side, tab.key, { fromId: tab.listing.id, fromIndex: index }, { quiet: true })) return "navigated";

@@ -1,0 +1,29 @@
+[package]
+name = "dux-archive-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+dux-archive = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "abrir_y_extraer"
+path = "fuzz_targets/abrir_y_extraer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rutas_internas"
+path = "fuzz_targets/rutas_internas.rs"
+test = false
+doc = false
+bench = false

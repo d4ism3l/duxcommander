@@ -35,6 +35,7 @@ mod view;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -113,13 +114,10 @@ async fn dux_list_open(
             return Ok(info);
         }
         let archives = app.state::<archive::Archives>();
-        if let (Some(password), Some((file, _))) = (password.filter(|p| !p.is_empty()), archive::split_virtual(&dir)) {
-            archives.remember_password(&file, password);
-        }
         let mut info = match listing::open(&listings, &dir, options) {
             Ok(info) => info,
             Err(e @ (dux_vfs::VfsError::NotADirectory | dux_vfs::VfsError::NotFound)) => {
-                listing::open_archive(&listings, &archives, &dir, options).map_err(|code| if code == "not_found" { e.code() } else { code })?
+                listing::open_archive(&listings, &archives, &dir, options, password.as_deref()).map_err(|code| if code == "not_found" { e.code() } else { code })?
             }
             Err(e) => return Err(e.code()),
         };
@@ -699,10 +697,12 @@ fn dux_remote_disconnect(remotes: State<'_, Arc<remote::Remotes>>, authority: St
 async fn dux_make_dir(app: AppHandle, id: u64, name: String) -> Result<String, String> {
     blocking(move || {
         let listing = app.state::<Listings>().get(id)?;
-        if listing.archive.is_some() {
-            return Err("read_only_archive".to_owned());
-        }
         dux_core::names::validate_component(&name).map_err(|e| format!("invalid_name:{}", e.code()))?;
+        if let Some(inside) = &listing.archive {
+            let change = dux_archive::Change::MakeDir(archive::join_inner(&inside.inner, &name));
+            app.state::<archive::Archives>().edit(&inside.archive, change, &AtomicBool::new(false), &mut |_| {}).map_err(|e| archive_error(&e))?;
+            return Ok(name);
+        }
         if let Some(r) = &listing.remote {
             r.conn.vfs.make_dir(&r.inner, &name).map_err(|e| e.code())?;
             return Ok(name);
@@ -738,43 +738,132 @@ async fn dux_ops_start(
         if source.remote.is_some() || typed_remote.is_some() || dest_listing.as_ref().is_some_and(|d| d.remote.is_some() && dest_path.as_deref().is_none_or(str::is_empty)) {
             return start_remote_job(&app, kind, &source, &indices, dest_listing.as_deref(), dest_path.as_deref(), conflict, on_progress);
         }
-        let dest_dir = match (dest_path, dest_id) {
-            (Some(p), _) if !p.is_empty() => Some(PathBuf::from(p)),
-            (_, Some(d)) => {
-                let dest = listings.get(d)?;
-                if dest.archive.is_some() {
-                    return Err("read_only_archive".to_owned());
-                }
+        let typed = dest_path.filter(|p| !p.is_empty()).map(PathBuf::from);
+        let dest_archive = match (&typed, &dest_listing) {
+            (Some(p), _) if !p.is_dir() && archive::split_virtual(p).is_some() => Some(app.state::<archive::Archives>().resolve(p, None)?),
+            (None, Some(d)) => d.archive.as_ref().map(|a| (a.archive.clone(), a.inner.clone())),
+            _ => None,
+        };
+        let dest_dir = match (typed, &dest_listing) {
+            _ if dest_archive.is_some() => None,
+            (Some(p), _) => Some(p),
+            (None, Some(dest)) => {
                 dest.require_local()?;
                 Some(dest.dir.clone())
             }
             _ => None,
         };
-        if let Some(inside) = &source.archive {
-            if !matches!(kind, ops::OpKind::Copy) {
-                return Err("read_only_archive".to_owned());
-            }
-            let dest = dest_dir.filter(|d| d.is_dir()).ok_or("not_a_directory")?;
-            let selection: Vec<String> = indices
-                .iter()
-                .filter_map(|&i| source.entries.get(i as usize))
-                .map(|e| archive::join_inner(&inside.inner, &e.display))
-                .collect();
-            if selection.is_empty() {
-                return Err("nothing_selected".to_owned());
-            }
-            let shared = inside.archive.clone();
-            let options = archive::extract_options(ops::archive_conflict(conflict), app.state::<archive::Archives>().password(&inside.file));
+        if source.archive.is_some() || dest_archive.is_some() {
+            let work = archive_transfer(&app, kind, &source, &indices, dest_dir, dest_archive, conflict)?;
             app.state::<Arc<ops::Jobs>>().set_limit(job_options(&app).max_jobs);
-            return Ok(app.state::<Arc<ops::Jobs>>().start_archive(on_progress, move |cancel, report| {
-                let refs: Vec<&str> = selection.iter().map(String::as_str).collect();
-                shared.lock().unwrap().extract(&refs, &dest, &options, cancel, report)
-            }));
+            return Ok(app.state::<Arc<ops::Jobs>>().start_archive(on_progress, work));
         }
         let job = ops::build_job(kind, &source, &indices, dest_dir, conflict, to_trash)?;
         Ok(app.state::<Arc<ops::Jobs>>().start_work(ops::Work::Run(job), job_options(&app), on_progress))
     })
     .await
+}
+
+/// Código para la interfaz de un fallo de comprimido: lo que no se puede editar (RAR,
+/// volúmenes, comprimido interior) se presenta como de solo lectura.
+fn archive_error(error: &dux_archive::ArchiveError) -> String {
+    match error {
+        dux_archive::ArchiveError::UnsupportedFeature => "read_only_archive".to_owned(),
+        other => other.code(),
+    }
+}
+
+type ArchiveWork = Box<dyn FnOnce(&AtomicBool, &mut dyn FnMut(&dux_archive::Progress)) -> Result<dux_archive::Outcome, dux_archive::ArchiveError> + Send>;
+
+/// Copiar, mover o borrar cuando el origen o el destino está dentro de un comprimido. Mover
+/// solo borra el origen si la copia terminó sin errores ni omisiones.
+fn archive_transfer(
+    app: &AppHandle,
+    kind: ops::OpKind,
+    source: &listing::Listing,
+    indices: &[u32],
+    dest_dir: Option<PathBuf>,
+    dest_archive: Option<(archive::Shared, String)>,
+    conflict: ops::ConflictDto,
+) -> Result<ArchiveWork, String> {
+    let app = app.clone();
+    let conflict = ops::archive_conflict(conflict);
+    if let Some((target, _)) = &dest_archive
+        && !target.writable()
+    {
+        return Err("read_only_archive".to_owned());
+    }
+    if let Some(inside) = &source.archive {
+        let selection: Vec<String> = indices.iter().filter_map(|&i| source.entries.get(i as usize)).map(|e| archive::join_inner(&inside.inner, &e.display)).collect();
+        if selection.is_empty() {
+            return Err("nothing_selected".to_owned());
+        }
+        let from = inside.archive.clone();
+        if !matches!(kind, ops::OpKind::Copy) && !from.writable() {
+            return Err("read_only_archive".to_owned());
+        }
+        if matches!(kind, ops::OpKind::Delete) {
+            return Ok(Box::new(move |cancel, report| app.state::<archive::Archives>().edit(&from, dux_archive::Change::Delete(selection), cancel, report)));
+        }
+        let staging = match &dest_archive {
+            Some(_) => Some(dirs::cache_dir(&app)?.join("transfer").join(format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)))),
+            None => None,
+        };
+        let dest = match (&staging, dest_dir) {
+            (Some(dir), _) => dir.clone(),
+            (None, Some(dir)) if dir.is_dir() => dir,
+            _ => return Err("not_a_directory".to_owned()),
+        };
+        let password = app.state::<archive::Archives>().password(&inside.file);
+        return Ok(Box::new(move |cancel, report| {
+            let archives = app.state::<archive::Archives>();
+            let result = (|| {
+                let mut outcome = archives.extract(&from, selection.clone(), dest.clone(), archive::extract_options(conflict, password), cancel, report)?;
+                if let Some((target, inner)) = &dest_archive {
+                    let mut sources: Vec<PathBuf> = std::fs::read_dir(&dest)?.filter_map(Result::ok).map(|e| e.path()).collect();
+                    sources.sort();
+                    let extracted = outcome;
+                    outcome = archives.edit(target, dux_archive::Change::Add { sources, dir: inner.clone(), conflict }, cancel, report)?;
+                    outcome.skipped += extracted.skipped;
+                    outcome.errors.splice(0..0, extracted.errors);
+                }
+                if matches!(kind, ops::OpKind::Move) && outcome.errors.is_empty() && outcome.skipped == 0 {
+                    let removed = archives.edit(&from, dux_archive::Change::Delete(selection), cancel, report)?;
+                    outcome.errors.extend(removed.errors);
+                }
+                Ok(outcome)
+            })();
+            if let Some(dir) = &staging {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            result
+        }));
+    }
+    let (target, inner) = dest_archive.ok_or("not_a_directory")?;
+    if matches!(kind, ops::OpKind::Delete) {
+        return Err("read_only_archive".to_owned());
+    }
+    source.require_local()?;
+    let sources: Vec<PathBuf> = indices.iter().map(|&i| listing::child_path(source, i as usize).map(|(p, _)| p)).collect::<Result<_, _>>()?;
+    if sources.is_empty() {
+        return Err("nothing_selected".to_owned());
+    }
+    if sources.iter().any(|s| target.file.starts_with(s) || *s == target.file) {
+        return Err("into_itself".to_owned());
+    }
+    Ok(Box::new(move |cancel, report| {
+        let archives = app.state::<archive::Archives>();
+        let mut outcome = archives.edit(&target, dux_archive::Change::Add { sources: sources.clone(), dir: inner, conflict }, cancel, report)?;
+        if matches!(kind, ops::OpKind::Move) && outcome.errors.is_empty() && outcome.skipped == 0 {
+            for path in &sources {
+                let removed = if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+                if let Err(e) = removed {
+                    outcome.errors.push(dux_archive::ItemError { path: path.to_string_lossy().into_owned(), code: dux_archive::ArchiveError::from(e).code() });
+                }
+            }
+        }
+        Ok(outcome)
+    }))
 }
 
 /// Copiar, mover o borrar cuando el origen o el destino es un servidor.
@@ -1130,8 +1219,11 @@ async fn dux_rename(app: AppHandle, id: u64, index: usize, name: String) -> Resu
     blocking(move || {
         dux_core::names::validate_component(&name).map_err(|e| format!("invalid_name:{}", e.code()))?;
         let listing = app.state::<Listings>().get(id)?;
-        if listing.archive.is_some() {
-            return Err("read_only_archive".to_owned());
+        if let Some(inside) = &listing.archive {
+            let entry = listing.entries.get(index).ok_or("index_out_of_range")?;
+            let change = dux_archive::Change::Rename { from: archive::join_inner(&inside.inner, &entry.display), to: name.clone() };
+            app.state::<archive::Archives>().edit(&inside.archive, change, &AtomicBool::new(false), &mut |_| {}).map_err(|e| archive_error(&e))?;
+            return Ok(name);
         }
         if let Some(r) = &listing.remote {
             let (from, _) = listing::remote_child(&listing, index)?;
@@ -1234,16 +1326,7 @@ async fn dux_view_open(app: AppHandle, id: u64, index: usize, encoding: Option<S
         std::fs::create_dir_all(&dir).map_err(|e| e.kind().to_string())?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let temp = dir.join(format!("{stamp}.tmp"));
-        let password = app.state::<archive::Archives>().password(&inside.file);
-        let written = (|| {
-            let mut out = std::fs::File::options().write(true).create_new(true).open(&temp).map_err(|e| e.kind().to_string())?;
-            inside
-                .archive
-                .lock()
-                .unwrap()
-                .extract_to_writer(&archive::join_inner(&inside.inner, &entry.display), &mut out, password.as_deref(), &std::sync::atomic::AtomicBool::new(false))
-                .map_err(|e| e.code())
-        })();
+        let written = app.state::<archive::Archives>().extract_one(&inside.archive, &archive::join_inner(&inside.inner, &entry.display), &temp).map_err(|e| e.code());
         if let Err(code) = written {
             let _ = std::fs::remove_file(&temp);
             return Err(code);
@@ -1345,6 +1428,7 @@ async fn dux_archive_create(
     format: String,
     password: Option<String>,
     level: Option<u32>,
+    volume_mib: Option<u64>,
     on_progress: tauri::ipc::Channel<ops::ProgressDto>,
 ) -> Result<u64, String> {
     blocking(move || {
@@ -1360,7 +1444,7 @@ async fn dux_archive_create(
         if sources.is_empty() {
             return Err("nothing_selected".to_owned());
         }
-        let options = archive::create_options(&format, password, level)?;
+        let options = archive::create_options(&format, password, level, volume_mib)?;
         let target = dest.dir.join(&name);
         app.state::<Arc<ops::Jobs>>().set_limit(job_options(&app).max_jobs);
         Ok(app.state::<Arc<ops::Jobs>>().start_archive(on_progress, move |cancel, report| dux_archive::create(&sources, &target, &options, cancel, report)))
@@ -1391,10 +1475,7 @@ async fn dux_archive_extract_all(
         dest.require_local()?;
         let (file, _) = listing::child_path(&source, index)?;
         let archives = app.state::<archive::Archives>();
-        if let Some(password) = password.filter(|p| !p.is_empty()) {
-            archives.remember_password(&file, password);
-        }
-        let shared = archives.open(&file)?;
+        let shared = archives.resolve(&file, password.as_deref())?.0;
         let mut target = dest.dir.clone();
         if let Some(sub) = subfolder.filter(|s| !s.is_empty()) {
             dux_core::names::validate_component(&sub).map_err(|e| format!("invalid_name:{}", e.code()))?;
@@ -1403,9 +1484,37 @@ async fn dux_archive_extract_all(
                 std::fs::create_dir(&target).map_err(|e| e.kind().to_string())?;
             }
         }
-        let options = archive::extract_options(ops::archive_conflict(conflict), archives.password(&file));
+        let options = archive::extract_options(ops::archive_conflict(conflict), archives.password(&shared.file));
         app.state::<Arc<ops::Jobs>>().set_limit(job_options(&app).max_jobs);
-        Ok(app.state::<Arc<ops::Jobs>>().start_archive(on_progress, move |cancel, report| shared.lock().unwrap().extract(&[""], &target, &options, cancel, report)))
+        let worker = app.clone();
+        Ok(app.state::<Arc<ops::Jobs>>().start_archive(on_progress, move |cancel, report| worker.state::<archive::Archives>().extract(&shared, vec![String::new()], target, options, cancel, report)))
+    })
+    .await
+}
+
+/// Comprueba la integridad del comprimido de la entrada `index` del listado `id`, sin escribir
+/// nada. El resultado (ficheros y bytes comprobados) llega como el de una extracción.
+#[tauri::command]
+async fn dux_archive_test(app: AppHandle, id: u64, index: usize, password: Option<String>, on_progress: tauri::ipc::Channel<ops::ProgressDto>) -> Result<u64, String> {
+    blocking(move || {
+        let source = app.state::<Listings>().get(id)?;
+        let archives = app.state::<archive::Archives>();
+        let path = match &source.archive {
+            Some(_) => source.dir.join(&source.entries.get(index).ok_or("index_out_of_range")?.display),
+            None => {
+                source.require_local()?;
+                listing::child_path(&source, index)?.0
+            }
+        };
+        let (shared, rest) = archives.resolve(&path, password.as_deref())?;
+        if !rest.is_empty() {
+            return Err("unsupported_format".to_owned());
+        }
+        let worker = app.clone();
+        Ok(app.state::<Arc<ops::Jobs>>().start_archive(on_progress, move |cancel, report| {
+            let tested = worker.state::<archive::Archives>().test(&shared.file, cancel, report)?;
+            Ok(dux_archive::Outcome { files: tested.files, bytes: tested.bytes, ..dux_archive::Outcome::default() })
+        }))
     })
     .await
 }
@@ -1531,6 +1640,12 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            if let Ok(exe) = std::env::current_exe() {
+                dux_sandbox::use_program(exe);
+            }
+            if let Ok(cache) = dirs::cache_dir(app.handle()) {
+                app.state::<archive::Archives>().set_nested_dir(cache.join("nested"));
+            }
             let thumb_cache = match dirs::portable_root() {
                 Some(_) => dirs::cache_dir(app.handle()).ok().map(|d| d.join("thumbnails")),
                 None => Some(thumbs::shared_cache_root(&roots::home_dir())),
@@ -1631,6 +1746,7 @@ pub fn run() {
             dux_view_close,
             dux_archive_create,
             dux_archive_extract_all,
+            dux_archive_test,
             dux_roots,
             dux_tree_children,
             dux_entry_edit,
@@ -1715,7 +1831,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, event| match event {
-            tauri::RunEvent::Exit => app.state::<Arc<term::Terms>>().close_all(),
+            tauri::RunEvent::Exit => {
+                app.state::<Arc<term::Terms>>().close_all();
+                app.state::<archive::Archives>().clear_nested();
+            }
             tauri::RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { api, .. }, .. } => {
                 if label == "main" && startup::close_to_tray(app) {
                     api.prevent_close();

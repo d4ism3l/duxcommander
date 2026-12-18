@@ -99,7 +99,7 @@ export function QuickMenu({ side, tab, at, onClose }: { side: Side; tab: Tab; at
             <span className="quick-check"><Copy size={13} aria-hidden /></span>
             <span className="quick-label">{t("cmd.dux.clip.copyDir")}</span>
           </button>
-          <button role="menuitem" className="menu-item quick-item" disabled={!tab.listing || tab.listing.archive} onClick={() => { onClose(); void pasteFiles(side); }}>
+          <button role="menuitem" className="menu-item quick-item" disabled={!tab.listing || (tab.listing.archive && !tab.listing.archive_writable)} onClick={() => { onClose(); void pasteFiles(side); }}>
             <span className="quick-check"><ClipboardPaste size={13} aria-hidden /></span>
             <span className="quick-label">{t("cmd.dux.clip.paste")}</span>
           </button>

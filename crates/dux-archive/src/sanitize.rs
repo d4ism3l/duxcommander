@@ -100,3 +100,9 @@ pub(crate) fn link_target_is_safe(target: &str, depth: usize) -> bool {
     }
     true
 }
+
+/// Si una ruta interna ya normalizada (con `/`, sin barra inicial ni final) es segura: la
+/// comprueba quien recibe rutas de otro proceso antes de fiarse de ellas. `""` es la raíz.
+pub fn is_safe_inner(inner: &str) -> bool {
+    inner.is_empty() || (!inner.ends_with('/') && !inner.contains('\\') && split_path(inner, usize::MAX).is_ok_and(|parts| parts.join("/") == inner))
+}

@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use dux_archive::{Archive, OpenOptions};
 use dux_search::{Age, AgeUnit, ArchiveItem, ArchiveLister, ContentQuery, DupOptions, DupPhase, Event, KindFilter, NameIndex, NameMask, NamePattern, Query};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -71,11 +70,15 @@ impl ArchiveLister for DiskArchives {
     }
 
     fn list(&self, path: &std::path::Path, cancel: &AtomicBool) -> Result<Vec<ArchiveItem>, String> {
-        let options = OpenOptions { password: self.passwords.get(path).cloned(), ..OpenOptions::default() };
-        let archive = Archive::open(path, &options, cancel).map_err(|e| e.code())?;
-        Ok(archive
-            .entries()
-            .map(|e| ArchiveItem { path: e.path.clone(), is_dir: e.is_dir, size: e.size, modified_ms: e.mtime_ms })
+        let request = dux_sandbox::Request::Index { path: path.to_path_buf(), password: self.passwords.get(path).cloned() };
+        let dux_sandbox::Reply::Index(listing) = dux_sandbox::call(&request, cancel, &mut |_| {}).map_err(|e| e.code())? else {
+            return Err(dux_archive::ArchiveError::Crashed.code());
+        };
+        Ok(listing
+            .entries
+            .into_iter()
+            .filter(|e| dux_archive::is_safe_inner(&e.path))
+            .map(|e| ArchiveItem { path: e.path, is_dir: e.is_dir, size: e.size, modified_ms: e.mtime_ms })
             .collect())
     }
 }
@@ -485,7 +488,7 @@ mod tests {
         std::fs::write(src.join("docs/leeme.md"), "hola").unwrap();
         std::fs::write(src.join("main.rs"), "fn main() {}").unwrap();
         let zip = tmp.path().join("copia.ZIP");
-        dux_archive::create(std::slice::from_ref(&src), &zip, &crate::archive::create_options("zip", None, None).unwrap(), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        dux_archive::create(std::slice::from_ref(&src), &zip, &crate::archive::create_options("zip", None, None, None).unwrap(), &AtomicBool::new(false), &mut |_| {}).unwrap();
         std::fs::write(tmp.path().join("falso.zip"), "no soy un zip").unwrap();
 
         let query = build_query(QueryDto { name: "*.md".into(), ..dto(&tmp.path().to_string_lossy()) }).unwrap();

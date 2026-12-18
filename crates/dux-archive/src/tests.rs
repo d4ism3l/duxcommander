@@ -1133,3 +1133,241 @@ fn las_fechas_dos_se_convierten_a_milisegundos() {
     assert_eq!(crate::time::civil_from_secs(0), (1970, 1, 1, 0, 0, 0));
     assert_eq!(crate::time::civil_from_secs(951_782_400), (2000, 2, 29, 0, 0, 0));
 }
+
+// ---------------------------------------------------------------- edición
+
+fn edited(path: &Path, change: Change, password: Option<&str>) -> Result<Outcome, ArchiveError> {
+    let options = OpenOptions { password: password.map(str::to_owned), ..OpenOptions::default() };
+    edit(path, &change, &options, &idle(), &mut |_| {})
+}
+
+fn listed(path: &Path, password: Option<&str>) -> BTreeSet<String> {
+    let options = OpenOptions { password: password.map(str::to_owned), ..OpenOptions::default() };
+    let archive = Archive::open(path, &options, &idle()).unwrap();
+    archive.entries().map(|e| if e.is_dir { format!("{}/", e.path) } else { e.path.clone() }).collect()
+}
+
+fn writable_formats() -> [(CreateFormat, &'static str); 4] {
+    [(CreateFormat::Zip, "a.zip"), (CreateFormat::SevenZ, "a.7z"), (CreateFormat::TarGz, "a.tar.gz"), (CreateFormat::Tar, "a.tar")]
+}
+
+#[test]
+fn se_anaden_ficheros_y_carpetas_dentro_de_zip_7z_y_tar() {
+    for (format, name) in writable_formats() {
+        let tmp = TempDir::new().unwrap();
+        let src = sample(tmp.path());
+        let archive = tmp.path().join(name);
+        pack(&src, &archive, &CreateOptions::new(format));
+        let extra = tmp.path().join("extra");
+        fs::create_dir_all(extra.join("dentro")).unwrap();
+        fs::write(extra.join("dentro/nuevo.txt"), "nuevo").unwrap();
+        let suelto = put(tmp.path(), "suelto.txt", b"suelto");
+        let outcome = edited(&archive, Change::Add { sources: vec![extra, suelto], dir: "src/docs".into(), conflict: Conflict::Skip }, None).unwrap();
+        assert_eq!((outcome.files, outcome.dirs), (2, 2), "{name}");
+        let all = listed(&archive, None);
+        assert!(all.contains("src/docs/extra/dentro/nuevo.txt") && all.contains("src/docs/suelto.txt") && all.contains("src/hola.txt"), "{name}: {all:?}");
+        let out = tmp.path().join("out");
+        extract_all(&open(&archive), &out, &ExtractOptions::default()).unwrap();
+        assert_eq!(fs::read_to_string(out.join("src/docs/extra/dentro/nuevo.txt")).unwrap(), "nuevo");
+        assert_eq!(fs::read(out.join("src/docs/repetido.txt")).unwrap(), repeated());
+        assert!(!fs::read_dir(tmp.path()).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains("duxedit")), "{name}: sin carpeta de trabajo");
+    }
+}
+
+#[test]
+fn se_borran_renombran_y_crean_carpetas_dentro_del_comprimido() {
+    for (format, name) in writable_formats() {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join(name);
+        pack(&sample(tmp.path()), &archive, &CreateOptions::new(format));
+        edited(&archive, Change::Delete(vec!["src/docs".into()]), None).unwrap();
+        edited(&archive, Change::Rename { from: "src/hola.txt".into(), to: "adios.txt".into() }, None).unwrap();
+        edited(&archive, Change::MakeDir("src/nueva".into()), None).unwrap();
+        assert_eq!(listed(&archive, None), set(&["src/", "src/adios.txt", "src/nueva/", "src/vacia/"]), "{name}");
+        assert_eq!(edited(&archive, Change::MakeDir("src/nueva".into()), None), Err(ArchiveError::AlreadyExists));
+        assert_eq!(edited(&archive, Change::Rename { from: "src/adios.txt".into(), to: "../fuera".into() }, None), Err(ArchiveError::Io("invalid_name".into())));
+        assert_eq!(edited(&archive, Change::Rename { from: "no/esta".into(), to: "x".into() }, None), Err(ArchiveError::NotInArchive));
+        let outcome = edited(&archive, Change::Delete(vec!["no-esta".into()]), None).unwrap();
+        assert_eq!(codes(&outcome), ["not_in_archive"]);
+    }
+}
+
+#[test]
+fn una_ruta_interna_que_escapa_no_se_acepta_al_editar() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("a.zip");
+    pack(&sample(tmp.path()), &archive, &CreateOptions::new(CreateFormat::Zip));
+    let fuera = put(tmp.path(), "victima.txt", b"no tocar");
+    assert_eq!(edited(&archive, Change::Delete(vec!["../victima.txt".into()]), None), Err(ArchiveError::NotInArchive));
+    assert_eq!(edited(&archive, Change::Add { sources: vec![fuera.clone()], dir: "../..".into(), conflict: Conflict::Skip }, None), Err(ArchiveError::NotInArchive));
+    assert_eq!(fs::read(&fuera).unwrap(), b"no tocar");
+}
+
+#[test]
+fn los_conflictos_al_anadir_respetan_la_politica() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("a.zip");
+    pack(&sample(tmp.path()), &archive, &CreateOptions::new(CreateFormat::Zip));
+    let otra = tmp.path().join("otra");
+    fs::create_dir(&otra).unwrap();
+    let hola = put(&otra, "hola.txt", b"otro contenido");
+    let skip = edited(&archive, Change::Add { sources: vec![hola.clone()], dir: "src".into(), conflict: Conflict::Skip }, None).unwrap();
+    assert_eq!(skip.skipped, 1);
+    edited(&archive, Change::Add { sources: vec![hola.clone()], dir: "src".into(), conflict: Conflict::KeepBoth }, None).unwrap();
+    assert!(listed(&archive, None).contains("src/hola (2).txt"));
+    edited(&archive, Change::Add { sources: vec![hola], dir: "src".into(), conflict: Conflict::Overwrite }, None).unwrap();
+    let mut out = Vec::new();
+    open(&archive).extract_to_writer("src/hola.txt", &mut out, None, &idle()).unwrap();
+    assert_eq!(out, b"otro contenido");
+}
+
+#[test]
+fn un_comprimido_cifrado_se_edita_con_su_contrasena_y_sigue_cifrado() {
+    for (format, name) in [(CreateFormat::Zip, "c.zip"), (CreateFormat::SevenZ, "c.7z")] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join(name);
+        let options = CreateOptions { password: Some("clave".into()), ..CreateOptions::new(format) };
+        pack(&sample(tmp.path()), &archive, &options);
+        assert_eq!(edited(&archive, Change::MakeDir("src/x".into()), None), Err(ArchiveError::NeedPassword), "{name}");
+        edited(&archive, Change::MakeDir("src/x".into()), Some("clave")).unwrap();
+        let reopened = Archive::open(&archive, &OpenOptions { password: Some("clave".into()), ..OpenOptions::default() }, &idle()).unwrap();
+        assert!(reopened.is_encrypted(), "{name}");
+        assert!(listed(&archive, Some("clave")).contains("src/x/"));
+        let mut out = Vec::new();
+        assert!(reopened.extract_to_writer("src/hola.txt", &mut out, Some("otra"), &idle()).is_err());
+    }
+}
+
+#[test]
+fn rar_y_los_volumenes_no_se_editan() {
+    let tmp = TempDir::new().unwrap();
+    let rar = put(tmp.path(), "a.rar", RAR5);
+    assert!(!open(&rar).is_writable());
+    assert_eq!(edited(&rar, Change::MakeDir("x".into()), None), Err(ArchiveError::UnsupportedFeature));
+    let zip = tmp.path().join("v.zip");
+    pack(&sample(tmp.path()), &zip, &CreateOptions { volume_size: Some(1000), ..CreateOptions::new(CreateFormat::Zip) });
+    let first = tmp.path().join("v.zip.001");
+    assert!(!open(&first).is_writable());
+}
+
+// ---------------------------------------------------------------- volúmenes
+
+#[test]
+fn se_crean_volumenes_y_se_leen_como_un_solo_comprimido() {
+    for (format, name) in writable_formats() {
+        let tmp = TempDir::new().unwrap();
+        let src = sample(tmp.path());
+        fs::write(src.join("grande.bin"), (0..40_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        let dest = tmp.path().join(name);
+        let options = CreateOptions { volume_size: Some(50_000), ..CreateOptions::new(format) };
+        pack(&src, &dest, &options);
+        assert!(!dest.exists(), "{name}: el original se sustituye por los volúmenes");
+        let parts = numbered_parts(&tmp.path().join(format!("{name}.002"))).unwrap();
+        assert!(parts.len() >= 3, "{name}: {parts:?}");
+        assert!(parts.iter().take(parts.len() - 1).all(|p| fs::metadata(p).unwrap().len() == 50_000));
+        let archive = open(&parts[0]);
+        assert_eq!(archive.parts().len(), parts.len());
+        let out = tmp.path().join("out");
+        extract_all(&archive, &out, &ExtractOptions::default()).unwrap();
+        assert_eq!(fs::read(out.join("src/grande.bin")).unwrap(), fs::read(src.join("grande.bin")).unwrap(), "{name}");
+        archive.test(None, &idle(), &mut |_| {}).unwrap();
+        assert_eq!(create(std::slice::from_ref(&src), &dest, &options, &idle(), &mut |_| {}).err(), Some(ArchiveError::AlreadyExists));
+    }
+}
+
+#[test]
+fn un_volumen_que_falta_al_final_deja_el_comprimido_incompleto() {
+    let tmp = TempDir::new().unwrap();
+    let src = sample(tmp.path());
+    fs::write(src.join("grande.bin"), (0..40_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+    let dest = tmp.path().join("a.7z");
+    pack(&src, &dest, &CreateOptions { volume_size: Some(50_000), ..CreateOptions::new(CreateFormat::SevenZ) });
+    let parts = numbered_parts(&tmp.path().join("a.7z.001")).unwrap();
+    fs::remove_file(parts.last().unwrap()).unwrap();
+    assert!(Archive::open(&parts[0], &OpenOptions::default(), &idle()).is_err());
+    assert_eq!(numbered_parts(&tmp.path().join("a.7z")), None);
+    assert_eq!(numbered_parts(&tmp.path().join("nota.2024")), None);
+}
+
+// ---------------------------------------------------------------- memoria y códigos
+
+#[test]
+fn el_presupuesto_de_memoria_se_aplica_y_los_comprimidos_normales_siguen_abriendose() {
+    let tmp = TempDir::new().unwrap();
+    let rar = put(tmp.path(), "a.rar", RAR5_SOLID);
+    let limits = Limits { max_memory_bytes: 64 * 1024 * 1024, ..Limits::default() };
+    let archive = open_with(&rar, limits).unwrap();
+    archive.test(None, &idle(), &mut |_| {}).unwrap();
+    assert_eq!(Limits::default().max_memory_bytes, 1024 * 1024 * 1024);
+}
+
+#[test]
+fn los_codigos_de_error_se_pueden_reconstruir() {
+    let errors = [
+        ArchiveError::NotFound,
+        ArchiveError::NeedPassword,
+        ArchiveError::BadPassword,
+        ArchiveError::LimitExceeded("ratio"),
+        ArchiveError::LimitExceeded("entries"),
+        ArchiveError::Cancelled,
+        ArchiveError::Corrupt,
+        ArchiveError::Crashed,
+        ArchiveError::UnsupportedFeature,
+        ArchiveError::Io("invalid_name".into()),
+    ];
+    for error in errors {
+        assert_eq!(ArchiveError::from_code(&error.code()), error);
+    }
+    assert_eq!(ArchiveError::from_code("limit_exceeded:otro"), ArchiveError::LimitExceeded("total_size"));
+    assert!(is_safe_inner("") && is_safe_inner("a/b.txt"));
+    assert!(!is_safe_inner("../a") && !is_safe_inner("/a") && !is_safe_inner("a//b") && !is_safe_inner("a\\b") && !is_safe_inner("a/"));
+}
+
+// ---------------------------------------------------------------- datos dañados
+
+/// Generador determinista para que un fallo se pueda repetir.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+}
+
+#[test]
+fn comprimidos_danados_al_azar_no_provocan_panico() {
+    let tmp = TempDir::new().unwrap();
+    let src = sample(tmp.path());
+    let mut seeds: Vec<(&str, Vec<u8>)> = vec![("rar", RAR5.to_vec()), ("rar", RAR5_SOLID.to_vec()), ("7z", SEVENZ_SOLID.to_vec()), ("zip", INFOZIP.to_vec()), ("rar", raw_rar4(b"a.txt", b"hola"))];
+    for (format, name) in writable_formats() {
+        let dest = tmp.path().join(name);
+        pack(&src, &dest, &CreateOptions::new(format));
+        seeds.push((name.rsplit_once('.').unwrap().1, fs::read(&dest).unwrap()));
+    }
+    let mut rng = Lcg(0x5eed);
+    let target = tmp.path().join("caso");
+    for round in 0..400 {
+        let (ext, seed) = &seeds[round % seeds.len()];
+        let mut bytes = seed.clone();
+        for _ in 0..1 + rng.next() % 8 {
+            let at = (rng.next() as usize) % bytes.len();
+            match rng.next() % 3 {
+                0 => bytes[at] = rng.next() as u8,
+                1 => bytes.truncate(at.max(1)),
+                _ => bytes[at] ^= 1 << (rng.next() % 8),
+            }
+        }
+        let file = target.with_extension(ext);
+        fs::write(&file, &bytes).unwrap();
+        let out = tmp.path().join(format!("out{round}"));
+        let caught = std::panic::catch_unwind(|| {
+            if let Ok(archive) = Archive::open(&file, &OpenOptions::default(), &idle()) {
+                let _ = archive.test(None, &idle(), &mut |_| {});
+                let _ = archive.extract(&[""], &out, &ExtractOptions::default(), &idle(), &mut |_| {});
+            }
+        });
+        assert!(caught.is_ok(), "pánico en la ronda {round} ({ext})");
+        let _ = fs::remove_dir_all(&out);
+    }
+}
