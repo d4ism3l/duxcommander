@@ -20,11 +20,11 @@ jobs:
       matrix:
         objetivo: [abrir_y_extraer, rutas_internas]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
       - run: cargo install --locked cargo-fuzz
       - name: Corpus de la semana anterior
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: crates/dux-archive/fuzz/corpus/${{ matrix.objetivo }}
           key: corpus-${{ matrix.objetivo }}-${{ github.run_id }}
@@ -34,7 +34,7 @@ jobs:
         run: cargo +nightly fuzz run ${{ matrix.objetivo }} -- -max_total_time=600 -rss_limit_mb=4096
       - name: Fallos encontrados
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fallos-${{ matrix.objetivo }}
           path: crates/dux-archive/fuzz/artifacts/
@@ -43,8 +43,8 @@ jobs:
     name: Miri sobre los decodificadores de RAR
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
           components: miri
       - name: Pruebas de RAR de dux-archive (ejercitan el unsafe de rarchive)
