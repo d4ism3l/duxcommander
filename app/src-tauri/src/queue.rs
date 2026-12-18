@@ -1460,10 +1460,29 @@ mod tests {
             let full = wait_done(&q, first.job);
             assert_eq!(full.job.state, JobState::Done);
             assert!(dest.join("a.bin").exists() && dest.join("b.bin").exists());
-            most
+            let disk = crate::slots::of_paths(&[tmp.path().join("a/a.bin")], Some(&dest), &options().queue).iter().map(|s| s.cap).min().unwrap_or(2);
+            (most, disk.min(2))
         };
-        assert_eq!(run(true), 2, "con el ajuste, los dos lotes a la vez");
-        assert_eq!(run(false), 1, "sin el ajuste, de uno en uno");
+        let (most, expected) = run(true);
+        assert_eq!(most, expected, "con el ajuste, los lotes que admite el disco a la vez");
+        assert_eq!(run(false).0, 1, "sin el ajuste, de uno en uno");
+    }
+
+    #[test]
+    fn los_lotes_a_la_vez_los_limita_el_disco_mas_lento() {
+        let queues = |parallel: bool| {
+            let options = move || JobOptions {
+                queue: crate::settings::QueueSettings { mode: "manual".into(), same_device: 2, batches_parallel: parallel, ..Default::default() },
+                ..JobOptions::default()
+            };
+            Queues::new(Arc::new(Jobs::default()), options, |_| {})
+        };
+        let slot = |key: &str, cap: usize| Slot { key: key.into(), cap };
+        let q = queues(true);
+        assert_eq!(q.lanes_for(&[]), 2, "sin disco reconocido, el valor manual");
+        assert_eq!(q.lanes_for(&[slot("ssd:nvme0n1", 2)]), 2);
+        assert_eq!(q.lanes_for(&[slot("ssd:nvme0n1", 2), slot("hdd:sda", 1)]), 1, "un disco duro, de uno en uno");
+        assert_eq!(queues(false).lanes_for(&[slot("ssd:nvme0n1", 2)]), 1, "sin el ajuste, de uno en uno");
     }
 
     #[test]
