@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DEFAULT_SETTINGS } from "../defaults";
 import { api, isTauri, type Settings } from "../ipc";
 import { makeT, type Translate } from "../i18n";
+import { toast } from "./ui";
 import { KIND_COLORS, resolveTokens, tokensToCssVars } from "../palettes";
 
 type Section = "appearance" | "panels" | "interface" | "behavior" | "queue" | "search" | "terminal" | "connections";
@@ -110,6 +111,12 @@ function syncNativeTheme(mode: Settings["appearance"]["mode"]): void {
   getCurrentWindow().setTheme(mode === "system" ? null : mode).catch(() => undefined);
 }
 
+/** Idioma del sistema entre los que tiene la aplicación: español si el sistema está en español, si no inglés. */
+export function systemLanguage(languages: readonly string[] = typeof navigator === "undefined" ? [] : navigator.languages ?? [navigator.language]): "es" | "en" {
+  const first = languages.find(Boolean)?.toLowerCase() ?? "es";
+  return first.startsWith("es") ? "es" : "en";
+}
+
 export async function initSettings(): Promise<void> {
   let settings = structuredClone(DEFAULT_SETTINGS);
   try {
@@ -119,6 +126,16 @@ export async function initSettings(): Promise<void> {
   }
   useSettings.setState({ settings, loaded: true });
   applyAppearance(useSettings.getState());
+  const notes = await api.settingsNotes().catch(() => ({ dropped: [] as string[], fresh: false }));
+  if (notes.fresh) {
+    const language = systemLanguage();
+    if (language !== settings.interface.language) setSetting("interface", "language", language);
+  }
+  if (notes.dropped.length > 0) {
+    const t = makeT(useSettings.getState().settings.interface.language);
+    const keys = notes.dropped.includes("*") ? t("set.load.unreadable") : notes.dropped.slice(0, 5).join(", ") + (notes.dropped.length > 5 ? " …" : "");
+    toast(t("set.load.dropped", { keys }), "error");
+  }
   syncNativeTheme(settings.appearance.mode);
 
   useSettings.subscribe((state) => {

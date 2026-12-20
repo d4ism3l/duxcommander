@@ -2,6 +2,7 @@ import { FEATURE_EN, FEATURE_ES } from "./features/i18n-all";
 
 const es = {
   "menu.files": "Archivos",
+  "menu.bar": "Menú principal",
   "menu.mark": "Marcar",
   "menu.commands": "Comandos",
   "menu.net": "Red",
@@ -72,6 +73,7 @@ const es = {
   "prompt.mask.label": "Máscara (por ejemplo *.txt;*.md)",
   "error.invalid_mask": "La máscara está vacía.",
   "view.mode.text": "Texto",
+  "view.dialog": "Visor",
   "view.mode.hex": "Hexadecimal",
   "view.mode.edit": "Editar",
   "view.edit.save": "Guardar",
@@ -534,6 +536,8 @@ const es = {
   "set.panels.thumb_external": "Miniaturas de vídeo y otros formatos con los programas del sistema",
   "set.panels.thumb_cache": "Compartir la caché de miniaturas del escritorio (~/.cache/thumbnails)",
   "set.panels.thumb_cache_private": "No guardar en la caché miniaturas de carpetas cifradas o de red",
+  "set.load.dropped": "Algunos ajustes de settings.toml no eran válidos y se han vuelto a sus valores por defecto: {keys}. El fichero original está en settings.toml.bad.",
+  "set.load.unreadable": "el fichero entero (no es TOML válido)",
   "set.panels.thumb_max_mb": "Tamaño máximo de imagen para la miniatura",
   "cmd.dux.view.thumbs": "Alternar detalle / miniaturas",
   "view.thumbsOff": "Activa la vista de miniaturas en Ajustes › Paneles",
@@ -642,6 +646,8 @@ const es = {
   "common.default": "Por defecto",
 
   "error.not_found": "La ruta no existe.",
+  "error.io": "Error de lectura o escritura en el disco. {detail}",
+  "error.not_empty": "La carpeta no está vacía.",
   "error.permission_denied": "No tienes permiso para acceder.",
   "error.not_a_directory": "No es una carpeta.",
   "error.already_exists": "Ya existe un elemento con ese nombre.",
@@ -833,7 +839,11 @@ const es = {
   "keys.none": "Sin atajo",
 
   "about.text": "Gestor de ficheros de doble panel en Rust, Tauri y React.",
-  "about.credits": "Paleta base y categorías de iconos adaptadas de rustyfiles (MIT). Iconos Lucide (ISC).",
+  "about.credits": "Paleta base y categorías de iconos adaptadas de rustyfiles (MIT). Comprimidos con rarchive (MIT). Iconos Lucide (ISC). Paletas Nord, Catppuccin, Tokyo Night, Gruvbox, Rosé Pine y Solarized (MIT).",
+  "about.thirdParty": "Licencias de terceros",
+  "about.thirdParty.files": "Los textos completos están en NOTICE y THIRD-PARTY-LICENSES.txt, instalados junto a la aplicación.",
+  "about.thirdParty.filter": "Filtrar por nombre o licencia",
+  "about.thirdParty.count": "{shown} de {total} bibliotecas",
   "about.version": "Versión {version}",
   "palette.placeholder": "Escribe un comando…",
   "cmdline.hint": "cd <ruta> o una ruta", "cmdline.termHint": "comando para la consola (Intro lo ejecuta en ella)", "cmdline.termClosed": "La consola ha terminado: reábrela para enviarle comandos.",
@@ -890,7 +900,7 @@ const en: Partial<Record<Key, string>> = {
   "remote.bar.reconnect": "Reconnect", "remote.bar.stop": "Stop retrying", "remote.bar.refresh": "Reload the folder",
   "remote.bar.terminal": "Open an SSH terminal in this folder", "remote.bar.files": "Open this folder in a files tab",
   "remote.bar.copy": "Copy the path", "remote.bar.copied": "Path copied", "remote.bar.auto": "Auto",
-  "menu.files": "Files", "menu.mark": "Mark", "menu.commands": "Commands", "menu.net": "Net",
+  "menu.files": "Files", "menu.bar": "Main menu", "menu.mark": "Mark", "menu.commands": "Commands", "menu.net": "Net",
   "menu.view": "Show", "menu.config": "Configuration", "menu.help": "Help",
   "col.name": "Name", "col.ext": "Ext", "col.size": "Size", "col.date": "Date", "col.attr": "Attr",
   "col.comment": "Comment",
@@ -990,6 +1000,8 @@ const en: Partial<Record<Key, string>> = {
   "set.panels.thumb_external": "Video and other thumbnails with the system thumbnailers",
   "set.panels.thumb_cache": "Share the desktop thumbnail cache (~/.cache/thumbnails)",
   "set.panels.thumb_cache_private": "Do not cache thumbnails of encrypted or network folders",
+  "set.load.dropped": "Some settings in settings.toml were not valid and were reset to their defaults: {keys}. The original file is in settings.toml.bad.",
+  "set.load.unreadable": "the whole file (not valid TOML)",
   "set.panels.thumb_max_mb": "Largest image to thumbnail",
   "cmd.dux.view.thumbs": "Toggle details / thumbnails",
   "view.thumbsOff": "Turn on the thumbnail view in Settings › Panels",
@@ -1099,7 +1111,7 @@ const en: Partial<Record<Key, string>> = {
   "toast.favAdded": "Folder added to favorites", "error.clipboard_failed": "Could not write to the clipboard.",
   "set.behavior.right_click": "Right mouse button", "opt.menu": "Opens the context menu", "opt.select": "Marks files (like Total Commander)", "cmd.dux.select.mask": "Mark by mask…",
   "cmd.dux.select.unmask": "Unmark by mask…", "prompt.mask.add": "Mark files", "prompt.mask.remove": "Unmark files",
-  "prompt.mask.label": "Mask (for example *.txt;*.md)", "error.invalid_mask": "The mask is empty.", "view.mode.text": "Text", "view.mode.hex": "Hex", "view.mode.rich": "Formatted", "view.rendering": "Preparing the view…", "view.mermaidError": "The diagram could not be drawn", "view.jsonError": "The JSON is not valid", "view.richTruncated": "The file is large: showing its first 4 MiB.", "error.unsupported_url": "That link cannot be opened.", "view.mode.image": "Image", "view.zoomIn": "Zoom in", "view.zoomOut": "Zoom out", "view.fit": "Fit", "view.actual": "Actual size", "view.rotateLeft": "Rotate left", "view.rotateRight": "Rotate right", "view.find": "Find in file",
+  "prompt.mask.label": "Mask (for example *.txt;*.md)", "error.invalid_mask": "The mask is empty.", "view.mode.text": "Text", "view.dialog": "Viewer", "view.mode.hex": "Hex", "view.mode.rich": "Formatted", "view.rendering": "Preparing the view…", "view.mermaidError": "The diagram could not be drawn", "view.jsonError": "The JSON is not valid", "view.richTruncated": "The file is large: showing its first 4 MiB.", "error.unsupported_url": "That link cannot be opened.", "view.mode.image": "Image", "view.zoomIn": "Zoom in", "view.zoomOut": "Zoom out", "view.fit": "Fit", "view.actual": "Actual size", "view.rotateLeft": "Rotate left", "view.rotateRight": "Rotate right", "view.find": "Find in file",
   "view.find.hex": "Bytes: DE AD BE EF", "view.next": "Next (F3)", "view.prev": "Previous (Shift+F3)",
   "view.goto": "Go to line", "view.goto.offset": "Go to offset", "view.notFound": "Not found.",
   "view.indexing": "Indexing… {lines} lines", "view.lines": "{lines} lines",
@@ -1188,7 +1200,7 @@ const en: Partial<Record<Key, string>> = {
   "prompt.mkdir.title": "New folder", "prompt.mkdir.label": "Folder name", "prompt.path.title": "Go to path",
   "prompt.path.label": "Path", "common.ok": "OK", "common.cancel": "Cancel", "common.close": "Close",
   "common.reset": "Reset this page", "common.search": "Search", "common.default": "Default",
-  "error.not_found": "The path does not exist.", "error.permission_denied": "You do not have permission.",
+  "error.not_found": "The path does not exist.", "error.io": "Disk read or write error. {detail}", "error.not_empty": "The folder is not empty.", "error.permission_denied": "You do not have permission.",
   "error.not_a_directory": "Not a folder.",
   "error.invalid_name": "The name is not valid.", "error.listing_gone": "The listing is gone; reread the folder.",
   "error.open_failed": "Could not open with the system application.",
@@ -1253,7 +1265,11 @@ const en: Partial<Record<Key, string>> = {
   "keys.desktop": "{keys} is taken by the desktop", "keys.desktop.hint": "The desktop keeps this shortcut before it reaches DuxCommander: use the other one or assign a new one.",
   "keys.resetAll": "Reset all shortcuts", "keys.none": "No shortcut",
   "about.text": "Dual-pane file manager in Rust, Tauri and React.",
-  "about.credits": "Base palette and icon categories adapted from rustyfiles (MIT). Lucide icons (ISC).",
+  "about.credits": "Base palette and icon categories adapted from rustyfiles (MIT). Archives with rarchive (MIT). Lucide icons (ISC). Nord, Catppuccin, Tokyo Night, Gruvbox, Rosé Pine and Solarized palettes (MIT).",
+  "about.thirdParty": "Third-party licenses",
+  "about.thirdParty.files": "The full texts are in NOTICE and THIRD-PARTY-LICENSES.txt, installed with the application.",
+  "about.thirdParty.filter": "Filter by name or license",
+  "about.thirdParty.count": "{shown} of {total} libraries",
   "about.version": "Version {version}", "palette.placeholder": "Type a command…", "cmdline.hint": "cd <path> or a path", "cmdline.termHint": "command for the console (Enter runs it there)", "cmdline.termClosed": "The console has ended: reopen it to send it commands.",
 };
 
@@ -1268,6 +1284,9 @@ export function makeT(language: string): Translate {
     return text;
   };
 }
+
+/** Los textos de cada idioma, para comprobar que no falta ninguno. */
+export const CATALOGS: Record<"es" | "en", Partial<Record<string, string>>> = { es: { ...es, ...FEATURE_ES }, en: { ...en, ...FEATURE_EN } };
 
 export function hasMessage(key: string): boolean {
   return key in es || key in FEATURE_ES;

@@ -1301,13 +1301,13 @@ async fn dux_view_open(app: AppHandle, id: u64, index: usize, encoding: Option<S
                 return Err("remote_too_large_to_view".to_owned());
             }
             let dir = dirs::cache_dir(&app)?.join("view");
-            std::fs::create_dir_all(&dir).map_err(|e| e.kind().to_string())?;
+            std::fs::create_dir_all(&dir).map_err(|e| crate::attrs::code(&e))?;
             let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
             let temp = dir.join(format!("{stamp}.tmp"));
             let written = (|| {
-                let mut out = std::fs::File::options().write(true).create_new(true).open(&temp).map_err(|e| e.kind().to_string())?;
+                let mut out = std::fs::File::options().write(true).create_new(true).open(&temp).map_err(|e| crate::attrs::code(&e))?;
                 let reader = r.conn.vfs.open_read(&inner, 0).map_err(|e| e.code())?;
-                std::io::copy(&mut std::io::Read::take(reader, REMOTE_VIEW_LIMIT), &mut out).map_err(|e| e.kind().to_string())?;
+                std::io::copy(&mut std::io::Read::take(reader, REMOTE_VIEW_LIMIT), &mut out).map_err(|e| crate::attrs::code(&e))?;
                 Ok::<(), String>(())
             })();
             if let Err(code) = written {
@@ -1323,7 +1323,7 @@ async fn dux_view_open(app: AppHandle, id: u64, index: usize, encoding: Option<S
         };
         let entry = listing.entries.get(index).ok_or("index_out_of_range")?;
         let dir = dirs::cache_dir(&app)?.join("view");
-        std::fs::create_dir_all(&dir).map_err(|e| e.kind().to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| crate::attrs::code(&e))?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let temp = dir.join(format!("{stamp}.tmp"));
         let written = app.state::<archive::Archives>().extract_one(&inside.archive, &archive::join_inner(&inside.inner, &entry.display), &temp).map_err(|e| e.code());
@@ -1481,7 +1481,7 @@ async fn dux_archive_extract_all(
             dux_core::names::validate_component(&sub).map_err(|e| format!("invalid_name:{}", e.code()))?;
             target = target.join(sub);
             if !target.is_dir() {
-                std::fs::create_dir(&target).map_err(|e| e.kind().to_string())?;
+                std::fs::create_dir(&target).map_err(|e| crate::attrs::code(&e))?;
             }
         }
         let options = archive::extract_options(ops::archive_conflict(conflict), archives.password(&shared.file));
@@ -1529,10 +1529,30 @@ fn dux_roots() -> roots::Roots {
     roots::Roots { home: roots::home_dir().to_string_lossy().into_owned(), roots: roots::list() }
 }
 
+/// Lo que la interfaz debe saber de la última carga de `settings.toml`: claves descartadas y si
+/// era el primer arranque (sin fichero), para avisar o elegir el idioma del sistema una vez.
+#[derive(Default, Clone, serde::Serialize)]
+struct SettingsNotes {
+    dropped: Vec<String>,
+    fresh: bool,
+}
+
+static SETTINGS_NOTES: std::sync::Mutex<Option<SettingsNotes>> = std::sync::Mutex::new(None);
+
 #[tauri::command]
 async fn dux_settings_load(app: AppHandle) -> Result<Settings, String> {
     let path = settings_path(&app)?;
-    blocking(move || Ok(settings::load(&path))).await
+    blocking(move || {
+        let loaded = settings::read_keeping_bad(&path);
+        *SETTINGS_NOTES.lock().unwrap_or_else(|e| e.into_inner()) = Some(SettingsNotes { dropped: loaded.dropped, fresh: loaded.fresh });
+        Ok(loaded.settings)
+    })
+    .await
+}
+
+#[tauri::command]
+fn dux_settings_notes() -> SettingsNotes {
+    SETTINGS_NOTES.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1823,6 +1843,7 @@ pub fn run() {
             dux_open_with,
             dux_link_create,
             dux_settings_load,
+            dux_settings_notes,
             dux_backup_key,
             dux_backup_export,
             dux_backup_inspect,

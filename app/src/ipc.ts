@@ -262,6 +262,11 @@ export interface Roots {
   roots: Root[];
 }
 
+export interface SettingsNotes {
+  dropped: string[];
+  fresh: boolean;
+}
+
 export interface Settings {
   appearance: {
     mode: "system" | "light" | "dark";
@@ -919,6 +924,8 @@ export interface Backend {
   tagsDefs(): Promise<TagDef[]>;
   tagsSet(id: number, indices: number[], tag: number, on: boolean): Promise<number>;
   settingsLoad(): Promise<Settings>;
+  /** De la última carga de `settings.toml`: claves descartadas (`*` si no era TOML) y si no existía. */
+  settingsNotes(): Promise<SettingsNotes>;
   settingsSave(settings: Settings): Promise<Settings>;
 }
 
@@ -1094,6 +1101,7 @@ const tauriBackend: Backend = {
   tagsDefs: () => invoke("dux_tags_defs"),
   tagsSet: (id, indices, tag, on) => invoke("dux_tags_set", { id, indices, tag, on }),
   settingsLoad: () => invoke("dux_settings_load"),
+  settingsNotes: () => invoke("dux_settings_notes"),
   settingsSave: (settings) => invoke("dux_settings_save", { settings }),
 };
 
@@ -1209,5 +1217,6 @@ export const api: Backend = {
   tagsDefs: () => backend.tagsDefs(),
   tagsSet: (...a) => backend.tagsSet(...a),
   settingsLoad: () => backend.settingsLoad(),
+  settingsNotes: () => backend.settingsNotes(),
   settingsSave: (...a) => backend.settingsSave(...a),
 };

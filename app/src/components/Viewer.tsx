@@ -21,6 +21,7 @@ const PAGE = 200;
 const WINDOW_ROWS = 600_000;
 
 export function ViewerDialog() {
+  const t = useT();
   const target = useUi((s) => s.viewer);
   const [guard, setGuard] = useState<(() => boolean) | null>(null);
   const onGuard = useCallback((g: (() => boolean) | null) => setGuard(() => g), []);
@@ -31,7 +32,7 @@ export function ViewerDialog() {
   const dialog = useDialog(target != null, close);
   const key = target ? ("path" in target ? `p:${target.path}` : `${target.listingId}:${target.index}`) : "";
   return (
-    <dialog {...dialog} className="dialog viewer" aria-label="Visor">
+    <dialog {...dialog} className="dialog viewer" aria-label={t("view.dialog")}>
       {target && (
         <Viewer
           key={key}

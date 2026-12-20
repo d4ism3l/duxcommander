@@ -826,30 +826,186 @@ fn valid_group_mark(mark: &str) -> bool {
     mark.split_once(':').is_some_and(|(id, dir)| (1..=9).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()) && matches!(dir, "row" | "column"))
 }
 
+/// Ajustes leídos, las claves que se descartaron por traer un valor que no vale (`*` si el
+/// fichero no es TOML) y si el fichero aún no existía (primer arranque).
+pub struct Loaded {
+    pub settings: Settings,
+    pub dropped: Vec<String>,
+    pub fresh: bool,
+}
+
 pub fn load(path: &Path) -> Settings {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str::<Settings>(&text).ok())
-        .unwrap_or_default()
-        .normalized()
+    read(path).settings
+}
+
+/// Lee `settings.toml` sin perder lo bueno: si una clave trae un valor de tipo erróneo, solo
+/// esa vuelve a su valor por defecto; en una lista se descarta solo el elemento que falla.
+pub fn read(path: &Path) -> Loaded {
+    match fs::read_to_string(path) {
+        Ok(text) => parse(&text),
+        Err(_) => Loaded { settings: Settings::default().normalized(), dropped: Vec::new(), fresh: !path.exists() },
+    }
+}
+
+/// Como `read`, y además guarda una copia `settings.toml.bad` del fichero si se descartó algo,
+/// antes de que el siguiente guardado lo sobrescriba.
+pub fn read_keeping_bad(path: &Path) -> Loaded {
+    let loaded = read(path);
+    if !loaded.dropped.is_empty() {
+        let _ = fs::copy(path, path.with_extension("toml.bad"));
+    }
+    loaded
+}
+
+fn parse(text: &str) -> Loaded {
+    if let Ok(settings) = toml::from_str::<Settings>(text) {
+        return Loaded { settings: settings.normalized(), dropped: Vec::new(), fresh: false };
+    }
+    let Ok(user) = text.parse::<toml::Table>() else {
+        return Loaded { settings: Settings::default().normalized(), dropped: vec!["*".into()], fresh: false };
+    };
+    let mut kept = toml::Table::new();
+    let mut dropped = Vec::new();
+    for (key, value) in user {
+        keep(&mut kept, vec![key], value, &mut dropped);
+    }
+    let settings = toml::Value::Table(kept).try_into::<Settings>().unwrap_or_default();
+    Loaded { settings: settings.normalized(), dropped, fresh: false }
+}
+
+/// Añade `value` en `path` si los ajustes siguen leyéndose; si no, entra en tablas y listas
+/// para quedarse con lo que sí vale y anota lo que no.
+fn keep(root: &mut toml::Table, path: Vec<String>, value: toml::Value, dropped: &mut Vec<String>) {
+    let mut trial = root.clone();
+    place(&mut trial, &path, value.clone());
+    if fits(&trial) {
+        *root = trial;
+        return;
+    }
+    let empty = match &value {
+        toml::Value::Table(_) => toml::Value::Table(toml::Table::new()),
+        toml::Value::Array(_) => toml::Value::Array(Vec::new()),
+        _ => {
+            dropped.push(path.join("."));
+            return;
+        }
+    };
+    let mut trial = root.clone();
+    place(&mut trial, &path, empty);
+    if !fits(&trial) {
+        dropped.push(path.join("."));
+        return;
+    }
+    *root = trial;
+    match value {
+        toml::Value::Table(inner) => {
+            for (key, item) in inner {
+                let mut inner_path = path.clone();
+                inner_path.push(key);
+                keep(root, inner_path, item, dropped);
+            }
+        }
+        toml::Value::Array(items) => {
+            for (i, item) in items.into_iter().enumerate() {
+                let mut trial = root.clone();
+                if let Some(toml::Value::Array(list)) = slot(&mut trial, &path) {
+                    list.push(item);
+                }
+                if fits(&trial) {
+                    *root = trial;
+                } else {
+                    dropped.push(format!("{}[{i}]", path.join(".")));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn fits(table: &toml::Table) -> bool {
+    toml::Value::Table(table.clone()).try_into::<Settings>().is_ok()
+}
+
+fn place(root: &mut toml::Table, path: &[String], value: toml::Value) {
+    let Some((last, parents)) = path.split_last() else { return };
+    let mut table = root;
+    for key in parents {
+        let entry = table.entry(key.clone()).or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        let Some(inner) = entry.as_table_mut() else { return };
+        table = inner;
+    }
+    table.insert(last.clone(), value);
+}
+
+fn slot<'a>(root: &'a mut toml::Table, path: &[String]) -> Option<&'a mut toml::Value> {
+    let (last, parents) = path.split_last()?;
+    let mut table = root;
+    for key in parents {
+        table = table.get_mut(key)?.as_table_mut()?;
+    }
+    table.get_mut(last)
 }
 
 /// Escribe en un fichero temporal y lo renombra, para no dejar nunca un `settings.toml` a medias.
 pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     let text = toml::to_string_pretty(settings).map_err(|e| e.to_string())?;
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| e.kind().to_string())?;
+        fs::create_dir_all(dir).map_err(|e| crate::attrs::code(&e))?;
     }
     let tmp = path.with_extension("toml.tmp");
-    let mut file = fs::File::create(&tmp).map_err(|e| e.kind().to_string())?;
-    file.write_all(text.as_bytes()).map_err(|e| e.kind().to_string())?;
-    file.sync_all().map_err(|e| e.kind().to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.kind().to_string())
+    let mut file = fs::File::create(&tmp).map_err(|e| crate::attrs::code(&e))?;
+    file.write_all(text.as_bytes()).map_err(|e| crate::attrs::code(&e))?;
+    file.sync_all().map_err(|e| crate::attrs::code(&e))?;
+    fs::rename(&tmp, path).map_err(|e| crate::attrs::code(&e))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn una_clave_con_un_valor_que_no_vale_no_borra_el_resto() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.toml");
+        let text = r#"
+pinned_files = ["/a", 7, "/b"]
+
+[appearance]
+palette = "nord"
+font_size = "grande"
+
+[[favorites]]
+name = "Casa"
+path = "/home/ana"
+
+[[favorites]]
+name = 3
+
+[keys]
+"dux.view" = "F3"
+"#;
+        fs::write(&path, text).unwrap();
+        let loaded = read_keeping_bad(&path);
+        assert_eq!(loaded.settings.appearance.palette, "nord", "lo bueno de la sección se conserva");
+        assert_eq!(loaded.settings.appearance.font_size, Settings::default().appearance.font_size);
+        assert_eq!(loaded.settings.favorites, vec![Favorite { name: "Casa".into(), path: "/home/ana".into() }]);
+        assert_eq!(loaded.settings.pinned_files, vec!["/a".to_string(), "/b".to_string()]);
+        assert_eq!(loaded.settings.keys.get("dux.view").map(String::as_str), Some("F3"));
+        let mut dropped = loaded.dropped.clone();
+        dropped.sort();
+        assert_eq!(dropped, vec!["appearance.font_size", "favorites[1]", "pinned_files[1]"]);
+        assert_eq!(fs::read_to_string(path.with_extension("toml.bad")).unwrap(), text, "copia antes de sobrescribir");
+
+        fs::write(&path, "esto no es [toml").unwrap();
+        let broken = read(&path);
+        assert_eq!(broken.dropped, vec!["*"]);
+        assert_eq!(broken.settings, Settings::default().normalized());
+
+        save(&path, &loaded.settings).unwrap();
+        assert!(read(&path).dropped.is_empty(), "lo guardado se vuelve a leer entero");
+        assert!(!read(&path).fresh);
+        assert!(read(&tmp.path().join("no-existe.toml")).fresh, "sin fichero: primer arranque");
+    }
 
     #[test]
     fn guardar_y_cargar_conserva_los_ajustes() {

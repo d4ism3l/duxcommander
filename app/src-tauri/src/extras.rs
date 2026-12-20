@@ -83,7 +83,7 @@ impl Extras {
 
     fn file(&self, name: &str) -> Result<PathBuf, String> {
         let dir = self.dir.as_ref().ok_or("no_data_dir")?;
-        std::fs::create_dir_all(dir).map_err(|e| e.kind().to_string())?;
+        std::fs::create_dir_all(dir).map_err(|e| crate::attrs::code(&e))?;
         Ok(dir.join(name))
     }
 

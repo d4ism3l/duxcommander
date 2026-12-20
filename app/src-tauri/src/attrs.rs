@@ -20,14 +20,20 @@ pub struct AttrError {
     pub code: String,
 }
 
+/// Código de error para la interfaz (`error.<código>` en i18n); lo que no tiene código propio va
+/// como `io:<tipo>`, que se muestra como error de entrada y salida con el detalle.
 pub(crate) fn code(e: &std::io::Error) -> String {
+    use std::io::ErrorKind::*;
     match e.kind() {
-        std::io::ErrorKind::NotFound => "not_found",
-        std::io::ErrorKind::PermissionDenied => "permission_denied",
-        std::io::ErrorKind::Unsupported => "unsupported",
-        _ => "io",
+        NotFound => "not_found".into(),
+        PermissionDenied => "permission_denied".into(),
+        Unsupported => "unsupported".into(),
+        AlreadyExists => "already_exists".into(),
+        StorageFull => "storage_full".into(),
+        ReadOnlyFilesystem => "read_only".into(),
+        DirectoryNotEmpty => "not_empty".into(),
+        other => format!("io:{other}"),
     }
-    .to_owned()
 }
 
 fn set_mtime(path: &Path, ms: i64) -> std::io::Result<()> {

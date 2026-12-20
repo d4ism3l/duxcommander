@@ -211,7 +211,7 @@ export function KeysDialog() {
           </label>
           <label className="field">
             <span>{t("ssh.keys.comment")}</span>
-            <input maxLength={256} spellCheck={false} placeholder="usuario@equipo" value={form.comment} onChange={(e) => setForm({ ...form, comment: e.target.value })} />
+            <input maxLength={256} spellCheck={false} placeholder={t("ssh.keys.commentHint")} value={form.comment} onChange={(e) => setForm({ ...form, comment: e.target.value })} />
           </label>
           <label className="field">
             <span>{t("ssh.keys.pass")}</span>

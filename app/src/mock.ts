@@ -981,6 +981,9 @@ export const mockBackend: Backend = {
       ],
     };
   },
+  async settingsNotes() {
+    return { dropped: [] as string[], fresh: localStorage.getItem("dux.settings") == null };
+  },
   async settingsLoad() {
     try {
       const raw = localStorage.getItem("dux.settings");

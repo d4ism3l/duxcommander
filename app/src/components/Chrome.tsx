@@ -39,7 +39,7 @@ export function MenuBar() {
   }, [open]);
 
   return (
-    <nav className="menu-bar" ref={ref} aria-label="Menú principal">
+    <nav className="menu-bar" ref={ref} aria-label={t("menu.bar")}>
       {MENUS.map((menu) => (
         <div key={menu.id} className="menu">
           <button

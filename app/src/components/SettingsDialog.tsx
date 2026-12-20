@@ -12,6 +12,7 @@ import { QueueMediaView } from "../features/queue/Media";
 import { isDark, localeOf, resetSection, setSetting, updateSettings, useSettings, useT } from "../store/settings";
 import { useUi } from "../store/ui";
 import { useDialog } from "./Chrome";
+import { ThirdParty } from "./ThirdParty";
 
 type Section = "appearance" | "panels" | "interface" | "behavior" | "queue" | "search" | "terminal" | "connections";
 
@@ -520,6 +521,7 @@ export function SettingsDialog() {
                   <p>{t("about.text")}</p>
                   <p className="muted">{t("about.version", { version: __APP_VERSION__ })}</p>
                   <p className="muted">{t("about.credits")}</p>
+                  <ThirdParty />
                 </div>
               )}
             </div>

@@ -12,11 +12,22 @@ rustyfiles 1.1.2 — MIT — Copyright (c) 2026 Özer Güzel (gelenmedya)
   - Categorías de fichero por extensión (crates/rf-app/src/icons.rs) -> crates/dux-core/src/category.rs
   - Paleta Solarized de ejemplo (docs/themes/Solarized/theme.toml) -> app/src/palettes.ts
 
+rarchive 0.1.1 — MIT — Copyright (c) 2026 Özer Güzel (gelenmedya)
+  Origen: crates.io (https://github.com/gelenmedya/rarchive); lectura de RAR, ZIP y 7z en dux-archive.
+
 Lucide (lucide-react) — ISC — iconos de la interfaz.
 
-Paletas de color de terceros (Nord, Catppuccin, Tokyo Night, Gruvbox, Rosé Pine, Solarized):
-solo se usan sus valores de color. Sus licencias deben comprobarse y listarse aquí antes de
-la primera distribución (plan, F11).
+Paletas de color de terceros: solo se usan sus valores de color (app/src/palettes.ts).
+  - Nord — MIT — Copyright (c) 2016-present Sven Greb
+  - Catppuccin — MIT — Copyright (c) 2021 Catppuccin
+  - Tokyo Night — MIT — Copyright (c) 2018-present Enkia
+  - Gruvbox — MIT/X11 — morhetz (https://github.com/morhetz/gruvbox)
+  - Rosé Pine — MIT — Copyright (c) 2023 Rosé Pine
+  - Solarized — MIT — Copyright (c) 2011 Ethan Schoonover
+
+El resto de bibliotecas de terceros (Rust y JavaScript), con su licencia y su texto completo,
+está en THIRD-PARTY-LICENSES.txt, que se instala junto a la aplicación y se lista en
+«Acerca de».
 
 Total Commander es una marca de Ghisler Software GmbH. DuxCommander no incluye código,
 iconos, textos ni ficheros de Total Commander.

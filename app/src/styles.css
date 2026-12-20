@@ -1763,6 +1763,25 @@ kbd {
   margin: 0;
 }
 
+.third-party summary {
+  cursor: pointer;
+}
+
+.third-party input {
+  width: 100%;
+  margin: 6px 0;
+}
+
+.third-party-list {
+  max-height: 240px;
+  overflow: auto;
+  font-size: 0.9em;
+}
+
+.third-party-list td {
+  padding: 1px 8px 1px 0;
+}
+
 .about-logo {
   display: block;
   margin-bottom: 4px;
