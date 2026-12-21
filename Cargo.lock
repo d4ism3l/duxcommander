@@ -1715,7 +1715,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dux-archive"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bzip2",
  "crc32fast",
@@ -1733,14 +1733,14 @@ dependencies = [
 
 [[package]]
 name = "dux-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "dux-extras"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dux-core",
  "libc",
@@ -1752,7 +1752,7 @@ dependencies = [
 
 [[package]]
 name = "dux-ftp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dux-core",
  "dux-vfs",
@@ -1771,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "dux-link"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "getrandom 0.3.4",
@@ -1791,7 +1791,7 @@ dependencies = [
 
 [[package]]
 name = "dux-ops"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "libc",
@@ -1803,7 +1803,7 @@ dependencies = [
 
 [[package]]
 name = "dux-platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "gtk",
  "windows",
@@ -1811,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "dux-sandbox"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dux-archive",
  "dux-view",
@@ -1827,7 +1827,7 @@ dependencies = [
 
 [[package]]
 name = "dux-search"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "regex",
@@ -1836,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "dux-ssh"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "dux-core",
@@ -1858,7 +1858,7 @@ dependencies = [
 
 [[package]]
 name = "dux-tools"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "crc32fast",
@@ -1877,7 +1877,7 @@ dependencies = [
 
 [[package]]
 name = "dux-vfs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dux-core",
  "tempfile",
@@ -1886,7 +1886,7 @@ dependencies = [
 
 [[package]]
 name = "dux-view"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "encoding_rs",
  "image",
@@ -1900,7 +1900,7 @@ dependencies = [
 
 [[package]]
 name = "duxcommander"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "age",
  "arboard",
